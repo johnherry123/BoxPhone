@@ -45,7 +45,7 @@ export class H264Player {
     this._decoder = null;
     this._decoderCfg = null;
     this._spsPpsData = null;
-    this._retryDelay = 500;
+    this._retryDelay = 300;
     this._retryTimer = null;
     this._fallbackStartTimer = null;
     this._fallbackLoopTimer = null;
@@ -168,7 +168,7 @@ export class H264Player {
   }
 
   _onOpen() {
-    this._retryDelay = 500;
+    this._retryDelay = 300;
     this._isConnected = true;
     this._frameCount = 0;
     this._initDecoder(this._codec, 'no-preference');
@@ -197,7 +197,7 @@ export class H264Player {
     this._retryTimer = setTimeout(() => {
       if (!this._destroyed) this._connect();
     }, this._retryDelay);
-    this._retryDelay = Math.min(this._retryDelay * 2, 5000);
+    this._retryDelay = Math.min(this._retryDelay * 1.5, 3000);
   }
 
   _initDecoder(codec, hwMode = 'no-preference') {
@@ -295,9 +295,9 @@ export class H264Player {
     const chunkIsKey = isKey || hasIdr;
     if (this._waitingForKeyframe && !chunkIsKey) return;
 
-    // Zero-lag mobile decoder guard: if browser VideoDecoder falls >3 frames behind,
-    // skip delta frames and catch up cleanly at the next 1s keyframe!
-    if (!chunkIsKey && this._decoder.decodeQueueSize > 3) {
+    // Zero-lag mobile decoder guard: if browser VideoDecoder falls >2 frames behind,
+    // skip delta frames and catch up cleanly at the next keyframe!
+    if (!chunkIsKey && this._decoder.decodeQueueSize > 2) {
       this._waitingForKeyframe = true;
       return;
     }

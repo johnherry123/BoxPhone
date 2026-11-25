@@ -455,7 +455,7 @@
       canvas.addEventListener('pointermove', (e) => {
         if (!dragging || !allowControl || e.buttons === 0) return;
         const now = performance.now();
-        if (now - lastMoveTs < 15) return; // Cap touch move at ~66Hz to eliminate uplink packet congestion
+        if (now - lastMoveTs < 12) return; // Cap touch move at ~83Hz for snappier response
         lastMoveTs = now;
         const p = getNorm(e);
         player.sendControl(buildControlPacket(OP_TOUCH_MOVE, p.x, p.y));

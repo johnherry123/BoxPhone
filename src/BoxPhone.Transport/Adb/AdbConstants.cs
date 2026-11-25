@@ -40,9 +40,9 @@ internal static class AdbConstants
 
     // scrcpy server startup args
     public const string ScrcpyLogLevel     = "info";
-    public const int    ScrcpyMaxSize      = 960;    // Crisp 960p portrait for ultra-low-latency 60fps multi-device decode
+    public const int    ScrcpyMaxSize      = 800;    // 800p portrait — smaller frames = less tunnel bufferbloat = lower latency
     public const int    ScrcpyMaxFps       = 60;
-    public const int    ScrcpyBitRate      = 1_200_000; // 1.2 Mbps: razor-sharp 442x960 with 60% smaller packets for zero 4G/Internet bufferbloat
+    public const int    ScrcpyBitRate      = 2_000_000; // 2 Mbps: enough for crisp 60fps without over-compressing (less re-encoding stalls)
 
     // scrcpy 5.x control message types (binary, big-endian)
     public const byte   MsgInjectKeyEvent  = 0;

@@ -206,9 +206,9 @@ public sealed class VideoRelayService
                 startIdx = lastKeyIdx;
                 pendingBackpressure = false;
             }
-            else if (pendingBatch.Count > 4)
+            else if (pendingBatch.Count > 2)
             {
-                // Client network fell >4 frames behind without a keyframe — engage backpressure until next 1s IDR
+                // Client network fell >2 frames behind without a keyframe — engage backpressure until next IDR for zero-lag!
                 pendingBackpressure = true;
                 continue;
             }
@@ -229,8 +229,8 @@ public sealed class VideoRelayService
                                              nal.IsKeyFrame, ct);
                     sendSw.Stop();
 
-                    // If TCP send buffer stalled >65ms on a delta frame while more frames are waiting, drop to next IDR
-                    if (sendSw.ElapsedMilliseconds > 65 && !nal.IsKeyFrame && reader.Count > 1)
+                    // If TCP send buffer stalled >30ms on a delta frame while more frames are waiting, drop to next IDR
+                    if (sendSw.ElapsedMilliseconds > 30 && !nal.IsKeyFrame && reader.Count > 0)
                     {
                         pendingBackpressure = true;
                         break;
@@ -450,7 +450,7 @@ public sealed class VideoNalBroadcaster
     public IDisposable Subscribe(out ChannelReader<H264NalUnit> reader)
     {
         var id = Guid.NewGuid();
-        var ch = Channel.CreateBounded<H264NalUnit>(new BoundedChannelOptions(64)
+        var ch = Channel.CreateBounded<H264NalUnit>(new BoundedChannelOptions(8)
         {
             FullMode     = BoundedChannelFullMode.DropOldest,
             SingleReader = true,

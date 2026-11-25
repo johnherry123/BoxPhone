@@ -811,6 +811,8 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
     private readonly Lazy<byte[]>                        _serverJar;
     private DateTimeOffset                               _lastAdbAutoStartAttempt = DateTimeOffset.MinValue;
 
+    private readonly bool _disableNetworkIsolation;
+
     public RealDeviceTransportFactory(
         ILogger<RealDeviceTransportFactory> log,
         ILoggerFactory                      loggerFactory,
@@ -826,6 +828,7 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
         _proxyFactory   = proxyFactory;
         _scopeFactory   = scopeFactory;
         _netCoordinator = netCoordinator;
+        _disableNetworkIsolation = config.GetValue<bool>("BoxPhone:DisableNetworkIsolation", false);
 
         string adbHost = config["BoxPhone:AdbHost"] ?? "127.0.0.1";
         int    adbPort = config.GetValue<int>("BoxPhone:AdbPort", 5037);
@@ -910,11 +913,10 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
         // 1. Wake screen & keep display on over USB (network proxy settings applied by PcUsbNetworkCoordinator)
         try
         {
-            await _adb.ShellCommandAsync(
-                serial,
-                "input keyevent 224; wm dismiss-keyguard; settings put system screen_off_timeout 1800000; " +
-                "svc power stayon usb; svc data disable",
-                ct);
+            string wakeCmd = "input keyevent 224; wm dismiss-keyguard; settings put system screen_off_timeout 1800000; svc power stayon usb";
+            if (!_disableNetworkIsolation)
+                wakeCmd += "; svc data disable";
+            await _adb.ShellCommandAsync(serial, wakeCmd, ct);
         }
         catch (Exception ex)
         {
@@ -952,7 +954,9 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
         await _adb.SetupReversePortAsync(serial, 1080, assignedPcPort, ct);
 
         // 5. Start local Dual-Protocol (HTTP + SOCKS5 + DNS-over-TCP) Bridge on 127.0.0.1:<assignedPcPort>
-        var upstreamProxy = _proxyFactory.Create(serial);
+        var upstreamProxy = _disableNetworkIsolation
+            ? (IUpstreamProxy)new DirectPcUpstreamProxy()   // bypass Zero-Leak: use PC internet directly
+            : _proxyFactory.Create(serial);
         var tunnelBridge  = new Socks5TunnelBridge(
             _loggerFactory.CreateLogger<Socks5TunnelBridge>(),
             upstreamProxy,
@@ -963,15 +967,24 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
         await tunnelBridge.StartAsync(ct);
 
         // Activate & verify PC-over-USB network (Direct PC or Assigned Proxy + Timezone sync) in background
-        _ = Task.Run(async () =>
+        if (!_disableNetworkIsolation)
         {
-            try
+            _ = Task.Run(async () =>
             {
-                await Task.Delay(400, CancellationToken.None);
-                await _netCoordinator.ApplyAndVerifyDeviceNetworkAsync(serial, forceRotate: false, ct: CancellationToken.None);
-            }
-            catch { }
-        });
+                try
+                {
+                    await Task.Delay(400, CancellationToken.None);
+                    await _netCoordinator.ApplyAndVerifyDeviceNetworkAsync(serial, forceRotate: false, ct: CancellationToken.None);
+                }
+                catch { }
+            });
+        }
+        else
+        {
+            // Network isolation disabled — release Kill-Switch immediately so SOCKS5 bridge can accept connections
+            _killSwitch.Release(serial);
+            _log.LogInformation("[{S}] Network isolation DISABLED — Kill-Switch RELEASED, phone keeps its own WiFi/4G internet.", serial);
+        }
 
         // 6. Wire H.264 NAL fan-out: ScrcpyVideoSocket → H264FrameDecoder + VideoNalBroadcaster + Actor
         var decoderChannel = Channel.CreateBounded<H264NalUnit>(new BoundedChannelOptions(64)
