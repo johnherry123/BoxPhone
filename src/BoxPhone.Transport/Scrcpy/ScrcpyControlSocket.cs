@@ -38,8 +38,6 @@ public sealed class ScrcpyControlSocket : IDisposable
     private const int MotionActionDown        = 0;
     private const int MotionActionUp          = 1;
     private const int MotionActionMove        = 2;
-    private const int MotionActionPointerDown = 5;  // for multi-touch second finger
-    private const int MotionActionPointerUp   = 6;
 
     // Button mask: primary touch
     private const int ButtonPrimary = 1;

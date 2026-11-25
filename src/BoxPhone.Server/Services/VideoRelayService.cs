@@ -18,7 +18,6 @@
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using Microsoft.AspNetCore.Http;
-using BoxPhone.Runtime.Humanizer;
 
 namespace BoxPhone.Server.Services;
 
@@ -29,7 +28,6 @@ namespace BoxPhone.Server.Services;
 public sealed class VideoRelayService
 {
     private readonly DeviceActorSupervisor         _supervisor;
-    private readonly HumanizerEngine               _humanizer;
     private readonly ILogger<VideoRelayService>    _log;
 
     // Sync broadcast groups: masterSerial → set of slave serials
@@ -43,11 +41,9 @@ public sealed class VideoRelayService
 
     public VideoRelayService(
         DeviceActorSupervisor      supervisor,
-        HumanizerEngine            humanizer,
         ILogger<VideoRelayService> log)
     {
         _supervisor = supervisor;
-        _humanizer  = humanizer;
         _log        = log;
     }
 
@@ -388,15 +384,6 @@ public sealed class VideoRelayService
         {
             ArrayPool<byte>.Shared.Return(sendBuf);
         }
-    }
-
-    // Box-Muller Gaussian (σ for Sync Broadcast jitter)
-    private static double SampleGaussian(double mean, double sigma)
-    {
-        double u1 = 1.0 - Random.Shared.NextDouble();
-        double u2 = 1.0 - Random.Shared.NextDouble();
-        double z  = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Sin(2.0 * Math.PI * u2);
-        return mean + sigma * z;
     }
 }
 

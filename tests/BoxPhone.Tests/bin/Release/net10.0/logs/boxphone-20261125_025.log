@@ -1,8 +1,0 @@
-2026-11-25 10:19:01.553 +07:00 [INF] BoxPhone Server starting...
-2026-11-25 10:19:01.562 +07:00 [INF] User profile is available. Using 'C:\Users\Admin\AppData\Local\ASP.NET\DataProtection-Keys' as key repository and Windows DPAPI to encrypt keys at rest.
-2026-11-25 10:19:01.594 +07:00 [INF] Request starting HTTP/1.1 GET http://localhost/api/devices/UNKNOWN-SERIAL - null null
-2026-11-25 10:19:01.614 +07:00 [INF] Authorization failed. These requirements were not met:
-DenyAnonymousAuthorizationRequirement: Requires an authenticated user.
-2026-11-25 10:19:01.617 +07:00 [INF] AuthenticationScheme: Bearer was challenged.
-2026-11-25 10:19:01.618 +07:00 [INF] HTTP GET /api/devices/UNKNOWN-SERIAL responded 401 in 10.5460 ms
-2026-11-25 10:19:01.618 +07:00 [INF] Request finished HTTP/1.1 GET http://localhost/api/devices/UNKNOWN-SERIAL - 401 null null 23.8354ms

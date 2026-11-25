@@ -4,8 +4,6 @@
 // ADB host protocol spec:
 //   https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/SERVICES.TXT
 // ===========================================================================
-using BoxPhone.Transport.Adb;
-
 namespace BoxPhone.Transport.Adb;
 
 /// <summary>
@@ -232,7 +230,7 @@ public sealed class AdbSmartSocketClient : IAsyncDisposable
                 };
                 socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
                 await socket.ConnectAsync(new IPEndPoint(IPAddress.Parse(_host), _port), ct);
-                return new AdbSession(socket, _log);
+                return new AdbSession(socket);
             }
             catch (SocketException ex) when (attempt < AdbConstants.ConnectMaxRetries - 1
                                               && !ct.IsCancellationRequested)
@@ -291,14 +289,12 @@ public sealed class AdbSmartSocketClient : IAsyncDisposable
 public sealed class AdbSession : IAsyncDisposable
 {
     private readonly Socket        _socket;
-    private readonly ILogger       _log;
     private readonly NetworkStream _stream;
     private bool                   _disposed;
 
-    internal AdbSession(Socket socket, ILogger log)
+    internal AdbSession(Socket socket)
     {
         _socket = socket;
-        _log    = log;
         _stream = new NetworkStream(socket, ownsSocket: false);
     }
 

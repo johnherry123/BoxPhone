@@ -1,0 +1,23 @@
+# Build outputs
+[Bb]in/
+[Oo]bj/
+[Tt]est[Rr]esults/
+*.user
+*.suo
+*.sln.docstates
+.vs/
+
+# Frontend / Node
+node_modules/
+dist/
+
+# Runtime SQLite databases & logs
+*.db
+*.db-shm
+*.db-wal
+logs/
+*.log
+
+# Runtime generated config & keys
+src/BoxPhone.Server/viewer-config.json
+src/BoxPhone.Server/boxphone_tunnel_ed25519*

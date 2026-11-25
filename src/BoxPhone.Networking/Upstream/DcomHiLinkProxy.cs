@@ -16,8 +16,6 @@
 //   giải quyết bởi OS nhưng qua DNS server của Dcom (ISP 4G), không qua
 //   default route. Đây là hành vi mong muốn — traffic = Dcom NIC.
 // ===========================================================================
-using System.Net.Http.Headers;
-
 namespace BoxPhone.Networking.Upstream;
 
 public sealed class DcomHiLinkProxy : IUpstreamProxy, IAsyncDisposable

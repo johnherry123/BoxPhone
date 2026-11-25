@@ -3,8 +3,6 @@
 // Persistent host:track-devices stream — instant attach/detach detection,
 // no polling. Exponential back-off reconnect on daemon restart.
 // ===========================================================================
-using BoxPhone.Transport.Adb;
-
 namespace BoxPhone.Transport.Adb;
 
 /// <summary>Represents a device plug/unplug event from ADB.</summary>
@@ -197,7 +195,7 @@ public sealed class AdbDeviceMonitor : IAsyncDisposable
 
             foreach (string serial in removed)
             {
-                bool wasReady = _knownDevices.Remove(serial);
+                _knownDevices.Remove(serial);
                 _knownStates.Remove(serial);
                 _log.LogWarning("Device DETACHED: {S}", serial);
                 _eventChannel.Writer.TryWrite(new DeviceAttachEvent(serial, false, "detached"));

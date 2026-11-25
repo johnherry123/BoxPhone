@@ -1416,20 +1416,6 @@ textarea {
   line-height: 1.5;
 }
 
-.proxy-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 11px 18px;
-  border-bottom: 1px solid var(--border);
-}
-
-.proxy-host {
-  font-family: var(--font-mono);
-  font-weight: 500;
-  flex: 1;
-}
-
 .empty-state {
   min-height: 60vh;
   display: flex;

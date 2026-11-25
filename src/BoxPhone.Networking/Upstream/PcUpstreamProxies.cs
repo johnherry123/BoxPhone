@@ -8,8 +8,6 @@
 //                               users can paste ip:port:user:pass without worrying
 //                               whether their provider issued HTTP or SOCKS5.
 // ===========================================================================
-using System.Net.Http.Headers;
-
 namespace BoxPhone.Networking.Upstream;
 
 /// <summary>

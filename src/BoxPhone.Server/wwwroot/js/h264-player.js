@@ -11,13 +11,13 @@
  */
 
 export const OP_TOUCH_BEGIN = 0x01;
-export const OP_TOUCH_MOVE  = 0x02;
-export const OP_TOUCH_END   = 0x03;
-export const OP_KEY_PRESS   = 0x04;
+export const OP_TOUCH_MOVE = 0x02;
+export const OP_TOUCH_END = 0x03;
+export const OP_KEY_PRESS = 0x04;
 
 export function buildControlPacket(opCode, normX, normY) {
   const buf = new ArrayBuffer(9);
-  const dv  = new DataView(buf);
+  const dv = new DataView(buf);
   dv.setUint8(0, opCode);
   if (opCode === OP_KEY_PRESS) {
     dv.setFloat32(1, normX, true /* LE */);
@@ -31,37 +31,35 @@ export function buildControlPacket(opCode, normX, normY) {
 
 export class H264Player {
   constructor(canvas, serial, wsBase, apiKey, customRoutes = null) {
-    this.canvas          = canvas;
-    this.ctx2d           = canvas.getContext('2d', { alpha: false });
-    this.serial          = serial;
-    this.wsBase          = wsBase;
-    this.apiBase         = wsBase.replace(/^ws/i, 'http');
-    this.apiKey          = apiKey;
-    this.customWsUrl     = customRoutes?.wsUrl || null;
-    this.customFrameFn   = customRoutes?.frameUrlFn || null;
-    this.skipAuthHeader  = Boolean(customRoutes?.skipAuthHeader);
+    this.canvas = canvas;
+    this.ctx2d = canvas.getContext('2d', { alpha: false });
+    this.serial = serial;
+    this.wsBase = wsBase;
+    this.apiBase = wsBase.replace(/^ws/i, 'http');
+    this.apiKey = apiKey;
+    this.customWsUrl = customRoutes?.wsUrl || null;
+    this.customFrameFn = customRoutes?.frameUrlFn || null;
+    this.skipAuthHeader = Boolean(customRoutes?.skipAuthHeader);
 
-    this._ws                 = null;
-    this._decoder            = null;
-    this._decoderCfg         = null;
-    this._spsPpsData         = null;
-    this._retryDelay         = 500;
-    this._retryTimer         = null;
+    this._ws = null;
+    this._decoder = null;
+    this._decoderCfg = null;
+    this._spsPpsData = null;
+    this._retryDelay = 500;
+    this._retryTimer = null;
     this._fallbackStartTimer = null;
-    this._fallbackLoopTimer  = null;
-    this._fallbackBusy       = false;
-    this._destroyed          = false;
-    this._isConnected        = false;
+    this._fallbackLoopTimer = null;
+    this._fallbackBusy = false;
+    this._destroyed = false;
+    this._isConnected = false;
     this._waitingForKeyframe = true;
-    this._codec              = 'avc1.640020';
-    this._headerLen          = 9;
-    this._frameCount         = 0;
-    this._primingFirstFrame  = false;
-    this._pendingChunks      = [];
+    this._codec = 'avc1.640020';
+    this._headerLen = 9;
+    this._frameCount = 0;
 
     this.onStateChange = null;
-    this.onResolution  = null;
-    this.onError       = null;
+    this.onResolution = null;
+    this.onError = null;
   }
 
   start() {
@@ -140,7 +138,7 @@ export class H264Player {
 
   _syncCanvasSize(w, h) {
     if (w > 0 && h > 0 && (this.canvas.width !== w || this.canvas.height !== h)) {
-      this.canvas.width  = w;
+      this.canvas.width = w;
       this.canvas.height = h;
       if (this.canvas.parentElement && this.canvas.parentElement.classList.contains('canvas-wrap')) {
         this.canvas.parentElement.style.aspectRatio = `${w} / ${h}`;
@@ -160,9 +158,9 @@ export class H264Player {
       ws.binaryType = 'arraybuffer';
       this._ws = ws;
 
-      ws.onopen    = () => this._onOpen();
-      ws.onclose   = () => this._onClose();
-      ws.onerror   = () => {};
+      ws.onopen = () => this._onOpen();
+      ws.onclose = () => this._onClose();
+      ws.onerror = () => { };
       ws.onmessage = (e) => this._onMessage(e.data);
     } catch (_) {
       this._scheduleRetry();
@@ -170,11 +168,9 @@ export class H264Player {
   }
 
   _onOpen() {
-    this._retryDelay        = 500;
-    this._isConnected       = true;
-    this._frameCount        = 0;
-    this._primingFirstFrame = false;
-    this._pendingChunks     = [];
+    this._retryDelay = 500;
+    this._isConnected = true;
+    this._frameCount = 0;
     this._initDecoder(this._codec, 'no-preference');
   }
 
@@ -190,7 +186,7 @@ export class H264Player {
   _closeWs() {
     if (this._ws) {
       this._ws.onopen = this._ws.onclose = this._ws.onerror = this._ws.onmessage = null;
-      try { this._ws.close(); } catch (_) {}
+      try { this._ws.close(); } catch (_) { }
       this._ws = null;
     }
   }
@@ -209,16 +205,16 @@ export class H264Player {
     if (typeof VideoDecoder === 'undefined') return;
 
     const cfg = {
-      codec:                codec,
-      optimizeForLatency:   true,
+      codec: codec,
+      optimizeForLatency: true,
       hardwareAcceleration: hwMode,
     };
-    this._decoderCfg         = cfg;
+    this._decoderCfg = cfg;
     this._waitingForKeyframe = true;
 
     this._decoder = new VideoDecoder({
       output: (frame) => this._onVideoFrame(frame),
-      error:  (err)   => {
+      error: (err) => {
         console.warn(`[H264Player:${this.serial}] WebCodecs fallback notice:`, err);
         this._closeDecoder();
         if (hwMode === 'no-preference') {
@@ -233,7 +229,7 @@ export class H264Player {
       this._decoder.configure(cfg);
     } catch (_) {
       cfg.codec = 'avc1.42E01F';
-      try { this._decoder.configure(cfg); } catch (__) {}
+      try { this._decoder.configure(cfg); } catch (__) { }
     }
   }
 
@@ -241,7 +237,7 @@ export class H264Player {
     if (this._decoder) {
       try {
         if (this._decoder.state !== 'closed') this._decoder.close();
-      } catch (_) {}
+      } catch (_) { }
       this._decoder = null;
     }
   }
@@ -263,18 +259,18 @@ export class H264Player {
   _onMessage(data) {
     if (!(data instanceof ArrayBuffer) || data.byteLength < this._headerLen) return;
 
-    const dv      = new DataView(data);
-    const ptsLo   = dv.getUint32(0, true);
-    const ptsHi   = dv.getUint32(4, true);
-    const pts     = Math.max(0, ptsHi * 0x100000000 + ptsLo);
-    const isKey   = dv.getUint8(8) === 1;
-    let   nalData = data.slice(this._headerLen);
+    const dv = new DataView(data);
+    const ptsLo = dv.getUint32(0, true);
+    const ptsHi = dv.getUint32(4, true);
+    const pts = Math.max(0, ptsHi * 0x100000000 + ptsLo);
+    const isKey = dv.getUint8(8) === 1;
+    let nalData = data.slice(this._headerLen);
 
     if (nalData.byteLength === 0) return;
 
-    const bytes     = new Uint8Array(nalData);
-    const hasSps    = this._containsNalType(bytes, 7);
-    const hasIdr    = this._containsNalType(bytes, 5);
+    const bytes = new Uint8Array(nalData);
+    const hasSps = this._containsNalType(bytes, 7);
+    const hasIdr = this._containsNalType(bytes, 5);
     const hasNonIdr = this._containsNalType(bytes, 1);
 
     if (hasSps) {
@@ -287,7 +283,7 @@ export class H264Player {
 
     if ((isKey || hasIdr) && !hasSps && this._spsPpsData) {
       const spsBytes = new Uint8Array(this._spsPpsData);
-      const merged   = new Uint8Array(spsBytes.byteLength + bytes.byteLength);
+      const merged = new Uint8Array(spsBytes.byteLength + bytes.byteLength);
       merged.set(spsBytes, 0);
       merged.set(bytes, spsBytes.byteLength);
       nalData = merged.buffer;
@@ -308,9 +304,9 @@ export class H264Player {
     if (chunkIsKey) this._waitingForKeyframe = false;
 
     const chunk = new EncodedVideoChunk({
-      type:      chunkIsKey ? 'key' : 'delta',
+      type: chunkIsKey ? 'key' : 'delta',
       timestamp: pts,
-      data:      nalData,
+      data: nalData,
     });
 
     try {
@@ -325,7 +321,7 @@ export class H264Player {
             try {
               await this._decoder.flush();
               this._waitingForKeyframe = true;
-            } catch (_) {}
+            } catch (_) { }
           }
         }, 90);
       } else if (!chunkIsKey) {
@@ -359,9 +355,9 @@ export class H264Player {
 
         if ((bytes[i + sc] & 0x1F) !== 7) continue;
 
-        const profile    = bytes[i + sc + 1];
+        const profile = bytes[i + sc + 1];
         const constraint = bytes[i + sc + 2];
-        const level      = bytes[i + sc + 3];
+        const level = bytes[i + sc + 3];
 
         const pp = profile.toString(16).padStart(2, '0');
         const cc = constraint.toString(16).padStart(2, '0');
@@ -375,22 +371,17 @@ export class H264Player {
               this._decoderCfg = { ...this._decoderCfg, codec: detected };
               this._decoder.configure(this._decoderCfg);
               this._waitingForKeyframe = true;
-            } catch (_) {}
+            } catch (_) { }
           }
         }
         return;
       }
-    } catch (_) {}
+    } catch (_) { }
   }
 
   _setState(state) {
     this._state = state;
     if (typeof this.onStateChange === 'function') this.onStateChange(state);
-  }
-
-  _onError(err) {
-    if (typeof this.onError === 'function') this.onError(err);
-    this._scheduleRetry();
   }
 
   get isStreaming() { return this._state === 'streaming'; }

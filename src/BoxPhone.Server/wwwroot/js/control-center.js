@@ -25,7 +25,6 @@ const STATE = {
   proxies: [],
   shares: [],
   viewerBaseUrl: '',
-  shareHost: null,
   selectedSerials: new Set(),
   syncEnabled: false,     // false = 1 Máy lẻ, true = Đồng loạt các máy đã tick chọn
   focusSerial: null,
@@ -110,7 +109,7 @@ async function launchApp() {
 
   if (!STATE.appWired) {
     STATE.appWired = true;
-    initWebRtcShareHost();
+    startShareStatusPolling();
     wireNavigation();
     wireCommandBar();
     wireControlModeControls();
@@ -313,7 +312,6 @@ function handleFleetStatus(snapshots) {
   updateSelectionCounter();
   syncVisualClasses();
   renderDeviceTable();
-  STATE.shareHost?.notifyFleetUpdated();
 
   const sel = document.getElementById('select-log-serial');
   const existing = new Set(Array.from(sel.options).map(o => o.value));
@@ -1243,7 +1241,7 @@ function wireNavigation() {
 // ============================================================================
 // ── Zero-Install Customer HTTPS Gateway Studio ───────────────────────────────
 // ============================================================================
-function initWebRtcShareHost() {
+function startShareStatusPolling() {
   // Poll live viewer counts & public HTTPS tunnel status every 4s
   setInterval(() => {
     loadShares(true);

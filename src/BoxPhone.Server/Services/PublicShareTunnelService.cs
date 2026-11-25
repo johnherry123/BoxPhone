@@ -22,7 +22,6 @@ namespace BoxPhone.Server.Services;
 public sealed partial class PublicShareTunnelService : BackgroundService
 {
     private readonly IServiceScopeFactory              _scopeFactory;
-    private readonly IWebHostEnvironment               _env;
     private readonly ILogger<PublicShareTunnelService> _log;
 
     private readonly ConcurrentDictionary<string, bool>                    _allowControlMap = new(StringComparer.OrdinalIgnoreCase);
@@ -39,11 +38,9 @@ public sealed partial class PublicShareTunnelService : BackgroundService
 
     public PublicShareTunnelService(
         IServiceScopeFactory              scopeFactory,
-        IWebHostEnvironment               env,
         ILogger<PublicShareTunnelService> log)
     {
         _scopeFactory = scopeFactory;
-        _env          = env;
         _log          = log;
     }
 
@@ -309,32 +306,6 @@ public sealed partial class PublicShareTunnelService : BackgroundService
             "System32", "OpenSSH", "ssh.exe");
         if (File.Exists(sysSsh)) return sysSsh;
         return "ssh.exe";
-    }
-
-    private async Task<string?> EnsureLocalTunnelKeyAsync(string sshExe, CancellationToken ct)
-    {
-        try
-        {
-            string keyPath = Path.Combine(_env.ContentRootPath, "boxphone_tunnel_ed25519");
-            if (File.Exists(keyPath)) return keyPath;
-
-            string keygen = Path.Combine(Path.GetDirectoryName(sshExe) ?? string.Empty, "ssh-keygen.exe");
-            if (!File.Exists(keygen)) return null;
-
-            using var p = Process.Start(new ProcessStartInfo
-            {
-                FileName        = keygen,
-                Arguments       = $"-t ed25519 -f \"{keyPath}\" -N \"\" -q",
-                UseShellExecute = false,
-                CreateNoWindow  = true
-            });
-            if (p is not null) await p.WaitForExitAsync(ct);
-            return File.Exists(keyPath) ? keyPath : null;
-        }
-        catch
-        {
-            return null;
-        }
     }
 
     public override async Task StopAsync(CancellationToken cancellationToken)
