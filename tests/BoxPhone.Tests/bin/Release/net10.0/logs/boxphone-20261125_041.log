@@ -1,0 +1,11 @@
+2026-11-25 13:22:15.572 +07:00 [INF] BoxPhone Server starting — Phase 5 Production.
+2026-11-25 13:22:15.583 +07:00 [INF] User profile is available. Using 'C:\Users\Admin\AppData\Local\ASP.NET\DataProtection-Keys' as key repository and Windows DPAPI to encrypt keys at rest.
+2026-11-25 13:22:15.593 +07:00 [INF] DeviceFleetManager started — watching for USB hotplug events.
+2026-11-25 13:22:15.654 +07:00 [INF] Request starting HTTP/1.1 GET http://localhost/api/devices/UNKNOWN-SERIAL - null null
+2026-11-25 13:22:15.701 +07:00 [INF] Authorization failed. These requirements were not met:
+DenyAnonymousAuthorizationRequirement: Requires an authenticated user.
+2026-11-25 13:22:15.703 +07:00 [INF] AuthenticationScheme: Bearer was challenged.
+2026-11-25 13:22:15.704 +07:00 [INF] HTTP GET /api/devices/UNKNOWN-SERIAL responded 401 in 9.2479 ms
+2026-11-25 13:22:15.704 +07:00 [INF] Request finished HTTP/1.1 GET http://localhost/api/devices/UNKNOWN-SERIAL - 401 null null 50.1798ms
+2026-11-25 13:22:15.952 +07:00 [INF] DeviceFleetManager stopped.
+2026-11-25 13:22:15.952 +07:00 [INF] DeviceFleetManager stopped.

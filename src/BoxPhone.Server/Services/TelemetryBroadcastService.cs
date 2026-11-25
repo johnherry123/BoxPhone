@@ -1,0 +1,115 @@
+// ===========================================================================
+// BoxPhone.Server.Services — TelemetryBroadcastService
+//
+// IHostedService chạy nền:
+//   • Mỗi 1000ms: collect DeviceActorSupervisor.GetAllSnapshots() → push
+//     "OnFleetStatus" tới tất cả TelemetryHub clients.
+//   • Subscribe DeviceActor.OnAlert → phát "OnCaptchaDetected" tức thì
+//     kèm FrameSnapshot base64 khi AlertType = CaptchaDetected.
+//
+// Thread-safety: timer callback chạy single-threaded qua PeriodicTimer.
+// Alert subscription: thêm/xóa handler thread-safe qua Interlocked flag.
+// ===========================================================================
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.Extensions.Hosting;
+using BoxPhone.Server.Hubs;
+
+namespace BoxPhone.Server.Services;
+
+public sealed class TelemetryBroadcastService : BackgroundService
+{
+    private readonly DeviceActorSupervisor        _supervisor;
+    private readonly IHubContext<TelemetryHub>    _hub;
+    private readonly ILogger<TelemetryBroadcastService> _log;
+
+    // Track which actor serials we have already subscribed to alerts for.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _subscribed = new();
+
+    public TelemetryBroadcastService(
+        DeviceActorSupervisor        supervisor,
+        IHubContext<TelemetryHub>    hub,
+        ILogger<TelemetryBroadcastService> log)
+    {
+        _supervisor = supervisor;
+        _hub        = hub;
+        _log        = log;
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(1000));
+
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                await timer.WaitForNextTickAsync(stoppingToken);
+
+                // 1. Subscribe to any newly registered actors' OnAlert events
+                EnsureAlertSubscriptions();
+
+                // 2. Collect fleet snapshots and push to all telemetry clients
+                var snapshots = _supervisor.GetAllSnapshots();
+                await _hub.Clients.All.SendAsync(
+                    TelemetryHub.ServerMethods.OnFleetStatus,
+                    snapshots,
+                    stoppingToken);
+            }
+            catch (OperationCanceledException) { break; }
+            catch (Exception ex)
+            {
+                _log.LogError(ex, "[Telemetry] Broadcast error.");
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+
+    private void EnsureAlertSubscriptions()
+    {
+        foreach (var actor in _supervisor.All)
+        {
+            if (_subscribed.TryAdd(actor.Serial, 0))
+            {
+                // Wire OnAlert event — fires from DeviceActor's loop thread
+                actor.OnAlert += OnActorAlertAsync;
+                _log.LogDebug("[Telemetry] Subscribed to alerts for {S}.", actor.Serial);
+            }
+        }
+    }
+
+    private async ValueTask OnActorAlertAsync(DeviceAlert alert)
+    {
+        try
+        {
+            if (alert.Type == AlertType.CaptchaDetected ||
+                alert.Type == AlertType.ManualInterventionRequired)
+            {
+                string? snapshotBase64 = alert.FrameSnapshot is { Length: > 0 } snap
+                    ? Convert.ToBase64String(snap)
+                    : null;
+
+                var payload = new
+                {
+                    serial         = alert.DeviceSerial,
+                    label          = alert.Type.ToString(),
+                    detail         = alert.Detail,
+                    snapshotBase64 = snapshotBase64,
+                    timestampUtc   = alert.TimestampUtc
+                };
+
+                await _hub.Clients.All.SendAsync(
+                    TelemetryHub.ServerMethods.OnCaptchaDetected,
+                    payload);
+
+                _log.LogWarning("[Telemetry] CaptchaAlert broadcasted for {S}: {D}",
+                    alert.DeviceSerial, alert.Detail);
+            }
+        }
+        catch (Exception ex)
+        {
+            _log.LogError(ex, "[Telemetry] OnActorAlertAsync error for {S}.", alert.DeviceSerial);
+        }
+    }
+}
+

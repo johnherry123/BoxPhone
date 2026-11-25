@@ -1,0 +1,23 @@
+// ===========================================================================
+// BoxPhone.Tests — Global Usings
+// ===========================================================================
+global using System;
+global using System.Buffers;
+global using System.Collections.Generic;
+global using System.Drawing;
+global using System.IO;
+global using System.Linq;
+global using System.Net;
+global using System.Net.Sockets;
+global using System.Net.WebSockets;
+global using System.Text;
+global using System.Threading;
+global using System.Threading.Channels;
+global using System.Threading.Tasks;
+global using FluentAssertions;
+global using NSubstitute;
+global using Xunit;
+global using Microsoft.Extensions.Logging;
+global using BoxPhone.Shared.Abstractions;
+global using BoxPhone.Shared.Models;
+global using BoxPhone.Runtime.Actors;

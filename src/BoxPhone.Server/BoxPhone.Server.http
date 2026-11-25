@@ -1,0 +1,6 @@
+@BoxPhone.Server_HostAddress = http://localhost:5215
+
+GET {{BoxPhone.Server_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

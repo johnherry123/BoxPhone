@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<html lang="vi" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>BoxPhone Live — Xem Điện Thoại Trực Tiếp</title>
+  <style>
+    :root {
+      --bg: #090b10;
+      --surface: #121621;
+      --elevated: #1a2030;
+      --border: #262f45;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --primary: #6366f1;
+      --emerald: #10b981;
+      --amber: #f59e0b;
+      --danger: #ef4444;
+      --card-w: 295px;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: radial-gradient(circle at top, #13192b 0%, var(--bg) 65%);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      user-select: none;
+    }
+    .topbar {
+      background: rgba(18, 22, 33, 0.94);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      position: sticky;
+      top: 0;
+      z-index: 50;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand-icon {
+      width: 34px; height: 34px; border-radius: 9px;
+      background: linear-gradient(135deg, #6366f1, #4f46e5);
+      display: grid; place-items: center; color: #fff; font-weight: 700;
+      box-shadow: 0 4px 14px rgba(99, 102, 241, 0.35);
+    }
+    .room-title { font-size: 14.5px; font-weight: 700; }
+    .room-sub { font-size: 11.5px; color: var(--muted); }
+    .controls-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      border: 1px solid var(--border); background: var(--elevated);
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--amber); }
+    .badge-live .dot { background: var(--emerald); box-shadow: 0 0 8px var(--emerald); }
+    .badge-err .dot { background: var(--danger); }
+    .perm-view { color: #fbbf24; border-color: rgba(245, 158, 11, 0.35); background: rgba(245, 158, 11, 0.1); }
+    .perm-ctrl { color: #34d399; border-color: rgba(16, 185, 129, 0.35); background: rgba(16, 185, 129, 0.12); }
+    .zoom-wrap {
+      display: flex; align-items: center; gap: 6px;
+      background: var(--elevated); border: 1px solid var(--border);
+      padding: 4px 10px; border-radius: 8px; font-size: 12px; color: var(--muted);
+    }
+    .zoom-wrap input { width: 80px; accent-color: var(--primary); cursor: pointer; }
+    .stage {
+      flex: 1;
+      padding: 18px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      align-items: flex-start;
+      gap: 20px;
+    }
+    .status-box {
+      margin: 56px auto;
+      max-width: 440px;
+      text-align: center;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px 24px;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.5);
+    }
+    .spinner {
+      width: 34px; height: 34px; border-radius: 50%;
+      border: 3px solid rgba(99, 102, 241, 0.2);
+      border-top-color: var(--primary);
+      animation: spin 0.85s linear infinite;
+      margin: 0 auto 14px;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .status-box h2 { font-size: 16px; margin-bottom: 8px; }
+    .status-box p { font-size: 13px; color: var(--muted); line-height: 1.5; }
+    .phone-card {
+      width: var(--card-w);
+      background: #0d1018;
+      border: 2px solid #283249;
+      border-radius: 22px;
+      overflow: hidden;
+      box-shadow: 0 18px 45px rgba(0,0,0,0.65);
+      display: flex;
+      flex-direction: column;
+    }
+    .phone-head {
+      padding: 8px 12px;
+      background: #131826;
+      border-bottom: 1px solid #222b40;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .phone-idx {
+      color: #818cf8;
+      font-family: monospace;
+      font-weight: 700;
+      margin-right: 6px;
+    }
+    .live-pill {
+      font-size: 10px; font-weight: 700; color: #34d399;
+      background: rgba(16, 185, 129, 0.14); padding: 2px 7px; border-radius: 99px;
+    }
+    .canvas-wrap {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 442 / 960;
+      background: #050608;
+      overflow: hidden;
+      touch-action: none;
+    }
+    .canvas-wrap.interactive { cursor: pointer; }
+    .device-canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      object-fit: contain;
+    }
+    .stream-loader {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      background: rgba(5, 6, 10, 0.72);
+      font-size: 12px;
+      color: var(--muted);
+      pointer-events: none;
+    }
+    .type-bar {
+      display: flex; gap: 6px; padding: 7px 9px;
+      background: #111623; border-top: 1px solid #222b40;
+    }
+    .type-bar input {
+      flex: 1; background: #1a2234; border: 1px solid #2d3a56;
+      border-radius: 7px; padding: 6px 9px; color: #fff; font-size: 12px; outline: none;
+    }
+    .type-bar button {
+      background: var(--primary); color: #fff; border: none;
+      border-radius: 7px; padding: 0 11px; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .phone-chin {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      background: #101420;
+      border-top: 1px solid #222b40;
+    }
+    .chin-btn {
+      background: transparent; border: none; color: var(--muted);
+      padding: 9px 0; font-size: 12px; font-weight: 600; cursor: pointer;
+      transition: background 120ms, color 120ms;
+    }
+    .chin-btn:hover { background: #1b2236; color: #fff; }
+    .toast {
+      position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
+      background: #1e293b; border: 1px solid #334155; color: #fff;
+      padding: 9px 16px; border-radius: 99px; font-size: 12.5px; z-index: 100;
+      box-shadow: 0 10px 28px rgba(0,0,0,0.6);
+      white-space: nowrap;
+    }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon">BP</div>
+      <div>
+        <div id="room-title" class="room-title">Phòng Xem Điện Thoại Trực Tiếp</div>
+        <div class="room-sub">Truyền hình 60 FPS trực tiếp · Không cần cài đặt ứng dụng</div>
+      </div>
+    </div>
+    <div class="controls-right">
+      <span id="perm-badge" class="badge perm-view" hidden>👁️ Chỉ xem trực tiếp</span>
+      <span id="conn-badge" class="badge"><span class="dot"></span><span id="conn-text">Đang mở màn hình…</span></span>
+      <div class="zoom-wrap" title="Phóng to / Thu nhỏ kích thước màn hình">
+        <span>Cỡ màn:</span>
+        <input id="zoom-slider" type="range" min="200" max="460" step="10" value="295" />
+      </div>
+    </div>
+  </header>
+
+  <main class="stage">
+    <div id="status-box" class="status-box">
+      <div id="status-spinner" class="spinner"></div>
+      <h2 id="status-title">Đang kết nối tới điện thoại…</h2>
+      <p id="status-desc">Màn hình trực tiếp sẽ hiển thị sau giây lát.</p>
+    </div>
+    <div id="phones-wrap" style="display:flex;flex-wrap:wrap;justify-content:center;gap:20px;width:100%" hidden></div>
+  </main>
+
+  <div id="viewer-toast" class="toast" hidden></div>
+
+  <script type="module">
+    import {
+      H264Player, buildControlPacket,
+      OP_TOUCH_BEGIN, OP_TOUCH_MOVE, OP_TOUCH_END, OP_KEY_PRESS
+    } from '/js/h264-player.js';
+
+    function parseCredentials() {
+      const pathMatch = location.pathname.match(/\/s\/([a-zA-Z0-9_-]+)/);
+      const q = new URLSearchParams(location.search);
+      const h = new URLSearchParams((location.hash || '').replace(/^#/, ''));
+      return {
+        id: (pathMatch ? pathMatch[1] : (q.get('id') || h.get('id') || '')).trim(),
+        key: (q.get('k') || q.get('key') || h.get('k') || h.get('key') || '').trim()
+      };
+    }
+
+    const creds = parseCredentials();
+    const wsProto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const wsBase = `${wsProto}://${location.host}`;
+    const apiBase = `${location.protocol}//${location.host}`;
+
+    const statusBox = document.getElementById('status-box');
+    const statusSpinner = document.getElementById('status-spinner');
+    const statusTitle = document.getElementById('status-title');
+    const statusDesc = document.getElementById('status-desc');
+    const phonesWrap = document.getElementById('phones-wrap');
+    const connBadge = document.getElementById('conn-badge');
+    const connText = document.getElementById('conn-text');
+    const permBadge = document.getElementById('perm-badge');
+    const roomTitle = document.getElementById('room-title');
+    const zoomSlider = document.getElementById('zoom-slider');
+
+    const savedZoom = localStorage.getItem('bp_viewer_zoom');
+    if (savedZoom) {
+      document.documentElement.style.setProperty('--card-w', savedZoom + 'px');
+      zoomSlider.value = savedZoom;
+    }
+    zoomSlider.addEventListener('input', () => {
+      document.documentElement.style.setProperty('--card-w', zoomSlider.value + 'px');
+      localStorage.setItem('bp_viewer_zoom', zoomSlider.value);
+    });
+
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = document.getElementById('viewer-toast');
+      el.textContent = msg;
+      el.hidden = false;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { el.hidden = true; }, 2200);
+    }
+
+    let allowControl = false;
+    let pollTimer = null;
+    const cards = new Map(); // serial -> { el, player, wrap, loader, chin, typeBar, titleEl, idxEl }
+
+    if (!creds.id || !creds.key) {
+      statusSpinner.hidden = true;
+      statusTitle.textContent = 'Đường dẫn thiếu mã truy cập';
+      statusDesc.textContent = 'Vui lòng mở đầy đủ đường Link mà người quản trị đã gửi cho bạn.';
+      connBadge.className = 'badge badge-err';
+      connText.textContent = 'Thiếu mã khóa';
+    } else {
+      syncManifest();
+      pollTimer = setInterval(syncManifest, 6000);
+    }
+
+    async function syncManifest() {
+      try {
+        const res = await fetch(
+          `${apiBase}/api/customer/${encodeURIComponent(creds.id)}/manifest?k=${encodeURIComponent(creds.key)}`,
+          { cache: 'no-store' }
+        );
+        const data = await res.json().catch(() => ({}));
+
+        if (!res.ok) {
+          stopAllPlayers();
+          phonesWrap.hidden = true;
+          statusBox.hidden = false;
+          statusSpinner.hidden = true;
+          statusTitle.textContent = 'Không thể truy cập phòng xem';
+          statusDesc.textContent = data.error || 'Đường dẫn đã bị tạm khóa hoặc thu hồi.';
+          connBadge.className = 'badge badge-err';
+          connText.textContent = 'Đã khóa quyền xem';
+          permBadge.hidden = true;
+          return;
+        }
+
+        connBadge.className = 'badge badge-live';
+        connText.textContent = 'TRỰC TIẾP 60 FPS';
+        if (data.customerName) roomTitle.textContent = data.customerName;
+
+        allowControl = Boolean(data.allowControl);
+        permBadge.hidden = false;
+        if (allowControl) {
+          permBadge.className = 'badge perm-ctrl';
+          permBadge.textContent = '👆 Được phép Điều khiển';
+        } else {
+          permBadge.className = 'badge perm-view';
+          permBadge.textContent = '👁️ Chỉ xem trực tiếp';
+        }
+
+        renderDevices(data.devices || []);
+      } catch (_) {
+        connBadge.className = 'badge';
+        connText.textContent = 'Đang kết nối lại…';
+      }
+    }
+
+    function stopAllPlayers() {
+      for (const entry of cards.values()) {
+        entry.player.destroy();
+        entry.el.remove();
+      }
+      cards.clear();
+    }
+
+    function renderDevices(devices) {
+      statusBox.hidden = true;
+      phonesWrap.hidden = false;
+
+      const seen = new Set();
+      devices.forEach((d, idx) => {
+        seen.add(d.serial);
+        let entry = cards.get(d.serial);
+        if (!entry) {
+          entry = createPhoneCard(d, idx + 1);
+          cards.set(d.serial, entry);
+          phonesWrap.appendChild(entry.el);
+        }
+        entry.titleEl.textContent = d.name || `Máy #${idx + 1}`;
+        entry.idxEl.textContent = `#${String(d.index || (idx + 1)).padStart(2, '0')}`;
+        entry.wrap.classList.toggle('interactive', allowControl);
+        entry.chin.hidden = !allowControl;
+        entry.typeBar.hidden = !allowControl;
+      });
+
+      for (const [s, entry] of cards.entries()) {
+        if (!seen.has(s)) {
+          entry.player.destroy();
+          entry.el.remove();
+          cards.delete(s);
+        }
+      }
+    }
+
+    async function sendAction(serial, payload) {
+      if (!allowControl) return;
+      try {
+        await fetch(
+          `${apiBase}/api/customer/${encodeURIComponent(creds.id)}/action/${encodeURIComponent(serial)}?k=${encodeURIComponent(creds.key)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          }
+        );
+      } catch (_) {}
+    }
+
+    function createPhoneCard(dev, num) {
+      const el = document.createElement('article');
+      el.className = 'phone-card';
+      el.innerHTML = `
+        <div class="phone-head">
+          <div><span class="phone-idx">#${String(num).padStart(2, '0')}</span><span class="phone-name"></span></div>
+          <span class="live-pill">LIVE</span>
+        </div>
+        <div class="canvas-wrap" tabindex="0">
+          <canvas class="device-canvas" width="${dev.width || 442}" height="${dev.height || 960}"></canvas>
+          <div class="stream-loader">
+            <div class="spinner" style="width:24px;height:24px;margin:0"></div>
+            <span>Đang tải hình ảnh trực tiếp…</span>
+          </div>
+        </div>
+        <form class="type-bar" hidden autocomplete="off">
+          <input type="text" placeholder="Gõ tiếng Việt + Enter…" />
+          <button type="submit">Gửi</button>
+        </form>
+        <div class="phone-chin" hidden>
+          <button type="button" class="chin-btn" data-key="4">◀ Back</button>
+          <button type="button" class="chin-btn" data-key="3">● Home</button>
+          <button type="button" class="chin-btn" data-key="187">■ Đa nhiệm</button>
+          <button type="button" class="chin-btn" data-wake="1">☀ Sáng màn</button>
+        </div>`;
+
+      const wrap = el.querySelector('.canvas-wrap');
+      const canvas = el.querySelector('.device-canvas');
+      const loader = el.querySelector('.stream-loader');
+      const chin = el.querySelector('.phone-chin');
+      const typeBar = el.querySelector('.type-bar');
+      const textInp = typeBar.querySelector('input');
+
+      if (dev.width && dev.height) {
+        wrap.style.aspectRatio = `${dev.width} / ${dev.height}`;
+      }
+
+      const wsUrl = `${wsBase}/ws/customer/${encodeURIComponent(creds.id)}/${encodeURIComponent(dev.serial)}?k=${encodeURIComponent(creds.key)}`;
+      const frameUrlFn = () => `${apiBase}/api/customer/${encodeURIComponent(creds.id)}/frame/${encodeURIComponent(dev.serial)}.png?k=${encodeURIComponent(creds.key)}&t=${Date.now()}`;
+
+      const player = new H264Player(canvas, dev.serial, wsBase, '', {
+        wsUrl,
+        frameUrlFn,
+        skipAuthHeader: true
+      });
+      player.onStateChange = (st) => {
+        loader.hidden = (st === 'streaming');
+      };
+      player.start();
+
+      const getNorm = (e) => {
+        const r = canvas.getBoundingClientRect();
+        return {
+          x: Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width))),
+          y: Math.max(0, Math.min(1, (e.clientY - r.top) / Math.max(1, r.height)))
+        };
+      };
+
+      let dragging = false;
+      let lastMoveTs = 0;
+      canvas.addEventListener('pointerdown', (e) => {
+        if (!allowControl) {
+          showToast('Đường dẫn này đang ở chế độ Chỉ Xem trực tiếp');
+          return;
+        }
+        wrap.focus({ preventScroll: true });
+        canvas.setPointerCapture(e.pointerId);
+        dragging = true;
+        lastMoveTs = 0;
+        const p = getNorm(e);
+        player.sendControl(buildControlPacket(OP_TOUCH_BEGIN, p.x, p.y));
+        e.preventDefault();
+      }, { passive: false });
+
+      canvas.addEventListener('pointermove', (e) => {
+        if (!dragging || !allowControl || e.buttons === 0) return;
+        const now = performance.now();
+        if (now - lastMoveTs < 15) return; // Cap touch move at ~66Hz to eliminate uplink packet congestion
+        lastMoveTs = now;
+        const p = getNorm(e);
+        player.sendControl(buildControlPacket(OP_TOUCH_MOVE, p.x, p.y));
+      });
+
+      const stopDrag = (e) => {
+        if (!dragging) return;
+        dragging = false;
+        const p = getNorm(e);
+        player.sendControl(buildControlPacket(OP_TOUCH_END, p.x, p.y));
+      };
+      canvas.addEventListener('pointerup', stopDrag);
+      canvas.addEventListener('pointercancel', stopDrag);
+
+      canvas.addEventListener('wheel', (e) => {
+        if (!allowControl) return;
+        e.preventDefault();
+        const p = getNorm(e);
+        const sy = Math.max(0.22, Math.min(0.78, p.y));
+        const dy = e.deltaY > 0 ? -0.25 : 0.25;
+        player.sendControl(buildControlPacket(OP_TOUCH_BEGIN, p.x, sy));
+        for (let i = 1; i <= 5; i++) {
+          setTimeout(() => {
+            player.sendControl(buildControlPacket(OP_TOUCH_MOVE, p.x, Math.max(0.05, Math.min(0.95, sy + dy * i / 5))));
+          }, i * 16);
+        }
+        setTimeout(() => {
+          player.sendControl(buildControlPacket(OP_TOUCH_END, p.x, Math.max(0.05, Math.min(0.95, sy + dy))));
+        }, 105);
+      }, { passive: false });
+
+      chin.querySelectorAll('[data-key]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          if (!allowControl) return;
+          // Direct 9-byte binary WebSocket key press (<15ms, no HTTP roundtrip!)
+          player.sendControl(buildControlPacket(OP_KEY_PRESS, parseInt(btn.dataset.key, 10), 0));
+        });
+      });
+      chin.querySelector('[data-wake]').addEventListener('click', () => sendAction(dev.serial, { type: 'wake' }));
+
+      typeBar.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const val = textInp.value;
+        if (!val || !allowControl) return;
+        textInp.value = '';
+        await sendAction(dev.serial, { type: 'paste', text: val });
+      });
+
+      return {
+        el, player, wrap, loader, chin, typeBar,
+        titleEl: el.querySelector('.phone-name'),
+        idxEl: el.querySelector('.phone-idx')
+      };
+    }
+  </script>
+</body>
+</html>

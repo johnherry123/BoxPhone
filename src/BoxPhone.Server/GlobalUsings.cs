@@ -1,0 +1,19 @@
+// ===========================================================================
+// BoxPhone.Server — Global Usings
+// ===========================================================================
+global using System;
+global using System.Buffers;
+global using System.Collections.Generic;
+global using System.IO;
+global using System.Linq;
+global using System.Net.WebSockets;
+global using System.Text;
+global using System.Threading;
+global using System.Threading.Channels;
+global using System.Threading.Tasks;
+global using Microsoft.Extensions.Logging;
+global using BoxPhone.Shared.Abstractions;
+global using BoxPhone.Shared.Models;
+global using BoxPhone.Runtime.Actors;
+global using BoxPhone.Runtime.Vision;
+global using BoxPhone.Runtime.Humanizer;

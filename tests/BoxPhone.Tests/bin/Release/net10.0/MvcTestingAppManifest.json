@@ -1,0 +1,7 @@
+{
+  "BoxPhone.Networking, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null": "d:\\APPLICATION CODE\\MobileBox\\src\\BoxPhone.Networking",
+  "BoxPhone.Runtime, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null": "d:\\APPLICATION CODE\\MobileBox\\src\\BoxPhone.Runtime",
+  "BoxPhone.Server, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null": "d:\\APPLICATION CODE\\MobileBox\\src\\BoxPhone.Server",
+  "BoxPhone.Shared, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null": "d:\\APPLICATION CODE\\MobileBox\\src\\BoxPhone.Shared",
+  "BoxPhone.Transport, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null": "d:\\APPLICATION CODE\\MobileBox\\src\\BoxPhone.Transport"
+}

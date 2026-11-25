@@ -1,0 +1,475 @@
+// ===========================================================================
+// BoxPhone.Runtime.Vision — H264FrameDecoder
+//
+// Giải mã luồng NAL H.264 từ ScrcpySession sang OpenCvSharp.Mat sử dụng
+// FFmpeg.AutoGen (avcodec + swscale).
+//
+// Thiết kế:
+//   • Double-buffer: slot A và B xoay nhau; Vision Engine luôn đọc slot mới nhất.
+//   • ReaderWriterLockSlim: N readers (Vision Engine threads) + 1 writer (decoder).
+//   • Giải mã có kiểm soát nhịp: chỉ chạy khi có reader yêu cầu (pull-based).
+//   • Raw H.264 SPS/PPS + IDR keyframe replay buffer: lưu để phát lại qua WebSocket.
+//   • Không decode sang Mat mỗi frame — chỉ khi VisionEngine gọi GetLatestFrameMat().
+//
+// Thread-safety:
+//   • _codecCtx chỉ được truy cập trong decoder thread (single-threaded write).
+//   • Mat slots được bảo vệ bởi ReaderWriterLockSlim.
+//   • SPS/PPS buffer được bảo vệ bởi separate lock.
+//
+// IMPORTANT: unsafe methods are NOT async (C# restriction). The decode loop
+// is a regular async Task that calls non-async unsafe helpers synchronously.
+// ===========================================================================
+using FFmpeg.AutoGen;
+using OpenCvSharp;
+
+namespace BoxPhone.Runtime.Vision;
+
+/// <summary>
+/// Giải mã luồng raw H.264 NAL units sang khung hình OpenCV Mat (BGR24).
+/// Implements IAsyncDisposable — phải gọi await DisposeAsync() để giải phóng
+/// tất cả tài nguyên unmanaged (AVCodecContext, AVFrame, SwsContext).
+/// </summary>
+public sealed class H264FrameDecoder : IAsyncDisposable
+{
+    private readonly ILogger<H264FrameDecoder>  _log;
+    private readonly Channel<H264NalUnit>       _inputChannel;
+    private readonly string                     _deviceSerial;
+
+    // ── FFmpeg unmanaged resources (accessed only in non-async methods) ───────
+    private IntPtr  _codecCtxPtr;        // AVCodecContext*
+    private IntPtr  _yuv420FramePtr;     // AVFrame*
+    private IntPtr  _bgrFramePtr;        // AVFrame*
+    private IntPtr  _swsCtxPtr;          // SwsContext*
+    private IntPtr  _packetPtr;          // AVPacket*
+    private bool    _stubMode;           // true when codec DLLs unavailable
+
+    // ── Double-buffer Mat (decoded BGR frames) ────────────────────────────────
+    private readonly Mat[]               _matSlots        = [new Mat(), new Mat()];
+    private volatile int                 _writeSlot       = 0;
+    private readonly ReaderWriterLockSlim _frameLock      = new();
+    private long                         _decodedFrameCount;
+
+    // ── SPS/PPS + IDR keyframe replay buffer ─────────────────────────────────
+    private readonly object          _keyframeLock  = new();
+#pragma warning disable CS0649 // assigned in CacheIdrFrame; suppressed for field declaration
+    private byte[]?                  _spsPpsBuffer;         // codec extradata (set when SPS NAL arrives)
+#pragma warning restore CS0649
+    private byte[]?                  _lastIdrBuffer;        // last IDR NAL
+    private long                     _lastIdrPts;
+
+    // ── Lifecycle ─────────────────────────────────────────────────────────────
+    private CancellationTokenSource?  _cts;
+    private Task?                     _decodeLoop;
+    private int                       _disposed;
+
+    // Target decode resolution (downscaled for AI — saves CPU on N devices)
+    public  int TargetWidth  { get; init; } = 720;
+    public  int TargetHeight { get; init; } = 1600;
+
+    // Decode-on-demand throttle: only decode at this FPS for Vision Engine
+    public  int VisionFps    { get; init; } = 8;
+
+    public long DecodedFrameCount => Interlocked.Read(ref _decodedFrameCount);
+
+    public H264FrameDecoder(
+        ILogger<H264FrameDecoder> log,
+        Channel<H264NalUnit>      inputChannel,
+        string                    deviceSerial)
+    {
+        _log           = log;
+        _inputChannel  = inputChannel;
+        _deviceSerial  = deviceSerial;
+    }
+
+    // -------------------------------------------------------------------------
+    // Lifecycle
+    // -------------------------------------------------------------------------
+
+    public void Start(CancellationToken externalCt = default)
+    {
+        if (_decodeLoop is not null) return;
+
+        InitializeFfmpeg();
+
+        _cts        = CancellationTokenSource.CreateLinkedTokenSource(externalCt);
+        _decodeLoop = Task.Run(() => DecodeLoopAsync(_cts.Token), CancellationToken.None);
+        _log.LogInformation("[{S}] H264FrameDecoder started (target={W}x{H}, visionFps={F}, stub={Stub}).",
+            _deviceSerial, TargetWidth, TargetHeight, VisionFps, _stubMode);
+    }
+
+    // -------------------------------------------------------------------------
+    // Public read API
+    // -------------------------------------------------------------------------
+
+    /// <summary>
+    /// Trả về bản sao khung hình BGR mới nhất (thread-safe, non-blocking).
+    /// Trả về null nếu chưa có khung hình nào được giải mã.
+    /// Caller phải Dispose() Mat sau khi dùng xong.
+    /// </summary>
+    public Mat? GetLatestFrameMat()
+    {
+        _frameLock.EnterReadLock();
+        try
+        {
+            int readSlot = 1 - _writeSlot; // Đọc slot không đang ghi
+            var src = _matSlots[readSlot];
+            if (src.Empty()) return null;
+            return src.Clone(); // Clone để caller sở hữu độc lập
+        }
+        finally
+        {
+            _frameLock.ExitReadLock();
+        }
+    }
+
+    /// <summary>
+    /// Trả về SPS/PPS + IDR buffer để phát lại qua WebSocket.
+    /// Caller KHÔNG cần dispose — buffer là managed byte[].
+    /// </summary>
+    public (byte[]? SpsPps, byte[]? LastIdr, long IdrPts) GetKeyframeReplayBuffer()
+    {
+        lock (_keyframeLock)
+        {
+            return (_spsPpsBuffer?.ToArray(), _lastIdrBuffer?.ToArray(), _lastIdrPts);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Decode loop (runs in background Task — NOT unsafe)
+    // -------------------------------------------------------------------------
+
+    private async Task DecodeLoopAsync(CancellationToken ct)
+    {
+        // Throttle: Vision engine needs ~8 FPS, decoder reads all NALs but only
+        // converts to Mat every (1000ms / VisionFps) ms.
+        long nextDecodeMs = 0;
+        long startMs      = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+        try
+        {
+            await foreach (H264NalUnit nal in _inputChannel.Reader.ReadAllAsync(ct))
+            {
+                // Always cache SPS/PPS and IDR keyframes for instant WebSocket replay,
+                // even when FFmpeg native libraries are running in stub mode.
+                if (nal.IsKeyFrame)
+                    CacheIdrFrame(nal);
+
+                if (_stubMode)
+                {
+                    // Drain NAL units without FFmpeg Mat conversion — stub mode
+                    continue;
+                }
+
+                // Always feed into codec (needed for keyframe state machine)
+                FeedNalToDecoder(nal);
+
+                // Rate-limited BGR conversion for Vision Engine
+                long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - startMs;
+                if (nowMs >= nextDecodeMs)
+                {
+                    ReceiveAndConvertFrame();
+                    nextDecodeMs = nowMs + (1000L / VisionFps);
+                }
+            }
+        }
+        catch (OperationCanceledException) { /* normal shutdown */ }
+        catch (Exception ex)
+        {
+            _log.LogError(ex, "[{S}] H264FrameDecoder loop crashed.", _deviceSerial);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // FFmpeg pipeline — these methods are NOT async (C# disallows await+unsafe)
+    // -------------------------------------------------------------------------
+
+    private unsafe void InitializeFfmpeg()
+    {
+        // Set FFmpeg binary directory (binaries shipped by FFmpeg.AutoGen NuGet
+        // expect ffmpeg DLLs in the same folder as the executable on Windows)
+        string ffmpegBin = Path.Combine(
+            AppContext.BaseDirectory, "runtimes", "win-x64", "native");
+        if (Directory.Exists(ffmpegBin))
+            ffmpeg.RootPath = ffmpegBin;
+
+        try
+        {
+            AVCodec* codec = ffmpeg.avcodec_find_decoder(AVCodecID.AV_CODEC_ID_H264);
+            if (codec == null)
+            {
+                _log.LogWarning("[{S}] H.264 codec not found in FFmpeg — stub mode.", _deviceSerial);
+                _stubMode = true;
+                return;
+            }
+
+            AVCodecContext* ctx = ffmpeg.avcodec_alloc_context3(codec);
+            if (ctx == null)
+            {
+                _log.LogWarning("[{S}] avcodec_alloc_context3 failed — stub mode.", _deviceSerial);
+                _stubMode = true;
+                return;
+            }
+
+            // Low-latency flags: single thread, no delay
+            ctx->flags        |= ffmpeg.AV_CODEC_FLAG_LOW_DELAY;
+            ctx->thread_count  = 1;
+            ctx->thread_type   = 0;
+
+            int ret = ffmpeg.avcodec_open2(ctx, codec, null);
+            if (ret < 0)
+            {
+                _log.LogWarning("[{S}] avcodec_open2 failed: {E} — stub mode.", _deviceSerial, AvErr(ret));
+                ffmpeg.avcodec_free_context(&ctx);
+                _stubMode = true;
+                return;
+            }
+
+            _codecCtxPtr    = new IntPtr(ctx);
+            _yuv420FramePtr = new IntPtr(ffmpeg.av_frame_alloc());
+            _bgrFramePtr    = new IntPtr(ffmpeg.av_frame_alloc());
+            _packetPtr      = new IntPtr(ffmpeg.av_packet_alloc());
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "[{S}] FFmpeg initialization failed — stub mode.", _deviceSerial);
+            _stubMode = true;
+        }
+    }
+
+    private unsafe void FeedNalToDecoder(H264NalUnit nal)
+    {
+        if (_codecCtxPtr == IntPtr.Zero || _packetPtr == IntPtr.Zero) return;
+
+        AVCodecContext* ctx    = (AVCodecContext*)_codecCtxPtr;
+        AVPacket*       packet = (AVPacket*)_packetPtr;
+
+        byte[] data = nal.Data.ToArray();
+        fixed (byte* pData = data)
+        {
+            packet->data = pData;
+            packet->size = data.Length;
+            packet->pts  = nal.PresentationTimestampUs;
+            packet->dts  = nal.PresentationTimestampUs;
+
+            int ret = ffmpeg.avcodec_send_packet(ctx, packet);
+            if (ret < 0 && ret != ffmpeg.AVERROR(ffmpeg.EAGAIN))
+                _log.LogDebug("[{S}] avcodec_send_packet: {E}", _deviceSerial, AvErr(ret));
+        }
+        ffmpeg.av_packet_unref(packet);
+    }
+
+    private unsafe void ReceiveAndConvertFrame()
+    {
+        if (_codecCtxPtr == IntPtr.Zero || _yuv420FramePtr == IntPtr.Zero) return;
+
+        AVCodecContext* ctx        = (AVCodecContext*)_codecCtxPtr;
+        AVFrame*        yuv420     = (AVFrame*)_yuv420FramePtr;
+        AVFrame*        bgrFrame   = (AVFrame*)_bgrFramePtr;
+
+        int ret = ffmpeg.avcodec_receive_frame(ctx, yuv420);
+        if (ret == ffmpeg.AVERROR(ffmpeg.EAGAIN) || ret == ffmpeg.AVERROR_EOF) return;
+        if (ret < 0)
+        {
+            _log.LogDebug("[{S}] avcodec_receive_frame: {E}", _deviceSerial, AvErr(ret));
+            return;
+        }
+
+        int srcW = yuv420->width;
+        int srcH = yuv420->height;
+        if (srcW == 0 || srcH == 0)
+        {
+            ffmpeg.av_frame_unref(yuv420);
+            return;
+        }
+
+        // Lazy-init SwsContext: only recreated when resolution changes
+        InitOrUpdateSwsContext(srcW, srcH);
+
+        SwsContext* swsCtx = (SwsContext*)_swsCtxPtr;
+        if (swsCtx == null) { ffmpeg.av_frame_unref(yuv420); return; }
+
+        // Allocate bgr frame buffer
+        bgrFrame->format = (int)AVPixelFormat.AV_PIX_FMT_BGR24;
+        bgrFrame->width  = TargetWidth;
+        bgrFrame->height = TargetHeight;
+        ffmpeg.av_frame_get_buffer(bgrFrame, 0);
+
+        // YUV420P → BGR24 with scale
+        ffmpeg.sws_scale(
+            swsCtx,
+            yuv420->data, yuv420->linesize,
+            0, srcH,
+            bgrFrame->data, bgrFrame->linesize);
+
+        // Write into the double-buffer slot
+        int bgrStride = bgrFrame->linesize[0];
+        WriteBgrToSlot((byte*)bgrFrame->data[0], TargetWidth, TargetHeight, bgrStride);
+
+        ffmpeg.av_frame_unref(yuv420);
+        ffmpeg.av_frame_unref(bgrFrame);
+
+        Interlocked.Increment(ref _decodedFrameCount);
+    }
+
+    private unsafe void InitOrUpdateSwsContext(int srcW, int srcH)
+    {
+        SwsContext* existing = (SwsContext*)_swsCtxPtr;
+
+        if (existing != null)
+        {
+            AVFrame* yuv = (AVFrame*)_yuv420FramePtr;
+            // If dimensions unchanged, reuse
+            if (yuv->width == srcW && yuv->height == srcH) return;
+
+            ffmpeg.sws_freeContext(existing);
+            _swsCtxPtr = IntPtr.Zero;
+        }
+
+        SwsContext* newCtx = ffmpeg.sws_getContext(
+            srcW, srcH, AVPixelFormat.AV_PIX_FMT_YUV420P,
+            TargetWidth, TargetHeight, AVPixelFormat.AV_PIX_FMT_BGR24,
+            ffmpeg.SWS_BILINEAR, null, null, null);
+
+        if (newCtx == null)
+        {
+            _log.LogError("[{S}] sws_getContext failed.", _deviceSerial);
+            return;
+        }
+
+        _swsCtxPtr = new IntPtr(newCtx);
+    }
+
+    private unsafe void WriteBgrToSlot(byte* bgrData, int w, int h, int stride)
+    {
+        _frameLock.EnterWriteLock();
+        try
+        {
+            var mat = _matSlots[_writeSlot];
+            if (mat.Width != w || mat.Height != h)
+                mat.Create(h, w, MatType.CV_8UC3);
+
+            // Copy BGR data into Mat
+            long rowBytes = w * 3L;
+            for (int row = 0; row < h; row++)
+            {
+                byte* src  = bgrData + row * stride;
+                nint  dest = mat.Data + row * w * 3;
+                Buffer.MemoryCopy(src, (void*)dest, rowBytes, rowBytes);
+            }
+
+            // Flip write slot (atomic swap visible to readers)
+            _writeSlot = 1 - _writeSlot;
+        }
+        finally
+        {
+            _frameLock.ExitWriteLock();
+        }
+    }
+
+    private void CacheIdrFrame(H264NalUnit nal)
+    {
+        byte[] data = nal.Data.ToArray();
+        lock (_keyframeLock)
+        {
+            if (nal.PresentationTimestampUs < 0)
+            {
+                // Standalone SPS/PPS config packet
+                _spsPpsBuffer = data;
+                return;
+            }
+
+            // If SPS/PPS hasn't been stored yet and this keyframe starts with SPS (type 7),
+            // also ensure _spsPpsBuffer is non-null so replay checks succeed.
+            _spsPpsBuffer ??= [];
+            _lastIdrBuffer = data;
+            _lastIdrPts    = nal.PresentationTimestampUs;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Helpers
+    // -------------------------------------------------------------------------
+
+    private static unsafe string AvErr(int code)
+    {
+        byte* buf = stackalloc byte[256];
+        ffmpeg.av_strerror(code, buf, 256);
+        return new string((sbyte*)buf);
+    }
+
+    // -------------------------------------------------------------------------
+    // IAsyncDisposable — NOT unsafe; uses helper to free unmanaged resources
+    // -------------------------------------------------------------------------
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+
+        if (_cts is not null)
+        {
+            await _cts.CancelAsync();
+            _cts.Dispose();
+        }
+
+        if (_decodeLoop is not null)
+        {
+            try { await _decodeLoop.ConfigureAwait(false); }
+            catch (OperationCanceledException) { }
+        }
+
+        // Free unmanaged FFmpeg resources via non-async unsafe helper
+        FreeFfmpegResources();
+
+        // Free managed Mat slots
+        _frameLock.EnterWriteLock();
+        try
+        {
+            foreach (var mat in _matSlots) mat.Dispose();
+        }
+        finally
+        {
+            _frameLock.ExitWriteLock();
+        }
+        _frameLock.Dispose();
+
+        _log.LogInformation("[{S}] H264FrameDecoder disposed. Total frames decoded: {N}.",
+            _deviceSerial, DecodedFrameCount);
+    }
+
+    /// <summary>
+    /// Frees all FFmpeg unmanaged pointers. Called synchronously from DisposeAsync
+    /// after the decode loop has terminated.
+    /// </summary>
+    private unsafe void FreeFfmpegResources()
+    {
+        if (_packetPtr != IntPtr.Zero)
+        {
+            AVPacket* p = (AVPacket*)_packetPtr;
+            ffmpeg.av_packet_free(&p);
+            _packetPtr = IntPtr.Zero;
+        }
+        if (_yuv420FramePtr != IntPtr.Zero)
+        {
+            AVFrame* f = (AVFrame*)_yuv420FramePtr;
+            ffmpeg.av_frame_free(&f);
+            _yuv420FramePtr = IntPtr.Zero;
+        }
+        if (_bgrFramePtr != IntPtr.Zero)
+        {
+            AVFrame* f = (AVFrame*)_bgrFramePtr;
+            ffmpeg.av_frame_free(&f);
+            _bgrFramePtr = IntPtr.Zero;
+        }
+        if (_swsCtxPtr != IntPtr.Zero)
+        {
+            ffmpeg.sws_freeContext((SwsContext*)_swsCtxPtr);
+            _swsCtxPtr = IntPtr.Zero;
+        }
+        if (_codecCtxPtr != IntPtr.Zero)
+        {
+            AVCodecContext* ctx = (AVCodecContext*)_codecCtxPtr;
+            ffmpeg.avcodec_free_context(&ctx);
+            _codecCtxPtr = IntPtr.Zero;
+        }
+    }
+}

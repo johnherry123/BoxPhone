@@ -1,0 +1,55 @@
+2026-11-25 13:53:51.960 +07:00 [ERR] Failed executing DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+ALTER TABLE Devices ADD COLUMN NetworkMode TEXT NOT NULL DEFAULT 'pc-direct';
+2026-11-25 13:53:51.965 +07:00 [ERR] Failed executing DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+ALTER TABLE Devices ADD COLUMN LastKnownIsp TEXT;
+2026-11-25 13:53:51.965 +07:00 [ERR] Failed executing DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+ALTER TABLE Devices ADD COLUMN LastKnownTimezone TEXT;
+2026-11-25 13:53:51.966 +07:00 [ERR] Failed executing DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+ALTER TABLE ProxyProfiles ADD COLUMN AutoRotateMinutes INTEGER NOT NULL DEFAULT 0;
+2026-11-25 13:53:51.966 +07:00 [ERR] Failed executing DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+ALTER TABLE ProxyProfiles ADD COLUMN LastPublicIp TEXT;
+2026-11-25 13:53:51.966 +07:00 [ERR] Failed executing DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+ALTER TABLE ProxyProfiles ADD COLUMN LastIsp TEXT;
+2026-11-25 13:53:51.967 +07:00 [ERR] Failed executing DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+ALTER TABLE ProxyProfiles ADD COLUMN LastTimezone TEXT;
+2026-11-25 13:53:51.967 +07:00 [ERR] Failed executing DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+ALTER TABLE ProxyProfiles ADD COLUMN IsHealthy INTEGER NOT NULL DEFAULT 1;
+2026-11-25 13:53:51.967 +07:00 [ERR] Failed executing DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+ALTER TABLE ProxyProfiles ADD COLUMN LastRotatedUtc TEXT;
+2026-11-25 13:53:51.967 +07:00 [INF] BoxPhone Server starting — Phase 5 Production.
+2026-11-25 13:53:51.969 +07:00 [INF] User profile is available. Using 'C:\Users\Admin\AppData\Local\ASP.NET\DataProtection-Keys' as key repository and Windows DPAPI to encrypt keys at rest.
+2026-11-25 13:53:51.972 +07:00 [INF] DeviceFleetManager started — watching for USB hotplug events.
+2026-11-25 13:53:52.021 +07:00 [INF] Request starting HTTP/1.1 GET http://localhost/api/devices - null null
+2026-11-25 13:53:52.062 +07:00 [INF] Authorization failed. These requirements were not met:
+DenyAnonymousAuthorizationRequirement: Requires an authenticated user.
+2026-11-25 13:53:52.062 +07:00 [INF] AuthenticationScheme: Bearer was challenged.
+2026-11-25 13:53:52.063 +07:00 [INF] HTTP GET /api/devices responded 401 in 2.2368 ms
+2026-11-25 13:53:52.063 +07:00 [INF] Request finished HTTP/1.1 GET http://localhost/api/devices - 401 null null 41.9345ms
+2026-11-25 14:34:30.792 +07:00 [ERR] Failed executing DbCommand (1ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+ALTER TABLE Devices ADD COLUMN NetworkMode TEXT NOT NULL DEFAULT 'pc-direct';
+2026-11-25 14:34:30.822 +07:00 [ERR] Failed executing DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+ALTER TABLE Devices ADD COLUMN LastKnownIsp TEXT;
+2026-11-25 14:34:30.823 +07:00 [ERR] Failed executing DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+ALTER TABLE Devices ADD COLUMN LastKnownTimezone TEXT;
+2026-11-25 14:34:30.824 +07:00 [ERR] Failed executing DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+ALTER TABLE ProxyProfiles ADD COLUMN AutoRotateMinutes INTEGER NOT NULL DEFAULT 0;
+2026-11-25 14:34:30.824 +07:00 [ERR] Failed executing DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+ALTER TABLE ProxyProfiles ADD COLUMN LastPublicIp TEXT;
+2026-11-25 14:34:30.824 +07:00 [ERR] Failed executing DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+ALTER TABLE ProxyProfiles ADD COLUMN LastIsp TEXT;
+2026-11-25 14:34:30.824 +07:00 [ERR] Failed executing DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+ALTER TABLE ProxyProfiles ADD COLUMN LastTimezone TEXT;
+2026-11-25 14:34:30.824 +07:00 [ERR] Failed executing DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+ALTER TABLE ProxyProfiles ADD COLUMN IsHealthy INTEGER NOT NULL DEFAULT 1;
+2026-11-25 14:34:30.825 +07:00 [ERR] Failed executing DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+ALTER TABLE ProxyProfiles ADD COLUMN LastRotatedUtc TEXT;
+2026-11-25 14:34:30.827 +07:00 [INF] BoxPhone Server starting — Phase 5 Production.
+2026-11-25 14:34:30.859 +07:00 [INF] User profile is available. Using 'C:\Users\Admin\AppData\Local\ASP.NET\DataProtection-Keys' as key repository and Windows DPAPI to encrypt keys at rest.
+2026-11-25 14:34:30.884 +07:00 [INF] DeviceFleetManager started — watching for USB hotplug events.
+2026-11-25 14:34:31.052 +07:00 [INF] Request starting HTTP/1.1 GET http://localhost/health - null null
+2026-11-25 14:34:31.151 +07:00 [INF] Executing endpoint 'Health checks'
+2026-11-25 14:34:31.159 +07:00 [INF] Executed endpoint 'Health checks'
+2026-11-25 14:34:31.161 +07:00 [INF] HTTP GET /health responded 200 in 37.5888 ms
+2026-11-25 14:34:31.164 +07:00 [INF] Request finished HTTP/1.1 GET http://localhost/health - 200 null text/plain 113.0089ms
+2026-11-25 14:34:31.630 +07:00 [INF] DeviceFleetManager stopped.
+2026-11-25 14:34:31.630 +07:00 [INF] DeviceFleetManager stopped.

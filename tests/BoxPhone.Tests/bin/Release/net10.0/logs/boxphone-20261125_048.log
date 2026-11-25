@@ -1,0 +1,27 @@
+2026-11-25 14:34:31.520 +07:00 [ERR] Failed executing DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+ALTER TABLE Devices ADD COLUMN NetworkMode TEXT NOT NULL DEFAULT 'pc-direct';
+2026-11-25 14:34:31.525 +07:00 [ERR] Failed executing DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+ALTER TABLE Devices ADD COLUMN LastKnownIsp TEXT;
+2026-11-25 14:34:31.525 +07:00 [ERR] Failed executing DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+ALTER TABLE Devices ADD COLUMN LastKnownTimezone TEXT;
+2026-11-25 14:34:31.526 +07:00 [ERR] Failed executing DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+ALTER TABLE ProxyProfiles ADD COLUMN AutoRotateMinutes INTEGER NOT NULL DEFAULT 0;
+2026-11-25 14:34:31.526 +07:00 [ERR] Failed executing DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+ALTER TABLE ProxyProfiles ADD COLUMN LastPublicIp TEXT;
+2026-11-25 14:34:31.526 +07:00 [ERR] Failed executing DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+ALTER TABLE ProxyProfiles ADD COLUMN LastIsp TEXT;
+2026-11-25 14:34:31.526 +07:00 [ERR] Failed executing DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+ALTER TABLE ProxyProfiles ADD COLUMN LastTimezone TEXT;
+2026-11-25 14:34:31.526 +07:00 [ERR] Failed executing DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+ALTER TABLE ProxyProfiles ADD COLUMN IsHealthy INTEGER NOT NULL DEFAULT 1;
+2026-11-25 14:34:31.527 +07:00 [ERR] Failed executing DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+ALTER TABLE ProxyProfiles ADD COLUMN LastRotatedUtc TEXT;
+2026-11-25 14:34:31.527 +07:00 [INF] BoxPhone Server starting — Phase 5 Production.
+2026-11-25 14:34:31.531 +07:00 [INF] User profile is available. Using 'C:\Users\Admin\AppData\Local\ASP.NET\DataProtection-Keys' as key repository and Windows DPAPI to encrypt keys at rest.
+2026-11-25 14:34:31.534 +07:00 [INF] DeviceFleetManager started — watching for USB hotplug events.
+2026-11-25 14:34:31.576 +07:00 [INF] Request starting HTTP/1.1 GET http://localhost/api/devices - null null
+2026-11-25 14:34:31.621 +07:00 [INF] Authorization failed. These requirements were not met:
+DenyAnonymousAuthorizationRequirement: Requires an authenticated user.
+2026-11-25 14:34:31.622 +07:00 [INF] AuthenticationScheme: Bearer was challenged.
+2026-11-25 14:34:31.622 +07:00 [INF] HTTP GET /api/devices responded 401 in 2.3208 ms
+2026-11-25 14:34:31.622 +07:00 [INF] Request finished HTTP/1.1 GET http://localhost/api/devices - 401 null null 46.5246ms

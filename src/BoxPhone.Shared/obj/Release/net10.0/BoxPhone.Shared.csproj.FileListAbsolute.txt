@@ -1,0 +1,12 @@
+D:\APPLICATION CODE\MobileBox\src\BoxPhone.Shared\bin\Release\net10.0\BoxPhone.Shared.deps.json
+D:\APPLICATION CODE\MobileBox\src\BoxPhone.Shared\bin\Release\net10.0\BoxPhone.Shared.dll
+D:\APPLICATION CODE\MobileBox\src\BoxPhone.Shared\bin\Release\net10.0\BoxPhone.Shared.pdb
+D:\APPLICATION CODE\MobileBox\src\BoxPhone.Shared\obj\Release\net10.0\BoxPhone.Shared.csproj.AssemblyReference.cache
+D:\APPLICATION CODE\MobileBox\src\BoxPhone.Shared\obj\Release\net10.0\BoxPhone.Shared.GeneratedMSBuildEditorConfig.editorconfig
+D:\APPLICATION CODE\MobileBox\src\BoxPhone.Shared\obj\Release\net10.0\BoxPhone.Shared.AssemblyInfoInputs.cache
+D:\APPLICATION CODE\MobileBox\src\BoxPhone.Shared\obj\Release\net10.0\BoxPhone.Shared.AssemblyInfo.cs
+D:\APPLICATION CODE\MobileBox\src\BoxPhone.Shared\obj\Release\net10.0\BoxPhone.Shared.csproj.CoreCompileInputs.cache
+D:\APPLICATION CODE\MobileBox\src\BoxPhone.Shared\obj\Release\net10.0\BoxPhone.Shared.dll
+D:\APPLICATION CODE\MobileBox\src\BoxPhone.Shared\obj\Release\net10.0\refint\BoxPhone.Shared.dll
+D:\APPLICATION CODE\MobileBox\src\BoxPhone.Shared\obj\Release\net10.0\BoxPhone.Shared.pdb
+D:\APPLICATION CODE\MobileBox\src\BoxPhone.Shared\obj\Release\net10.0\ref\BoxPhone.Shared.dll

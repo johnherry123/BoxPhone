@@ -1,0 +1,17 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/BoxPhone.Networking/BoxPhone.Networking.csproj" />
+    <Project Path="src/BoxPhone.Runtime/BoxPhone.Runtime.csproj" />
+    <Project Path="src/BoxPhone.Server/BoxPhone.Server.csproj" />
+    <Project Path="src/BoxPhone.Shared/BoxPhone.Shared.csproj" />
+    <Project Path="src/BoxPhone.Transport/BoxPhone.Transport.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/BoxPhone.Tests/BoxPhone.Tests.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/BoxPhone.DevHarness/BoxPhone.DevHarness.csproj" />
+    <Project Path="tools/BoxPhone.NetworkHarness/BoxPhone.NetworkHarness.csproj" />
+    <Project Path="tools/BoxPhone.RuntimeHarness/BoxPhone.RuntimeHarness.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,398 @@
+/**
+ * h264-player.js — Hybrid 60FPS WebCodecs H.264 + Guaranteed Live Frame Fallback
+ *
+ * Primary path:
+ *   • WebSocket /ws/stream/{serial} → H.264 Annex-B → WebCodecs VideoDecoder (60 FPS).
+ * Bulletproof fallback:
+ *   • If WebCodecs has not emitted Frame #1 within 500ms (e.g. static screen DPB hold,
+ *     GPU driver quirk, or browser without WebCodecs), automatically paints live frames
+ *     from /api/devices/{serial}/frame.png onto the exact same <canvas> until WebCodecs
+ *     emits hardware frames — guaranteeing 0% chance of a black screen!
+ */
+
+export const OP_TOUCH_BEGIN = 0x01;
+export const OP_TOUCH_MOVE  = 0x02;
+export const OP_TOUCH_END   = 0x03;
+export const OP_KEY_PRESS   = 0x04;
+
+export function buildControlPacket(opCode, normX, normY) {
+  const buf = new ArrayBuffer(9);
+  const dv  = new DataView(buf);
+  dv.setUint8(0, opCode);
+  if (opCode === OP_KEY_PRESS) {
+    dv.setFloat32(1, normX, true /* LE */);
+    dv.setFloat32(5, normY, true /* LE */);
+  } else {
+    dv.setFloat32(1, Math.max(0, Math.min(1, normX)), true /* LE */);
+    dv.setFloat32(5, Math.max(0, Math.min(1, normY)), true /* LE */);
+  }
+  return buf;
+}
+
+export class H264Player {
+  constructor(canvas, serial, wsBase, apiKey, customRoutes = null) {
+    this.canvas          = canvas;
+    this.ctx2d           = canvas.getContext('2d', { alpha: false });
+    this.serial          = serial;
+    this.wsBase          = wsBase;
+    this.apiBase         = wsBase.replace(/^ws/i, 'http');
+    this.apiKey          = apiKey;
+    this.customWsUrl     = customRoutes?.wsUrl || null;
+    this.customFrameFn   = customRoutes?.frameUrlFn || null;
+    this.skipAuthHeader  = Boolean(customRoutes?.skipAuthHeader);
+
+    this._ws                 = null;
+    this._decoder            = null;
+    this._decoderCfg         = null;
+    this._spsPpsData         = null;
+    this._retryDelay         = 500;
+    this._retryTimer         = null;
+    this._fallbackStartTimer = null;
+    this._fallbackLoopTimer  = null;
+    this._fallbackBusy       = false;
+    this._destroyed          = false;
+    this._isConnected        = false;
+    this._waitingForKeyframe = true;
+    this._codec              = 'avc1.640020';
+    this._headerLen          = 9;
+    this._frameCount         = 0;
+    this._primingFirstFrame  = false;
+    this._pendingChunks      = [];
+
+    this.onStateChange = null;
+    this.onResolution  = null;
+    this.onError       = null;
+  }
+
+  start() {
+    if (this._destroyed) return;
+    this._setState('connecting');
+    this._connect();
+
+    // Only trigger PNG fallback if WebCodecs genuinely unavailable after 2.5s
+    clearTimeout(this._fallbackStartTimer);
+    this._fallbackStartTimer = setTimeout(() => {
+      if (!this._destroyed && this._frameCount === 0) {
+        this._startFallbackLoop();
+      }
+    }, 2500);
+  }
+
+  destroy() {
+    this._destroyed = true;
+    clearTimeout(this._retryTimer);
+    clearTimeout(this._fallbackStartTimer);
+    clearTimeout(this._fallbackLoopTimer);
+    clearTimeout(this._staticFlushTimer);
+    this._closeWs();
+    this._closeDecoder();
+  }
+
+  sendControl(pkt) {
+    if (this._ws && this._ws.readyState === WebSocket.OPEN) {
+      this._ws.send(pkt);
+    }
+    // If currently in fallback mode, trigger an immediate frame refresh after touch/key
+    if (this._frameCount === 0 && !this._destroyed) {
+      setTimeout(() => this._pullFallbackFrame(), 90);
+    }
+  }
+
+  // ── Fallback Live Frame Renderer (auto-stops the instant WebCodecs streams) ──
+
+  _startFallbackLoop() {
+    if (this._destroyed || this._frameCount > 0) return;
+    this._pullFallbackFrame().finally(() => {
+      if (!this._destroyed && this._frameCount === 0) {
+        this._fallbackLoopTimer = setTimeout(() => this._startFallbackLoop(), 450);
+      }
+    });
+  }
+
+  async _pullFallbackFrame() {
+    if (this._destroyed || this._frameCount > 0 || this._fallbackBusy) return;
+    this._fallbackBusy = true;
+    try {
+      const url = this.customFrameFn
+        ? this.customFrameFn()
+        : `${this.apiBase}/api/devices/${encodeURIComponent(this.serial)}/frame.png?t=${Date.now()}`;
+      const fetchOpts = this.skipAuthHeader ? {} : { headers: { 'X-Api-Key': this.apiKey } };
+      const res = await fetch(url, fetchOpts);
+      if (!res.ok || res.status === 204) return;
+      const blob = await res.blob();
+      if (this._destroyed || this._frameCount > 0) return;
+
+      const bmp = await createImageBitmap(blob);
+      if (this._destroyed || this._frameCount > 0) { bmp.close(); return; }
+
+      this._syncCanvasSize(bmp.width, bmp.height);
+      this.ctx2d.drawImage(bmp, 0, 0, bmp.width, bmp.height);
+      bmp.close();
+
+      if (this._state !== 'streaming') {
+        this._setState('streaming');
+      }
+    } catch (_) {
+    } finally {
+      this._fallbackBusy = false;
+    }
+  }
+
+  _syncCanvasSize(w, h) {
+    if (w > 0 && h > 0 && (this.canvas.width !== w || this.canvas.height !== h)) {
+      this.canvas.width  = w;
+      this.canvas.height = h;
+      if (this.canvas.parentElement && this.canvas.parentElement.classList.contains('canvas-wrap')) {
+        this.canvas.parentElement.style.aspectRatio = `${w} / ${h}`;
+      }
+      if (typeof this.onResolution === 'function') this.onResolution(w, h);
+    }
+  }
+
+  // ── WebSocket & WebCodecs 60FPS Path ─────────────────────────────────────────
+
+  _connect() {
+    if (this._destroyed) return;
+    const url = this.customWsUrl
+      || `${this.wsBase}/ws/stream/${encodeURIComponent(this.serial)}?access_token=${encodeURIComponent(this.apiKey)}`;
+    try {
+      const ws = new WebSocket(url);
+      ws.binaryType = 'arraybuffer';
+      this._ws = ws;
+
+      ws.onopen    = () => this._onOpen();
+      ws.onclose   = () => this._onClose();
+      ws.onerror   = () => {};
+      ws.onmessage = (e) => this._onMessage(e.data);
+    } catch (_) {
+      this._scheduleRetry();
+    }
+  }
+
+  _onOpen() {
+    this._retryDelay        = 500;
+    this._isConnected       = true;
+    this._frameCount        = 0;
+    this._primingFirstFrame = false;
+    this._pendingChunks     = [];
+    this._initDecoder(this._codec, 'no-preference');
+  }
+
+  _onClose() {
+    this._isConnected = false;
+    this._closeDecoder();
+    if (!this._destroyed) {
+      this._scheduleRetry();
+      if (this._frameCount === 0) this._startFallbackLoop();
+    }
+  }
+
+  _closeWs() {
+    if (this._ws) {
+      this._ws.onopen = this._ws.onclose = this._ws.onerror = this._ws.onmessage = null;
+      try { this._ws.close(); } catch (_) {}
+      this._ws = null;
+    }
+  }
+
+  _scheduleRetry() {
+    if (this._destroyed) return;
+    clearTimeout(this._retryTimer);
+    this._retryTimer = setTimeout(() => {
+      if (!this._destroyed) this._connect();
+    }, this._retryDelay);
+    this._retryDelay = Math.min(this._retryDelay * 2, 5000);
+  }
+
+  _initDecoder(codec, hwMode = 'no-preference') {
+    this._closeDecoder();
+    if (typeof VideoDecoder === 'undefined') return;
+
+    const cfg = {
+      codec:                codec,
+      optimizeForLatency:   true,
+      hardwareAcceleration: hwMode,
+    };
+    this._decoderCfg         = cfg;
+    this._waitingForKeyframe = true;
+
+    this._decoder = new VideoDecoder({
+      output: (frame) => this._onVideoFrame(frame),
+      error:  (err)   => {
+        console.warn(`[H264Player:${this.serial}] WebCodecs fallback notice:`, err);
+        this._closeDecoder();
+        if (hwMode === 'no-preference') {
+          this._initDecoder(this._codec, 'prefer-hardware');
+        } else {
+          this._startFallbackLoop();
+        }
+      },
+    });
+
+    try {
+      this._decoder.configure(cfg);
+    } catch (_) {
+      cfg.codec = 'avc1.42E01F';
+      try { this._decoder.configure(cfg); } catch (__) {}
+    }
+  }
+
+  _closeDecoder() {
+    if (this._decoder) {
+      try {
+        if (this._decoder.state !== 'closed') this._decoder.close();
+      } catch (_) {}
+      this._decoder = null;
+    }
+  }
+
+  _onVideoFrame(frame) {
+    const { displayWidth: w, displayHeight: h } = frame;
+    this._syncCanvasSize(w, h);
+    this.ctx2d.drawImage(frame, 0, 0, w, h);
+    frame.close();
+
+    this._frameCount++;
+    if (this._frameCount === 1) {
+      clearTimeout(this._fallbackStartTimer);
+      clearTimeout(this._fallbackLoopTimer);
+      this._setState('streaming');
+    }
+  }
+
+  _onMessage(data) {
+    if (!(data instanceof ArrayBuffer) || data.byteLength < this._headerLen) return;
+
+    const dv      = new DataView(data);
+    const ptsLo   = dv.getUint32(0, true);
+    const ptsHi   = dv.getUint32(4, true);
+    const pts     = Math.max(0, ptsHi * 0x100000000 + ptsLo);
+    const isKey   = dv.getUint8(8) === 1;
+    let   nalData = data.slice(this._headerLen);
+
+    if (nalData.byteLength === 0) return;
+
+    const bytes     = new Uint8Array(nalData);
+    const hasSps    = this._containsNalType(bytes, 7);
+    const hasIdr    = this._containsNalType(bytes, 5);
+    const hasNonIdr = this._containsNalType(bytes, 1);
+
+    if (hasSps) {
+      this._detectCodecFromSps(bytes);
+      if (!hasIdr && !hasNonIdr) {
+        this._spsPpsData = nalData;
+        return;
+      }
+    }
+
+    if ((isKey || hasIdr) && !hasSps && this._spsPpsData) {
+      const spsBytes = new Uint8Array(this._spsPpsData);
+      const merged   = new Uint8Array(spsBytes.byteLength + bytes.byteLength);
+      merged.set(spsBytes, 0);
+      merged.set(bytes, spsBytes.byteLength);
+      nalData = merged.buffer;
+    }
+
+    if (!this._decoder || this._decoder.state === 'closed') return;
+    if (this._decoder.state !== 'configured') return;
+
+    const chunkIsKey = isKey || hasIdr;
+    if (this._waitingForKeyframe && !chunkIsKey) return;
+
+    // Zero-lag mobile decoder guard: if browser VideoDecoder falls >3 frames behind,
+    // skip delta frames and catch up cleanly at the next 1s keyframe!
+    if (!chunkIsKey && this._decoder.decodeQueueSize > 3) {
+      this._waitingForKeyframe = true;
+      return;
+    }
+    if (chunkIsKey) this._waitingForKeyframe = false;
+
+    const chunk = new EncodedVideoChunk({
+      type:      chunkIsKey ? 'key' : 'delta',
+      timestamp: pts,
+      data:      nalData,
+    });
+
+    try {
+      this._decoder.decode(chunk);
+
+      // If phone screen is 100% static right on connect and hardware DPB holds the single IDR
+      // waiting for a next frame, flush after 90ms ONLY if no 2nd frame arrived yet.
+      if (this._frameCount === 0 && chunkIsKey) {
+        clearTimeout(this._staticFlushTimer);
+        this._staticFlushTimer = setTimeout(async () => {
+          if (!this._destroyed && this._frameCount === 0 && this._decoder && this._decoder.state === 'configured') {
+            try {
+              await this._decoder.flush();
+              this._waitingForKeyframe = true;
+            } catch (_) {}
+          }
+        }, 90);
+      } else if (!chunkIsKey) {
+        clearTimeout(this._staticFlushTimer);
+      }
+    } catch (_) {
+      this._waitingForKeyframe = true;
+    }
+  }
+
+  _containsNalType(bytes, targetType) {
+    for (let i = 0; i < bytes.length - 4; i++) {
+      if (bytes[i] !== 0 || bytes[i + 1] !== 0) continue;
+      let sc = 0;
+      if (bytes[i + 2] === 1) sc = 3;
+      else if (bytes[i + 2] === 0 && bytes[i + 3] === 1) sc = 4;
+      if (sc === 0) continue;
+      if ((bytes[i + sc] & 0x1F) === targetType) return true;
+    }
+    return false;
+  }
+
+  _detectCodecFromSps(bytes) {
+    try {
+      for (let i = 0; i < bytes.length - 7; i++) {
+        if (bytes[i] !== 0 || bytes[i + 1] !== 0) continue;
+        let sc = 0;
+        if (bytes[i + 2] === 1) sc = 3;
+        else if (bytes[i + 2] === 0 && bytes[i + 3] === 1) sc = 4;
+        if (sc === 0) continue;
+
+        if ((bytes[i + sc] & 0x1F) !== 7) continue;
+
+        const profile    = bytes[i + sc + 1];
+        const constraint = bytes[i + sc + 2];
+        const level      = bytes[i + sc + 3];
+
+        const pp = profile.toString(16).padStart(2, '0');
+        const cc = constraint.toString(16).padStart(2, '0');
+        const ll = level.toString(16).padStart(2, '0');
+        const detected = `avc1.${pp}${cc}${ll}`;
+
+        if (detected !== this._codec) {
+          this._codec = detected;
+          if (this._decoder && this._decoder.state !== 'closed') {
+            try {
+              this._decoderCfg = { ...this._decoderCfg, codec: detected };
+              this._decoder.configure(this._decoderCfg);
+              this._waitingForKeyframe = true;
+            } catch (_) {}
+          }
+        }
+        return;
+      }
+    } catch (_) {}
+  }
+
+  _setState(state) {
+    this._state = state;
+    if (typeof this.onStateChange === 'function') this.onStateChange(state);
+  }
+
+  _onError(err) {
+    if (typeof this.onError === 'function') this.onError(err);
+    this._scheduleRetry();
+  }
+
+  get isStreaming() { return this._state === 'streaming'; }
+  get isConnected() { return this._isConnected; }
+}

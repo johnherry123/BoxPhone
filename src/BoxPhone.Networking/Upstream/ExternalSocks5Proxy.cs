@@ -1,0 +1,358 @@
+// ===========================================================================
+// BoxPhone.Networking.Upstream — External SOCKS5 Proxy (Thuê ngoài)
+//
+// Hỗ trợ:
+//   • SOCKS5 upstream kèm RFC 1929 Username/Password auth.
+//   • Rotation API (HTTP GET) với retry loop + xác nhận IP đã thay đổi.
+//   • GetCurrentPublicIpAsync đi xuyên qua chính proxy (không rò rỉ IP thật).
+//   • Lấy thông tin metadata IP qua ip-api.com thay vì api4.my-ip.io.
+// ===========================================================================
+namespace BoxPhone.Networking.Upstream;
+
+public sealed class ExternalSocks5Proxy : IUpstreamProxy, IAsyncDisposable
+{
+    private readonly ILogger<ExternalSocks5Proxy> _log;
+    private readonly ExternalSocks5Options        _opts;
+
+    // HttpClient dành riêng cho gọi Rotation API (không qua proxy)
+    private readonly HttpClient _rotationHttp;
+
+    public ProxyType Type          => ProxyType.ExternalSocks5;
+    public string    LocalBindIp   => string.Empty; // Không bind NIC cụ thể — dùng default route
+    public int       LocalBindPort => 0;
+
+    private string _currentIp = string.Empty;
+
+    public ExternalSocks5Proxy(ILogger<ExternalSocks5Proxy> log, ExternalSocks5Options opts)
+    {
+        _log  = log;
+        _opts = opts;
+        _rotationHttp = new HttpClient
+        {
+            Timeout = TimeSpan.FromSeconds(30)
+        };
+    }
+
+    // -------------------------------------------------------------------------
+    // IUpstreamProxy — ConnectUpstreamAsync
+    // -------------------------------------------------------------------------
+
+    /// <summary>
+    /// Mở một kết nối TCP qua upstream SOCKS5 proxy tới (targetHost, targetPort).
+    /// Tên miền KHÔNG được resolve cục bộ — đẩy ATYP=0x03 verbatim.
+    /// </summary>
+    public async ValueTask<Socket> ConnectUpstreamAsync(
+        string targetHost, int targetPort, CancellationToken ct)
+    {
+        var socket = new Socket(SocketType.Stream, ProtocolType.Tcp)
+        {
+            NoDelay  = true,
+            DualMode = true
+        };
+
+        try
+        {
+            if (IPAddress.TryParse(_opts.Host, out var ip))
+                await socket.ConnectAsync(new IPEndPoint(ip, _opts.Port), ct);
+            else
+                await socket.ConnectAsync(_opts.Host, _opts.Port, ct);
+
+            await Socks5UpstreamHandshake.ConnectAsync(
+                socket, targetHost, targetPort,
+                _opts.Username, _opts.Password, ct);
+
+            return socket;
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // IUpstreamProxy — RotateIpAsync
+    // -------------------------------------------------------------------------
+
+    /// <summary>
+    /// Xoay IP qua Rotation API URL với retry loop:
+    ///   1. GET ResetLinkUrl.
+    ///   2. Chờ RotationWaitMs.
+    ///   3. Kiểm tra IP mới khác IP cũ.
+    ///   4. Nếu giống, retry tối đa MaxRotationRetries lần.
+    /// IpAuditorService sẽ được gọi bên ngoài bởi orchestrator — phương thức này
+    /// chỉ đảm bảo IP đã thực sự thay đổi trước khi trả kết quả.
+    /// </summary>
+    public async ValueTask<IpRotationResult> RotateIpAsync(CancellationToken ct = default)
+    {
+        string oldIp = _currentIp;
+        if (string.IsNullOrWhiteSpace(_opts.ResetLinkUrl))
+        {
+            string staticIp = await GetCurrentPublicIpAsync(ct);
+            _currentIp = staticIp;
+            bool ok = !string.IsNullOrEmpty(staticIp);
+            return new IpRotationResult(
+                ok, staticIp, oldIp, string.Empty, string.Empty, true, 0, string.Empty,
+                ok ? null : "Cannot reach upstream SOCKS5 proxy");
+        }
+        _log.LogInformation("[ExtSocks5] Rotating IP via reset link: {Url}", _opts.ResetLinkUrl);
+
+        for (int attempt = 1; attempt <= _opts.MaxRotationRetries; attempt++)
+        {
+            try
+            {
+                // ── 1. Gọi link reset ─────────────────────────────────────────
+                HttpResponseMessage resp = await _rotationHttp.GetAsync(
+                    _opts.ResetLinkUrl, ct);
+                resp.EnsureSuccessStatusCode();
+
+                // ── 2. Chờ proxy provider xoay xong ──────────────────────────
+                await Task.Delay(_opts.RotationWaitMs, ct);
+
+                // ── 3. Lấy IP mới (đi qua proxy để tránh rò rỉ) ──────────────
+                string newIp = await GetCurrentPublicIpAsync(ct);
+                _currentIp   = newIp;
+
+                bool changed = !string.Equals(newIp, oldIp, StringComparison.Ordinal);
+                _log.LogInformation(
+                    "[ExtSocks5] Attempt {A}/{Max}: IP rotation {Old} → {New} ({Status})",
+                    attempt, _opts.MaxRotationRetries, oldIp, newIp,
+                    changed ? "CHANGED" : "SAME");
+
+                if (changed)
+                {
+                    return new IpRotationResult(
+                        Success:               true,
+                        NewIp:                 newIp,
+                        OldIp:                 oldIp,
+                        Asn:                   string.Empty,   // IpAuditorService điền sau
+                        Isp:                   string.Empty,
+                        IsMobileOrResidential: true,            // IpAuditorService xác thực sau
+                        LatencyMs:             0,
+                        TimezoneId:            string.Empty,
+                        FailureReason:         null
+                    );
+                }
+
+                // IP chưa đổi — chờ thêm trước khi retry
+                if (attempt < _opts.MaxRotationRetries)
+                    await Task.Delay(_opts.RotationStabilizationMs, ct);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                _log.LogError(ex, "[ExtSocks5] Rotation attempt {A} failed.", attempt);
+                if (attempt == _opts.MaxRotationRetries)
+                    return new IpRotationResult(
+                        false, string.Empty, oldIp,
+                        string.Empty, string.Empty, false, 0, string.Empty,
+                        $"Rotation failed after {attempt} attempt(s): {ex.Message}");
+
+                await Task.Delay(_opts.RotationStabilizationMs, ct);
+            }
+        }
+
+        return new IpRotationResult(
+            false, _currentIp, oldIp,
+            string.Empty, string.Empty, false, 0, string.Empty,
+            $"IP unchanged after {_opts.MaxRotationRetries} rotation attempt(s)");
+    }
+
+    // -------------------------------------------------------------------------
+    // IUpstreamProxy — GetCurrentPublicIpAsync
+    // -------------------------------------------------------------------------
+
+    /// <summary>
+    /// Lấy IP công cộng hiện tại bằng cách đi qua chính upstream SOCKS5 proxy.
+    /// Dùng ip-api.com (trả về JSON) truy vấn trường "query" để lấy IP string.
+    /// </summary>
+    public async ValueTask<string> GetCurrentPublicIpAsync(CancellationToken ct = default)
+    {
+        var handler = new SocketsHttpHandler
+        {
+            ConnectCallback = async (ctx, token) =>
+            {
+                // Mọi HTTP connection đều đi qua upstream SOCKS5
+                var s = new Socket(SocketType.Stream, ProtocolType.Tcp)
+                        { NoDelay = true, DualMode = true };
+                if (IPAddress.TryParse(_opts.Host, out var ip))
+                    await s.ConnectAsync(new IPEndPoint(ip, _opts.Port), token);
+                else
+                    await s.ConnectAsync(_opts.Host, _opts.Port, token);
+                await Socks5UpstreamHandshake.ConnectAsync(
+                    s, ctx.DnsEndPoint.Host, ctx.DnsEndPoint.Port,
+                    _opts.Username, _opts.Password, token);
+                return new NetworkStream(s, ownsSocket: true);
+            }
+        };
+
+        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
+
+        // fields=query → chỉ trả về IP, giảm payload
+        string json = await http.GetStringAsync(
+            "http://ip-api.com/json/?fields=query", ct);
+
+        // Parse thủ công — tránh thêm JSON package dependency
+        return ExtractJsonStringField(json, "query");
+    }
+
+    // -------------------------------------------------------------------------
+    // Helpers
+    // -------------------------------------------------------------------------
+
+    private static string ExtractJsonStringField(string json, string field)
+    {
+        string key   = $"\"{field}\":\"";
+        int    start = json.IndexOf(key, StringComparison.Ordinal);
+        if (start < 0) return string.Empty;
+        start += key.Length;
+        int end = json.IndexOf('"', start);
+        return end > start ? json[start..end] : string.Empty;
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        _rotationHttp.Dispose();
+        return ValueTask.CompletedTask;
+    }
+}
+
+// =============================================================================
+// Options record
+// =============================================================================
+
+public sealed record ExternalSocks5Options(
+    string Host,
+    int    Port,
+    string Username,
+    string Password,
+    string ResetLinkUrl,
+    int    RotationWaitMs         = 15_000,
+    int    MaxRotationRetries     = 3,
+    int    RotationStabilizationMs = 2_000
+);
+
+// =============================================================================
+// Socks5UpstreamHandshake — RFC 1928 + RFC 1929 upstream handshake
+// =============================================================================
+
+/// <summary>
+/// SOCKS5 client-side handshake gửi lên upstream proxy.
+/// Tên miền luôn được đẩy dưới dạng ATYP=0x03 — KHÔNG gọi Dns.GetHostAddressesAsync.
+/// </summary>
+internal static class Socks5UpstreamHandshake
+{
+    public static async ValueTask ConnectAsync(
+        Socket socket,
+        string targetHost,
+        int    targetPort,
+        string? username,
+        string? password,
+        CancellationToken ct)
+    {
+        await using var stream = new NetworkStream(socket, ownsSocket: false);
+        bool useAuth = !string.IsNullOrEmpty(username);
+
+        // ── Greeting ──────────────────────────────────────────────────────────
+        byte[] greeting = useAuth
+            ? [0x05, 0x02, 0x00, 0x02] // NoAuth + UsernamePassword
+            : [0x05, 0x01, 0x00];       // NoAuth only
+
+        await stream.WriteAsync(greeting, ct);
+        await stream.FlushAsync(ct);
+
+        byte[] greetResp = new byte[2];
+        await ReadExactAsync(stream, greetResp, ct);
+
+        if (greetResp[0] != 0x05)
+            throw new InvalidDataException($"SOCKS5 upstream: unexpected VER byte 0x{greetResp[0]:X2} in greeting response.");
+
+        // ── Auth (RFC 1929) ───────────────────────────────────────────────────
+        if (greetResp[1] == 0x02)
+        {
+            if (!useAuth)
+                throw new InvalidOperationException("SOCKS5 upstream requires authentication but no credentials provided.");
+
+            byte[] userBytes = Encoding.UTF8.GetBytes(username!);
+            byte[] passBytes = Encoding.UTF8.GetBytes(password!);
+            byte[] authReq   = new byte[3 + userBytes.Length + passBytes.Length];
+            authReq[0] = 0x01;                          // RFC 1929 version
+            authReq[1] = (byte)userBytes.Length;
+            userBytes.CopyTo(authReq, 2);
+            authReq[2 + userBytes.Length] = (byte)passBytes.Length;
+            passBytes.CopyTo(authReq, 3 + userBytes.Length);
+
+            await stream.WriteAsync(authReq, ct);
+            await stream.FlushAsync(ct);
+
+            byte[] authResp = new byte[2];
+            await ReadExactAsync(stream, authResp, ct);
+            if (authResp[1] != 0x00)
+                throw new InvalidOperationException(
+                    $"SOCKS5 upstream authentication failed (STATUS=0x{authResp[1]:X2}).");
+        }
+        else if (greetResp[1] != 0x00)
+        {
+            throw new InvalidDataException(
+                $"SOCKS5 upstream: no acceptable auth method (server returned 0x{greetResp[1]:X2}).");
+        }
+
+        // ── CONNECT request (domain — KHÔNG resolve cục bộ) ──────────────────
+        // Luôn dùng ATYP=0x03 kể cả khi targetHost là IP string — upstream sẽ giải quyết.
+        // Lý do: upstream proxy thường chấp nhận IP string trong trường domain.
+        byte[] domain  = Encoding.ASCII.GetBytes(targetHost);
+        byte[] connReq = new byte[7 + domain.Length];
+        connReq[0] = 0x05;                     // VER
+        connReq[1] = 0x01;                     // CMD = CONNECT
+        connReq[2] = 0x00;                     // RSV
+        connReq[3] = 0x03;                     // ATYP = DOMAINNAME
+        connReq[4] = (byte)domain.Length;
+        domain.CopyTo(connReq, 5);
+        connReq[5 + domain.Length]     = (byte)(targetPort >> 8);
+        connReq[5 + domain.Length + 1] = (byte)targetPort;
+
+        await stream.WriteAsync(connReq, ct);
+        await stream.FlushAsync(ct);
+
+        // ── CONNECT response ──────────────────────────────────────────────────
+        // VER(1) + REP(1) + RSV(1) + ATYP(1) → minimum 4 bytes; then addr + port
+        byte[] respHdr = new byte[4];
+        await ReadExactAsync(stream, respHdr, ct);
+
+        if (respHdr[1] != 0x00)
+            throw new SocketException(
+                (int)SocketError.ConnectionRefused,
+                $"SOCKS5 upstream CONNECT failed. REP=0x{respHdr[1]:X2}");
+
+        // Skip BND.ADDR + BND.PORT (not used for relay)
+        int addrLen = respHdr[3] switch
+        {
+            0x01 => 4,       // IPv4
+            0x03 => -1,      // domain — length prefix follows
+            0x04 => 16,      // IPv6
+            _    => throw new InvalidDataException($"Unknown ATYP 0x{respHdr[3]:X2} in CONNECT response.")
+        };
+
+        if (addrLen == -1)
+        {
+            // Domain: read 1-byte length then the domain bytes
+            byte[] lenBuf = new byte[1];
+            await ReadExactAsync(stream, lenBuf, ct);
+            addrLen = lenBuf[0];
+        }
+
+        byte[] bndAddr = new byte[addrLen + 2]; // addr + 2-byte port
+        await ReadExactAsync(stream, bndAddr, ct);
+    }
+
+    private static async ValueTask ReadExactAsync(Stream s, byte[] buf, CancellationToken ct)
+    {
+        int r = 0;
+        while (r < buf.Length)
+        {
+            int n = await s.ReadAsync(buf.AsMemory(r), ct);
+            if (n == 0) throw new EndOfStreamException("SOCKS5 upstream: connection closed prematurely.");
+            r += n;
+        }
+    }
+}

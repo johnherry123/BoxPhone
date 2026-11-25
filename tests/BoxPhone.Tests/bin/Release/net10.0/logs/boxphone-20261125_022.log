@@ -1,0 +1,38 @@
+2026-11-25 10:00:50.139 +07:00 [INF] Executed DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+SELECT COUNT(*) FROM "sqlite_master" WHERE "type" = 'table' AND "rootpage" IS NOT NULL;
+2026-11-25 10:00:50.142 +07:00 [INF] Executed DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+PRAGMA journal_mode=WAL;
+2026-11-25 10:00:50.143 +07:00 [INF] Executed DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+PRAGMA synchronous=NORMAL;
+2026-11-25 10:00:50.143 +07:00 [INF] Executed DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+PRAGMA cache_size=-65536;
+2026-11-25 10:00:50.143 +07:00 [INF] BoxPhone Server starting...
+2026-11-25 10:00:50.144 +07:00 [INF] User profile is available. Using 'C:\Users\Admin\AppData\Local\ASP.NET\DataProtection-Keys' as key repository and Windows DPAPI to encrypt keys at rest.
+2026-11-25 10:00:50.156 +07:00 [INF] Application started. Press Ctrl+C to shut down.
+2026-11-25 10:00:50.156 +07:00 [INF] Hosting environment: Development
+2026-11-25 10:00:50.156 +07:00 [INF] Content root path: D:\APPLICATION CODE\MobileBox\src\BoxPhone.Server
+2026-11-25 10:00:50.156 +07:00 [INF] Request starting HTTP/1.1 GET http://localhost/api/devices - null null
+2026-11-25 10:00:50.166 +07:00 [INF] Authorization failed. These requirements were not met:
+DenyAnonymousAuthorizationRequirement: Requires an authenticated user.
+2026-11-25 10:00:50.166 +07:00 [INF] AuthenticationScheme: Bearer was challenged.
+2026-11-25 10:00:50.167 +07:00 [INF] HTTP GET /api/devices responded 401 in 1.6673 ms
+2026-11-25 10:00:50.167 +07:00 [INF] Request finished HTTP/1.1 GET http://localhost/api/devices - 401 null null 10.6662ms
+2026-11-25 10:02:05.451 +07:00 [INF] Executed DbCommand (7ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+SELECT COUNT(*) FROM "sqlite_master" WHERE "type" = 'table' AND "rootpage" IS NOT NULL;
+2026-11-25 10:02:05.486 +07:00 [INF] Executed DbCommand (1ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+PRAGMA journal_mode=WAL;
+2026-11-25 10:02:05.487 +07:00 [INF] Executed DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+PRAGMA synchronous=NORMAL;
+2026-11-25 10:02:05.488 +07:00 [INF] Executed DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+PRAGMA cache_size=-65536;
+2026-11-25 10:02:05.490 +07:00 [INF] BoxPhone Server starting...
+2026-11-25 10:02:05.510 +07:00 [INF] User profile is available. Using 'C:\Users\Admin\AppData\Local\ASP.NET\DataProtection-Keys' as key repository and Windows DPAPI to encrypt keys at rest.
+2026-11-25 10:02:05.604 +07:00 [INF] Application started. Press Ctrl+C to shut down.
+2026-11-25 10:02:05.604 +07:00 [INF] Hosting environment: Development
+2026-11-25 10:02:05.605 +07:00 [INF] Content root path: D:\APPLICATION CODE\MobileBox\src\BoxPhone.Server
+2026-11-25 10:02:05.627 +07:00 [INF] Request starting HTTP/1.1 GET http://localhost/health - null null
+2026-11-25 10:02:05.675 +07:00 [INF] Executing endpoint 'Health checks'
+2026-11-25 10:02:05.683 +07:00 [INF] Executed endpoint 'Health checks'
+2026-11-25 10:02:05.686 +07:00 [INF] HTTP GET /health responded 200 in 33.0270 ms
+2026-11-25 10:02:05.689 +07:00 [INF] Request finished HTTP/1.1 GET http://localhost/health - 200 null text/plain 62.763ms
+2026-11-25 10:02:05.964 +07:00 [INF] Application is shutting down...

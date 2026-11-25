@@ -1,0 +1,26 @@
+2026-11-25 10:02:05.930 +07:00 [INF] Executed DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+SELECT COUNT(*) FROM "sqlite_master" WHERE "type" = 'table' AND "rootpage" IS NOT NULL;
+2026-11-25 10:02:05.934 +07:00 [INF] Executed DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+PRAGMA journal_mode=WAL;
+2026-11-25 10:02:05.934 +07:00 [INF] Executed DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+PRAGMA synchronous=NORMAL;
+2026-11-25 10:02:05.935 +07:00 [INF] Executed DbCommand (0ms) [Parameters=[], CommandType='"Text"', CommandTimeout='30']
+PRAGMA cache_size=-65536;
+2026-11-25 10:02:05.935 +07:00 [INF] BoxPhone Server starting...
+2026-11-25 10:02:05.936 +07:00 [INF] User profile is available. Using 'C:\Users\Admin\AppData\Local\ASP.NET\DataProtection-Keys' as key repository and Windows DPAPI to encrypt keys at rest.
+2026-11-25 10:02:05.948 +07:00 [INF] Application started. Press Ctrl+C to shut down.
+2026-11-25 10:02:05.948 +07:00 [INF] Hosting environment: Development
+2026-11-25 10:02:05.948 +07:00 [INF] Content root path: D:\APPLICATION CODE\MobileBox\src\BoxPhone.Server
+2026-11-25 10:02:05.948 +07:00 [INF] Request starting HTTP/1.1 GET http://localhost/api/devices - null null
+2026-11-25 10:02:05.959 +07:00 [INF] Authorization failed. These requirements were not met:
+DenyAnonymousAuthorizationRequirement: Requires an authenticated user.
+2026-11-25 10:02:05.959 +07:00 [INF] AuthenticationScheme: Bearer was challenged.
+2026-11-25 10:02:05.959 +07:00 [INF] HTTP GET /api/devices responded 401 in 2.1300 ms
+2026-11-25 10:02:05.960 +07:00 [INF] Request finished HTTP/1.1 GET http://localhost/api/devices - 401 null null 11.5107ms
+2026-11-25 10:19:01.272 +07:00 [INF] BoxPhone Server starting...
+2026-11-25 10:19:01.319 +07:00 [INF] User profile is available. Using 'C:\Users\Admin\AppData\Local\ASP.NET\DataProtection-Keys' as key repository and Windows DPAPI to encrypt keys at rest.
+2026-11-25 10:19:01.425 +07:00 [INF] Request starting HTTP/1.1 GET http://localhost/health - null null
+2026-11-25 10:19:01.480 +07:00 [INF] Executing endpoint 'Health checks'
+2026-11-25 10:19:01.488 +07:00 [INF] Executed endpoint 'Health checks'
+2026-11-25 10:19:01.490 +07:00 [INF] HTTP GET /health responded 200 in 34.8933 ms
+2026-11-25 10:19:01.493 +07:00 [INF] Request finished HTTP/1.1 GET http://localhost/health - 200 null text/plain 68.6751ms

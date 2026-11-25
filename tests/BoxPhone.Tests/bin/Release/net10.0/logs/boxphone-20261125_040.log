@@ -1,0 +1,19 @@
+2026-11-25 12:02:53.753 +07:00 [INF] BoxPhone Server starting — Phase 5 Production.
+2026-11-25 12:02:53.761 +07:00 [INF] User profile is available. Using 'C:\Users\Admin\AppData\Local\ASP.NET\DataProtection-Keys' as key repository and Windows DPAPI to encrypt keys at rest.
+2026-11-25 12:02:53.763 +07:00 [INF] DeviceFleetManager started — watching for USB hotplug events.
+2026-11-25 12:02:53.794 +07:00 [INF] Request starting HTTP/1.1 GET http://localhost/api/devices - null null
+2026-11-25 12:02:53.829 +07:00 [INF] Authorization failed. These requirements were not met:
+DenyAnonymousAuthorizationRequirement: Requires an authenticated user.
+2026-11-25 12:02:53.830 +07:00 [INF] AuthenticationScheme: Bearer was challenged.
+2026-11-25 12:02:53.830 +07:00 [INF] HTTP GET /api/devices responded 401 in 2.3861 ms
+2026-11-25 12:02:53.831 +07:00 [INF] Request finished HTTP/1.1 GET http://localhost/api/devices - 401 null null 36.2863ms
+2026-11-25 13:22:15.155 +07:00 [INF] BoxPhone Server starting — Phase 5 Production.
+2026-11-25 13:22:15.214 +07:00 [INF] User profile is available. Using 'C:\Users\Admin\AppData\Local\ASP.NET\DataProtection-Keys' as key repository and Windows DPAPI to encrypt keys at rest.
+2026-11-25 13:22:15.240 +07:00 [INF] DeviceFleetManager started — watching for USB hotplug events.
+2026-11-25 13:22:15.374 +07:00 [INF] Request starting HTTP/1.1 GET http://localhost/health - null null
+2026-11-25 13:22:15.477 +07:00 [INF] Executing endpoint 'Health checks'
+2026-11-25 13:22:15.485 +07:00 [INF] Executed endpoint 'Health checks'
+2026-11-25 13:22:15.487 +07:00 [INF] HTTP GET /health responded 200 in 47.1840 ms
+2026-11-25 13:22:15.490 +07:00 [INF] Request finished HTTP/1.1 GET http://localhost/health - 200 null text/plain 116.7925ms
+2026-11-25 13:22:15.949 +07:00 [INF] DeviceFleetManager stopped.
+2026-11-25 13:22:15.949 +07:00 [INF] DeviceFleetManager stopped.

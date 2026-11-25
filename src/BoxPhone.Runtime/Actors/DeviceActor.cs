@@ -1,0 +1,403 @@
+// ===========================================================================
+// BoxPhone.Runtime.Actors — Device Actor (Channel-based, isolated per device)
+// ===========================================================================
+using BoxPhone.Networking.IpVerification;
+using BoxPhone.Runtime.CircuitBreaker;
+using BoxPhone.Runtime.StateMachine;
+using BoxPhone.Runtime.Humanizer;
+using System.Reactive.Subjects;
+
+namespace BoxPhone.Runtime.Actors;
+
+/// <summary>
+/// Actor cô lập trạng thái cho 1 thiết bị vật lý.
+/// Mỗi actor có Channel mailbox riêng — crash 1 actor không ảnh hưởng actor khác.
+/// </summary>
+public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
+{
+    private readonly ILogger<DeviceActor>            _log;
+    private readonly IHardwareInputSink              _inputSink;
+    private readonly IVideoFrameSource               _videoSource;
+    private readonly IUpstreamProxy                  _proxy;
+    private readonly IKillSwitch                     _killSwitch;
+    private readonly HumanizerEngine                 _humanizer;
+    private readonly DeviceLifecycleStateMachine     _fsm;
+    private readonly DeviceCircuitBreaker            _circuitBreaker;
+
+    // Optional: IpAuditorService — null means skip audit step (backward-compat with tests)
+    private readonly IpAuditorService?               _auditor;
+
+    private readonly Channel<ActorMessage>           _mailbox;
+    private readonly BehaviorSubject<DeviceLifecycleState> _stateSubject;
+    private CancellationTokenSource?                 _cts;
+    private Task?                                    _loopTask;
+
+    // Snapshot mutable state
+    private string         _currentProxyIp     = string.Empty;
+    private int            _currentLatencyMs   = 0;
+    private string         _activeWorkflowId   = string.Empty;
+    private int            _workflowStepIndex  = 0;
+    private DateTimeOffset _lastActivity       = DateTimeOffset.UtcNow;
+
+    // Events → Server layer subscribes
+    public event Func<DeviceAlert, ValueTask>? OnAlert;
+
+    public string               Serial       => Descriptor.Serial;
+    public DeviceLifecycleState State        => _fsm.State;
+    public IObservable<DeviceLifecycleState> StateChanges => _stateSubject;
+
+    public DeviceDescriptor Descriptor { get; }
+
+    /// <summary>
+    /// Primary constructor — 6 required params (compatible with existing tests).
+    /// </summary>
+    public DeviceActor(
+        ILogger<DeviceActor>  log,
+        DeviceDescriptor      descriptor,
+        IHardwareInputSink    inputSink,
+        IVideoFrameSource     videoSource,
+        IUpstreamProxy        proxy,
+        IKillSwitch           killSwitch)
+        : this(log, descriptor, inputSink, videoSource, proxy, killSwitch, auditor: null)
+    {
+    }
+
+    /// <summary>
+    /// Full constructor — 7 params including optional IpAuditorService.
+    /// Used by DeviceFleetManager in production.
+    /// </summary>
+    public DeviceActor(
+        ILogger<DeviceActor>  log,
+        DeviceDescriptor      descriptor,
+        IHardwareInputSink    inputSink,
+        IVideoFrameSource     videoSource,
+        IUpstreamProxy        proxy,
+        IKillSwitch           killSwitch,
+        IpAuditorService?     auditor)
+    {
+        _log         = log;
+        Descriptor   = descriptor;
+        _inputSink   = inputSink;
+        _videoSource = videoSource;
+        _proxy       = proxy;
+        _killSwitch  = killSwitch;
+        _auditor     = auditor;
+        _humanizer   = new HumanizerEngine();
+        _fsm         = new DeviceLifecycleStateMachine(descriptor.Serial, log);
+        _circuitBreaker = new DeviceCircuitBreaker(descriptor.Serial, log);
+
+        _mailbox = Channel.CreateUnbounded<ActorMessage>(new UnboundedChannelOptions
+        {
+            SingleReader = true,
+            SingleWriter = false
+        });
+
+        _stateSubject = new BehaviorSubject<DeviceLifecycleState>(DeviceLifecycleState.Offline);
+
+        // Sync FSM state với BehaviorSubject
+        _fsm.OnTransition += (state, _) => _stateSubject.OnNext(state);
+
+        // Circuit breaker trip → fire SignalR alert
+        _circuitBreaker.OnTripped += (serial, reason) =>
+        {
+            _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.CaptchaDetected);
+            var alert = new DeviceAlert(serial, AlertType.CircuitBreakerTripped,
+                                        reason, null, DateTimeOffset.UtcNow);
+            OnAlert?.Invoke(alert);
+        };
+    }
+
+    // -----------------------------------------------------------------------
+    // Actor lifecycle
+    // -----------------------------------------------------------------------
+
+    public void Start(CancellationToken externalCt = default)
+    {
+        _cts      = CancellationTokenSource.CreateLinkedTokenSource(externalCt);
+        _loopTask = Task.Run(() => MessageLoopAsync(_cts.Token), _cts.Token);
+        _log.LogInformation("[{S}] DeviceActor started.", Serial);
+    }
+
+    /// <summary>
+    /// Transitions a newly bootstrapped physical device actor from Offline → Bootstrapping → Idle.
+    /// </summary>
+    public void MarkBootstrapped()
+    {
+        if (_fsm.State == DeviceLifecycleState.Offline)
+        {
+            _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.Connected);
+            _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.BootstrapCompleted);
+        }
+    }
+
+    public async ValueTask PostAsync(ActorMessage message, CancellationToken ct = default)
+    {
+        await _mailbox.Writer.WriteAsync(message, ct);
+    }
+
+    // -----------------------------------------------------------------------
+    // Message Loop (runs in its own Task, never blocks thread pool)
+    // -----------------------------------------------------------------------
+
+    private async Task MessageLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            await foreach (var msg in _mailbox.Reader.ReadAllAsync(ct))
+            {
+                _lastActivity = DateTimeOffset.UtcNow;
+                try
+                {
+                    await DispatchAsync(msg, ct);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+                catch (Exception ex)
+                {
+                    _log.LogError(ex, "[{S}] Actor message dispatch error: {T}", Serial, msg.GetType().Name);
+                    _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.FaultDetected);
+                    await FireAlertAsync(AlertType.TransportFaulted, ex.Message, null, ct);
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            _log.LogCritical(ex, "[{S}] Actor message loop crashed.", Serial);
+        }
+        finally
+        {
+            _stateSubject.OnCompleted();
+        }
+    }
+
+    private async ValueTask DispatchAsync(ActorMessage msg, CancellationToken ct)
+    {
+        switch (msg)
+        {
+            case ActorMessage.InjectManualTouch touch:
+                await HandleManualTouchAsync(touch, ct);
+                break;
+
+            case ActorMessage.InjectManualKey key:
+                await HandleManualKeyAsync(key, ct);
+                break;
+
+            case ActorMessage.TriggerIpRotation:
+                await HandleIpRotationAsync(ct);
+                break;
+
+            case ActorMessage.ResetCircuitBreaker:
+                _circuitBreaker.Reset();
+                _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.OperatorReset);
+                break;
+
+            case ActorMessage.StartWorkflow wf:
+                await HandleStartWorkflowAsync(wf, ct);
+                break;
+
+            case ActorMessage.StopWorkflow:
+                _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.WorkflowStopped);
+                break;
+
+            case ActorMessage.Shutdown:
+                _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.ShutdownRequested);
+                if (_cts is not null) await _cts.CancelAsync();
+                break;
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Manual input (người thật điều khiển qua WebUI)
+    // -----------------------------------------------------------------------
+
+    private async ValueTask HandleManualTouchAsync(ActorMessage.InjectManualTouch msg, CancellationToken ct)
+    {
+        // Apply subtle biological micro-jitter (±0.15% screen) while preserving real-time
+        // TouchPhase (Begin / Move / End) so live WebUI taps, drags, and swipes work at 60 FPS.
+        float minX = Math.Clamp(msg.Touch.NormX - 0.0015f, 0f, 1f);
+        float minY = Math.Clamp(msg.Touch.NormY - 0.0015f, 0f, 1f);
+        var   bbox = new RectangleF(minX, minY, 0.003f, 0.003f);
+
+        var sampled = _humanizer.SampleTouchPoint(bbox, msg.Touch.SlotId);
+        var touch   = sampled with
+        {
+            NormX = Math.Clamp(sampled.NormX, 0f, 1f),
+            NormY = Math.Clamp(sampled.NormY, 0f, 1f),
+            Phase = msg.Touch.Phase
+        };
+
+        await _inputSink.InjectTouchAsync(touch, ct);
+    }
+
+    private ValueTask HandleManualKeyAsync(ActorMessage.InjectManualKey msg, CancellationToken ct)
+        => _inputSink.InjectKeyAsync(msg.Key, ct);
+
+    // -----------------------------------------------------------------------
+    // IP Rotation — Full deterministic 7-step sequence (Luồng 2)
+    // -----------------------------------------------------------------------
+
+    private async ValueTask HandleIpRotationAsync(CancellationToken ct)
+    {
+        _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationTriggered);
+        string oldIp = _currentProxyIp;
+
+        // ── Step 1: Engage Kill-Switch immediately (blocks all new connections) ──
+        _killSwitch.Engage(Serial, KillReason.IpRotationInProgress);
+        _log.LogInformation("[{S}] Kill-switch ENGAGED for IP rotation (old IP: {OldIp}).", Serial, oldIp);
+
+        try
+        {
+            // ── Step 2: Rotate IP via proxy provider ──
+            IpRotationResult result = await _proxy.RotateIpAsync(ct);
+
+            if (!result.Success)
+            {
+                _log.LogError("[{S}] IP rotation failed: {R}", Serial, result.FailureReason);
+                _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationFailed);
+                await FireAlertAsync(AlertType.IpRotationFailed, result.FailureReason ?? "Unknown", null, ct);
+                // Kill-switch stays ACTIVE on failure — intentional, safe default.
+                return;
+            }
+
+            // ── Step 3: IP Audit (optional — skipped if no auditor injected) ──
+            if (_auditor is not null)
+            {
+                string deviceTimezone = GetDeviceTimezone();
+                IpAuditOutcome outcome = await _auditor.VerifyWithRetryAsync(
+                    _proxy, oldIp, deviceTimezone, ct: ct);
+
+                if (!outcome.ShouldRelease)
+                {
+                    _log.LogError(
+                        "[{S}] IP audit FAILED after {N} attempts — kill-switch remains ACTIVE.",
+                        Serial, outcome.AttemptsTaken);
+                    _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationFailed);
+                    await FireAlertAsync(AlertType.IpRotationFailed,
+                        $"Audit failed: hosting/ASN/timezone check rejected after {outcome.AttemptsTaken} attempts.",
+                        null, ct);
+                    return;
+                }
+
+                _log.LogInformation(
+                    "[{S}] IP audit PASSED ({N} attempts) — new IP: {NewIp}.",
+                    Serial, outcome.AttemptsTaken, outcome.FinalResult.NewIp);
+
+                // ── Step 4: Release Kill-Switch only after audit passes ──
+                _killSwitch.Release(Serial);
+                _currentProxyIp   = outcome.FinalResult.NewIp;
+                _currentLatencyMs = outcome.FinalResult.LatencyMs;
+            }
+            else
+            {
+                // No auditor — release immediately after successful RotateIpAsync
+                _killSwitch.Release(Serial);
+                _currentProxyIp   = result.NewIp;
+                _currentLatencyMs = result.LatencyMs;
+            }
+
+            _log.LogInformation("[{S}] Kill-switch RELEASED. IP: {Old} → {New} ({LatMs}ms).",
+                Serial, oldIp, _currentProxyIp, _currentLatencyMs);
+
+            _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationCompleted);
+        }
+        catch (OperationCanceledException)
+        {
+            _log.LogWarning("[{S}] IP rotation cancelled — kill-switch remains ACTIVE.", Serial);
+            _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationFailed);
+            // Do NOT release kill-switch on cancel.
+        }
+        catch (Exception ex)
+        {
+            _log.LogError(ex, "[{S}] IP rotation exception — kill-switch remains ACTIVE.", Serial);
+            _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationFailed);
+            await FireAlertAsync(AlertType.IpRotationFailed, ex.Message, null, ct);
+            // Kill-switch stays ACTIVE on any exception — safe default.
+        }
+    }
+
+    /// <summary>
+    /// Returns the device's declared timezone string (e.g. "Asia/Ho_Chi_Minh").
+    /// DeviceDescriptor does not carry timezone — it must be read via shell
+    /// (setprop persist.sys.timezone) or tracked from the last IpAuditOutcome.
+    /// Return empty to skip timezone validation in IpAuditorService.
+    /// </summary>
+    private static string GetDeviceTimezone() => string.Empty;
+
+    // -----------------------------------------------------------------------
+    // Workflow
+    // -----------------------------------------------------------------------
+
+    private async ValueTask HandleStartWorkflowAsync(ActorMessage.StartWorkflow msg, CancellationToken ct)
+    {
+        if (!_circuitBreaker.CanExecute())
+        {
+            _log.LogWarning("[{S}] Cannot start workflow — circuit breaker is Open.", Serial);
+            return;
+        }
+
+        _activeWorkflowId  = msg.WorkflowId;
+        _workflowStepIndex = 0;
+        _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.WorkflowStarted);
+
+        _log.LogInformation("[{S}] Workflow '{W}' started.", Serial, msg.WorkflowId);
+        // WorkflowEngine is injected at Layer 4/5 and drives PostAsync back into the mailbox.
+        await ValueTask.CompletedTask;
+    }
+
+    // -----------------------------------------------------------------------
+    // Alert helper
+    // -----------------------------------------------------------------------
+
+    private async ValueTask FireAlertAsync(AlertType type, string detail, byte[]? frame, CancellationToken ct)
+    {
+        var alert = new DeviceAlert(Serial, type, detail, frame, DateTimeOffset.UtcNow);
+        if (OnAlert is not null)
+            await OnAlert(alert);
+    }
+
+    // -----------------------------------------------------------------------
+    // Snapshot
+    // -----------------------------------------------------------------------
+
+    /// <summary>
+    /// Updates live verified IP &amp; latency shown in telemetry snapshots.
+    /// </summary>
+    public void UpdateNetworkTelemetry(string ip, int latencyMs)
+    {
+        _currentProxyIp   = ip ?? string.Empty;
+        _currentLatencyMs = latencyMs;
+    }
+
+    public DeviceActorSnapshot GetSnapshot() => new(
+        Serial:                  Serial,
+        State:                   _fsm.State,
+        CurrentProxyIp:          _currentProxyIp,
+        CurrentProxyLatencyMs:   _currentLatencyMs,
+        ActiveWorkflowId:        _activeWorkflowId,
+        WorkflowStepIndex:       _workflowStepIndex,
+        LastActivityUtc:         _lastActivity,
+        CircuitBreakerTripCount: _circuitBreaker.TripCount
+    );
+
+    private int _disposed; // 0 = not disposed, 1 = disposed (atomic flag for idempotency)
+
+    public async ValueTask DisposeAsync()
+    {
+        // Guard against double-dispose (supervisor + manual disposal in tests)
+        if (Interlocked.Exchange(ref _disposed, 1) == 1)
+            return;
+
+        _mailbox.Writer.TryComplete();
+        if (_cts is not null)
+        {
+            await _cts.CancelAsync();
+            _cts.Dispose();
+        }
+        if (_loopTask is not null)
+        {
+            try { await _loopTask.ConfigureAwait(false); }
+            catch (OperationCanceledException) { /* expected if cancelled before loop scheduled */ }
+        }
+        _stateSubject.Dispose();
+    }
+}

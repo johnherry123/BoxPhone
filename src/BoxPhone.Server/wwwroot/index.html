@@ -1,0 +1,887 @@
+<!DOCTYPE html>
+<html lang="vi" class="dark">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BoxPhone Studio — Điều Khiển Dàn Điện Thoại Qua Cáp USB</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap"
+    rel="stylesheet" />
+  <link rel="stylesheet" href="/css/app.css" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.0/signalr.min.js" crossorigin="anonymous"
+    referrerpolicy="no-referrer"></script>
+</head>
+
+<body>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════
+     LOGIN SCREEN (Auto-skipped on localhost)
+════════════════════════════════════════════════════════════════════════ -->
+  <div id="login-screen" class="login-screen" hidden role="dialog" aria-modal="true">
+    <div class="login-card">
+      <div class="brand-mark brand-mark-lg">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="5" y="2" width="14" height="20" rx="3" />
+          <line x1="12" y1="18" x2="12.01" y2="18" />
+        </svg>
+      </div>
+      <h1 class="login-title">BoxPhone Studio</h1>
+      <p class="login-subtitle">Điều khiển dàn điện thoại &amp; truyền mạng qua cáp USB</p>
+      <form id="login-form" autocomplete="off">
+        <label class="field-label" for="api-token-input">Khóa kết nối máy chủ</label>
+        <div class="input-wrap">
+          <input id="api-token-input" type="password" class="text-input" value="dev-api-key-local"
+            placeholder="Nhập API Key…" spellcheck="false" />
+          <button type="button" class="btn-eye" id="btn-toggle-pw" title="Hiện/Ẩn">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+          </button>
+        </div>
+        <p id="login-error" class="login-error" hidden></p>
+        <button type="submit" class="btn-primary btn-full" id="btn-login">
+          <span class="btn-label">Kết nối hệ thống</span>
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════
+     MAIN WORKSPACE
+════════════════════════════════════════════════════════════════════════ -->
+  <div id="app" class="workspace" hidden>
+
+    <!-- ── LEFT NAVIGATION SIDEBAR ──────────────────────────────────────── -->
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <div class="brand-mark">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <rect x="5" y="2" width="14" height="20" rx="3" />
+            <circle cx="12" cy="18" r="1" />
+          </svg>
+        </div>
+        <div class="brand-meta">
+          <span class="brand-name">BoxPhone</span>
+          <span id="signalr-pill" class="conn-badge conn-online">
+            <span class="conn-dot"></span>
+            <span class="pill-label">Tự quét USB bật</span>
+          </span>
+        </div>
+      </div>
+
+      <div class="sidebar-section-label">KHÔNG GIAN ĐIỀU KHIỂN</div>
+      <nav class="sidebar-nav">
+        <button class="nav-item active" data-tab="devices">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <rect x="3" y="3" width="7" height="9" rx="1.5" />
+            <rect x="14" y="3" width="7" height="9" rx="1.5" />
+            <rect x="3" y="15" width="7" height="6" rx="1.5" />
+            <rect x="14" y="15" width="7" height="6" rx="1.5" />
+          </svg>
+          <span>Dàn màn hình Live</span>
+          <span id="fleet-count" class="nav-count">0</span>
+        </button>
+
+        <button class="nav-item" data-tab="table">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <line x1="8" y1="6" x2="21" y2="6" />
+            <line x1="8" y1="12" x2="21" y2="12" />
+            <line x1="8" y1="18" x2="21" y2="18" />
+            <line x1="3" y1="6" x2="3.01" y2="6" />
+            <line x1="3" y1="12" x2="3.01" y2="12" />
+            <line x1="3" y1="18" x2="3.01" y2="18" />
+          </svg>
+          <span>Danh sách &amp; Tên máy</span>
+        </button>
+
+        <button class="nav-item" data-tab="proxies">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          </svg>
+          <span>Mạng USB &amp; Proxy Xoay</span>
+        </button>
+
+        <button class="nav-item" data-tab="shares">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <circle cx="18" cy="5" r="3" />
+            <circle cx="6" cy="12" r="3" />
+            <circle cx="18" cy="19" r="3" />
+            <line x1="8.59" y1="13.51" x2="15.42" y2="17.49" />
+            <line x1="15.41" y1="6.51" x2="8.59" y2="10.49" />
+          </svg>
+          <span>Chia sẻ cho Khách</span>
+          <span id="live-viewers-count" class="nav-count">0</span>
+        </button>
+
+        <button class="nav-item" data-tab="logs">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <circle cx="12" cy="12" r="9" />
+            <polyline points="12 7 12 12 15 15" />
+          </svg>
+          <span>Lịch sử kiểm tra IP</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-spacer"></div>
+
+      <!-- Status Summary Box -->
+      <div class="sync-card">
+        <div class="sync-card-top">
+          <div>
+            <div class="sync-card-title">Chế độ điều khiển</div>
+            <div id="sync-status-sub" class="sync-card-sub">1 Máy riêng lẻ</div>
+          </div>
+          <label class="switch" title="Bật / Tắt điều khiển đồng thời các máy đang tick chọn">
+            <input type="checkbox" id="sync-master-toggle" />
+            <span class="switch-slider"></span>
+          </label>
+        </div>
+        <div class="sync-card-hint">
+          • <strong>Tắt:</strong> Chạm máy nào chỉ chạy máy đó.<br />
+          • <strong>Bật:</strong> Tick chọn các máy muốn gộp nhóm — thao tác trên bất kỳ máy nào trong nhóm sẽ chạy đồng
+          thời trên tất cả máy đã chọn!
+        </div>
+      </div>
+
+      <div class="sidebar-footer">
+        <button class="sidebar-util-btn" id="btn-logout" title="Đổi khóa kết nối">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+            <polyline points="16 17 21 12 16 7" />
+            <line x1="21" y1="12" x2="9" y2="12" />
+          </svg>
+          <span>Khóa phiên</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- ── MAIN STAGE ───────────────────────────────────────────────────── -->
+    <div class="stage">
+
+      <!-- ── TOP COMMAND BAR ────────────────────────────────────────────── -->
+      <header class="CommandBar">
+        <div class="cmd-left">
+          <!-- 1-Click Scan New Devices -->
+          <button class="scan-btn" id="btn-scan-devices"
+            title="Quét ngay các thiết bị mới cắm cáp USB (hệ thống cũng tự động quét liên tục mỗi giây)">
+            <svg class="scan-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="2.1">
+              <polyline points="23 4 23 10 17 10" />
+              <polyline points="1 20 1 14 7 14" />
+              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+            </svg>
+            <span>Quét máy mới</span>
+          </button>
+
+          <!-- Selection All Checkbox -->
+          <label class="select-all-pill" title="Tick chọn hoặc bỏ chọn tất cả điện thoại">
+            <input type="checkbox" id="chk-select-all" />
+            <span id="selected-count-label">Đã chọn (0/0)</span>
+          </label>
+
+          <!-- Explicit 2-Mode Control Segmented Switcher -->
+          <div class="mode-seg" role="group" aria-label="Chế độ điều khiển">
+            <button type="button" class="mode-seg-btn active" id="btn-mode-single"
+              title="Điều khiển riêng từng máy một">
+              1 Máy lẻ
+            </button>
+            <button type="button" class="mode-seg-btn" id="btn-mode-multi"
+              title="Điều khiển đồng thời tất cả các máy đang tick chọn">
+              Đồng loạt (<span id="multi-badge-count">0</span>)
+            </button>
+          </div>
+        </div>
+
+        <!-- Batch Operations Strip (applies to selected phones) -->
+        <div class="cmd-center">
+          <button class="batch-btn" id="btn-batch-wake" title="Bật sáng màn hình các máy đang chọn">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="5" />
+              <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2" />
+            </svg>
+            <span>Bật sáng</span>
+          </button>
+
+          <button class="batch-btn" id="btn-batch-home" title="Đưa các máy đang chọn về Màn hình chính">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+            </svg>
+            <span>Trang chủ</span>
+          </button>
+
+          <button class="batch-btn" id="btn-batch-open-app"
+            title="Mở nhanh Shopee, TikTok, CH Play hoặc đường link web">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+              <polyline points="15 3 21 3 21 9" />
+              <line x1="10" y1="14" x2="21" y2="3" />
+            </svg>
+            <span>Mở App/Link</span>
+          </button>
+
+          <button class="batch-btn" id="btn-batch-text" title="Nhập văn bản tiếng Việt đồng loạt hoặc mỗi máy 1 dòng">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="2" y="4" width="20" height="16" rx="2" />
+              <line x1="7" y1="15" x2="17" y2="15" />
+            </svg>
+            <span>Nhập chữ</span>
+          </button>
+
+          <button class="batch-btn" id="btn-batch-apk" title="Cài đặt file .APK từ máy tính lên các máy đang chọn">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
+            <span>Cài APK</span>
+          </button>
+          <input id="apk-file-input" type="file" accept=".apk" hidden />
+
+          <button class="batch-btn" id="btn-batch-usb-net"
+            title="Truyền mạng từ Máy tính qua cáp USB (hoặc bật cổng VPN USB cho toàn bộ App)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+              <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+            </svg>
+            <span>Mạng USB</span>
+          </button>
+        </div>
+
+        <div class="cmd-right">
+          <div class="search-box">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="11" cy="11" r="8" />
+              <line x1="21" y1="21" x2="16.65" y2="16.65" />
+            </svg>
+            <input id="search-device-input" type="text" placeholder="Tìm máy…" autocomplete="off" />
+          </div>
+
+          <div class="size-slider-wrap" title="Kéo để phóng to / thu nhỏ kích thước màn hình điện thoại">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="6" y="3" width="12" height="18" rx="2" />
+            </svg>
+            <input id="phone-size-slider" type="range" min="160" max="420" step="10" value="270" />
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="5" y="2" width="14" height="20" rx="2.5" />
+            </svg>
+          </div>
+        </div>
+      </header>
+
+      <!-- ── PENDING / UNAUTHORIZED USB DEVICE ALERT BAR ────────────────── -->
+      <div id="pending-usb-banner" class="pending-banner" hidden></div>
+
+      <!-- ── PANE 1: PHONE SCREEN WALL ──────────────────────────────────── -->
+      <section id="tab-devices" class="view-pane active">
+        <div id="device-grid" class="phone-wall"></div>
+
+        <div id="empty-state" class="empty-state" hidden>
+          <div class="empty-icon">
+            <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+              <rect x="5" y="2" width="14" height="20" rx="3" />
+              <line x1="12" y1="18" x2="12.01" y2="18" />
+            </svg>
+          </div>
+          <h3>Đang tự động quét thiết bị qua cáp USB…</h3>
+          <p>Cắm điện thoại vào cổng USB máy tính và bật <strong>Gỡ lỗi USB</strong> — hệ thống tự nhận diện, tắt
+            WiFi/4G và cấp mạng từ máy tính ngay lập tức.</p>
+          <button class="btn-primary btn-sm" id="btn-empty-scan" style="margin-top:8px">Quét thiết bị ngay</button>
+        </div>
+      </section>
+
+      <!-- ── PANE 2: DEVICE LIST TABLE ──────────────────────────────────── -->
+      <section id="tab-table" class="view-pane" hidden>
+        <div class="surface-card">
+          <div class="surface-header">
+            <div>
+              <h2>Danh sách thiết bị vật lý (Truyền mạng qua cáp USB · Không dùng WiFi/4G)</h2>
+              <p class="surface-sub">Đổi tên gợi nhớ, kiểm tra địa chỉ IP xuất ra thực tế và xoay IP 1 chạm cho từng máy
+              </p>
+            </div>
+            <button class="btn-outline btn-sm" id="btn-table-scan">Quét thiết bị mới</button>
+          </div>
+          <div class="table-wrap">
+            <table class="clean-table">
+              <thead>
+                <tr>
+                  <th style="width:52px">#</th>
+                  <th>Tên gợi nhớ</th>
+                  <th>Dòng máy</th>
+                  <th>Mã USB</th>
+                  <th>Gán Proxy riêng (1 máy 1 IP)</th>
+                  <th>IP xuất ra &amp; Nhà mạng</th>
+                  <th style="text-align:right">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody id="device-table-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ── PANE 3: ZERO-APP, ZERO-LEAK PROXY & OTG-LAN STUDIO ─────────── -->
+      <section id="tab-proxies" class="view-pane" hidden>
+        <div class="net-cards-row">
+          <div class="net-option-card net-option-featured">
+            <span class="pill-tag tag-green">Bắt buộc · Chống lộ IP thật 100%</span>
+            <h3>1. Nạp Proxy Fake IP trên Máy tính (Chuẩn MKVN · HTTP &amp; SOCKS5)</h3>
+            <p><strong>Không cài bất kỳ App nào lên điện thoại</strong> (không bị cờ VPN!). Máy tính tự đổi Proxy có <code>user:pass</code> thành đường truyền sạch qua cáp USB, kiểm tra chắc chắn <strong>IP mới khác hẳn IP máy tính</strong> rồi mới mở mạng và đồng bộ Múi giờ.</p>
+            <div class="net-card-actions">
+              <button class="btn-primary btn-sm" id="btn-add-proxy">+ Nạp Proxy Fake IP &amp; Link Reset</button>
+              <button class="btn-outline btn-sm" id="btn-rotate-selected">Xoay IP các máy đang chọn</button>
+            </div>
+          </div>
+
+          <div class="net-option-card">
+            <span class="pill-tag tag-indigo">Chỉ cần 1 sợi cáp sạc USB · Tắt sạch WiFi &amp; 4G</span>
+            <h3>2. Đường dẫn vật lý từ Máy tính sang Điện thoại</h3>
+            <p>• <strong>Chỉ cắm cáp sạc USB thường (Khuyên dùng khi không có WiFi/SIM):</strong> Tắt 100% WiFi &amp; 4G, mở cầu mạng USB cho Chrome, Shopee, TikTok đi thẳng ra IP Proxy.<br />
+               • <strong>Có Hub OTG cắm dây LAN:</strong> Chạy mạng dây Ethernet gốc không qua ứng dụng phụ.</p>
+            <div class="net-card-actions">
+              <button class="btn-primary btn-sm" id="btn-all-usb-cable">Bật Cầu Cáp USB (Tắt WiFi/4G · Mọi App)</button>
+              <button class="btn-outline btn-sm" id="btn-all-otg-lan">Chế độ Hub OTG-LAN</button>
+            </div>
+          </div>
+
+          <div class="net-option-card">
+            <span class="pill-tag tag-indigo">Tự động nhận diện trên PC</span>
+            <h3>3. Dùng USB Dcom 4G/5G cắm trên Máy tính</h3>
+            <p>Cắm USB Dcom 4G/5G (Huawei HiLink) vào cổng USB của máy tính để cấp dải IP di động riêng biệt hoàn toàn với mạng dây của máy tính.</p>
+            <div class="net-card-actions">
+              <button class="btn-outline btn-sm" id="btn-detect-dcom">Tự dò Dcom 4G trên máy tính</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="surface-card" style="margin-top:16px">
+          <div class="surface-header">
+            <div>
+              <h2>Kho Proxy quản lý trên Máy tính (Khóa cứng 1 Máy = 1 Proxy = 1 IP riêng)</h2>
+              <p id="proxy-isolation-sub" class="surface-sub">Mỗi điện thoại bắt buộc dùng 1 Proxy riêng biệt — tuyệt đối không chia chung 1 IP cho 2 máy!</p>
+            </div>
+            <button class="btn-primary btn-sm" id="btn-open-proxy-drawer">+ Thêm danh sách Proxy riêng</button>
+          </div>
+          <div class="table-wrap">
+            <table class="clean-table">
+              <thead>
+                <tr>
+                  <th>Máy chủ Proxy</th>
+                  <th>Máy đang gắn (1:1)</th>
+                  <th>IP hiện tại &amp; Nhà mạng</th>
+                  <th>Link Reset xoay IP</th>
+                  <th>Tự động xoay</th>
+                  <th>Trạng thái</th>
+                  <th style="text-align:right">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody id="proxy-table-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ── PANE 3B: ZERO-INSTALL HTTPS CUSTOMER SHARE STUDIO ─────────── -->
+      <section id="tab-shares" class="view-pane" hidden>
+        <div class="net-cards-row">
+          <div class="net-option-card net-option-featured">
+            <span class="pill-tag tag-green">0 Cài phần mềm · 0 Mở cổng Modem · 0đ/tháng</span>
+            <h3>1. Tạo Link HTTPS Riêng Cho Từng Khách (Xem Trên Mọi Mạng 4G / WiFi)</h3>
+            <p>Chọn <strong>chính xác từng máy</strong> cho khách xem, khóa quyền <strong>Chỉ Xem</strong> hoặc <strong>Cho Điều Khiển</strong>. Bấm <strong>Copy Link Gửi Khách</strong> là gửi qua Zalo / Messenger mở xem ngay trên iPhone, Android và Máy tính!</p>
+            <div class="net-card-actions">
+              <button class="btn-primary btn-sm" id="btn-open-share-drawer">+ Tạo Link Mới Cho Khách</button>
+            </div>
+          </div>
+
+          <div class="net-option-card">
+            <span class="pill-tag tag-indigo">Chạy ngầm 24/7 · Cách ly vật lý 100%</span>
+            <h3>2. Trạng thái Cổng HTTPS Công Khai Cho Khách</h3>
+            <p id="tunnel-status-box" style="font-family:var(--font-mono);color:var(--emerald);margin:6px 0">Đang kiểm tra đường truyền HTTPS…</p>
+            <p style="font-size:12px;color:var(--text-sec)">Cổng khách hàng hoàn toàn tách biệt với trang Quản trị — khách không bao giờ thấy máy khác hay thông tin Proxy của bạn, và vẫn xem được ngay cả khi bạn tắt trình duyệt trên máy tính.</p>
+            <div class="net-card-actions" style="margin-top:8px">
+              <button type="button" class="btn-outline btn-xs" id="btn-refresh-tunnel">↻ Làm mới cổng HTTPS công khai</button>
+            </div>
+          </div>
+
+          <div class="net-option-card">
+            <span class="pill-tag tag-indigo">Tùy chọn nâng cao (Không bắt buộc)</span>
+            <h3>3. Gắn Tên Miền Riêng Của Bạn (Nếu có)</h3>
+            <p>Mặc định hệ thống đã tự cấp sẵn Link <code>https://...</code> miễn phí ở ô số 2. Nếu sau này bạn có tên miền riêng trỏ về cổng <code>5216</code>, bạn có thể nhập vào đây:</p>
+            <form id="viewer-url-form" class="row-gap" style="margin-top:8px">
+              <input id="viewer-base-url-input" type="text" class="text-input" spellcheck="false"
+                placeholder="Để trống để dùng Link HTTPS tự động miễn phí" />
+              <button type="submit" class="btn-outline btn-xs">Lưu</button>
+            </form>
+          </div>
+        </div>
+
+        <div class="surface-card" style="margin-top:16px">
+          <div class="surface-header">
+            <div>
+              <h2>Danh sách Link Khách Hàng (Đổi nóng quyền Chỉ Xem / Điều Khiển &amp; Thu hồi tức thì)</h2>
+              <p class="surface-sub">Bấm nút <strong>Copy Link Gửi Khách (HTTPS)</strong> rồi gửi thẳng qua Zalo hoặc Messenger cho khách bấm vào xem ngay!</p>
+            </div>
+            <button class="btn-primary btn-sm" id="btn-open-share-drawer-2">+ Tạo Link Mới Cho Khách</button>
+          </div>
+          <div class="table-wrap">
+            <table class="clean-table">
+              <thead>
+                <tr>
+                  <th>Tên Khách / Ghi chú</th>
+                  <th>Máy được phép xem</th>
+                  <th>Quyền hạn (Bấm để đổi nóng)</th>
+                  <th>Khách đang xem Live</th>
+                  <th>Trạng thái &amp; Hạn</th>
+                  <th style="text-align:right">Gửi cho Khách &amp; Quản lý</th>
+                </tr>
+              </thead>
+              <tbody id="shares-table-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ── PANE 4: IP AUDIT LOGS ──────────────────────────────────────── -->
+      <section id="tab-logs" class="view-pane" hidden>
+        <div class="surface-card">
+          <div class="surface-header">
+            <h2>Nhật ký kiểm tra IP, Nhà mạng &amp; Đồng bộ Múi giờ</h2>
+            <select id="select-log-serial" class="select-clean">
+              <option value="">Tất cả thiết bị</option>
+            </select>
+          </div>
+          <div class="table-wrap">
+            <table class="clean-table">
+              <thead>
+                <tr>
+                  <th>Thiết bị</th>
+                  <th>Địa chỉ IP xuất ra</th>
+                  <th>Nhà mạng (ISP)</th>
+                  <th>Độ trễ</th>
+                  <th>Thời gian</th>
+                </tr>
+              </thead>
+              <tbody id="log-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════
+     PHONE UNIT TEMPLATE
+════════════════════════════════════════════════════════════════════════ -->
+  <template id="device-card-tpl">
+    <article class="phone-unit" data-serial="">
+      <div class="phone-bezel">
+        <!-- Top Bezel Header -->
+        <header class="phone-top-bar">
+          <label class="phone-check-wrap" title="Tick chọn máy này để điều khiển đồng loạt hoặc thao tác nhóm">
+            <input type="checkbox" class="card-checkbox" />
+          </label>
+          <span class="phone-index">#01</span>
+          <span class="phone-title" title="Nhấp đúp để đổi tên gợi nhớ">Thiết bị</span>
+          <span class="sync-pill" hidden>ĐỒNG BỘ</span>
+          <span class="live-dot" title="Đang truyền hình trực tiếp qua USB"></span>
+        </header>
+
+        <!-- Sub-bar showing live PC-USB IP / Proxy status (1 click to switch/rotate) -->
+        <div class="phone-net-strip" title="Nhấp để chọn nguồn mạng USB hoặc xoay IP mới">
+          <span class="net-strip-dot"></span>
+          <span class="net-strip-text">USB Máy tính · Đang kiểm tra…</span>
+          <button type="button" class="net-strip-rotate" title="Xoay IP mới ngay (Link Reset)">↻</button>
+        </div>
+
+        <!-- Edge-to-Edge Live H.264 Screen -->
+        <div class="canvas-wrap">
+          <canvas class="device-canvas" width="498" height="1080"></canvas>
+          <div class="canvas-overlay-status">
+            <span class="overlay-spinner"></span>
+            <span class="overlay-label">Đang kết nối…</span>
+          </div>
+
+          <!-- Floating Glass Quick-Type Bar -->
+          <form class="floating-type-bar" hidden autocomplete="off">
+            <input type="text" class="quick-text-input" placeholder="Gõ tiếng Việt + Enter…" />
+            <button type="submit" class="floating-send-btn">Gửi</button>
+          </form>
+
+          <!-- Floating USB Proxy Popover (Per-Device Exclusive 1:1 Selector!) -->
+          <div class="floating-net-pop" hidden>
+            <div class="net-pop-title">Proxy Riêng Của Máy Này (1 Máy 1 IP)</div>
+            <div class="net-pop-current">Đang khóa chống lộ IP máy tính</div>
+            <select class="select-clean card-proxy-select" title="Chọn Proxy riêng cho máy này (không dùng chung với máy khác)">
+              <option value="">-- Khóa mạng (Chưa gán Proxy riêng) --</option>
+            </select>
+            <button type="button" class="net-pop-item net-pop-highlight" data-net="open-proxy-drawer">+ Nạp thêm danh sách Proxy mới</button>
+            <button type="button" class="net-pop-item" data-net="pc-proxy">Bật Cầu Cáp USB (Mở mạng mọi App)</button>
+            <button type="button" class="net-pop-item" data-net="rotate-now">Xoay IP mới / Kiểm tra IP ngay</button>
+          </div>
+        </div>
+
+        <!-- Authentic Android 3-Button Navigation Chin -->
+        <footer class="phone-chin">
+          <button type="button" class="chin-btn card-btn-back" title="Quay lại (Back)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+              <polygon points="19 20 9 12 19 4 19 20" />
+            </svg>
+          </button>
+          <button type="button" class="chin-btn card-btn-home" title="Màn hình chính (Home)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+              <circle cx="12" cy="12" r="7" />
+            </svg>
+          </button>
+          <button type="button" class="chin-btn card-btn-recent" title="Đa nhiệm (Recent Apps)">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+              <rect x="5" y="5" width="14" height="14" rx="2" />
+            </svg>
+          </button>
+        </footer>
+      </div>
+
+      <!-- Right-Side Emulator Dock -->
+      <div class="phone-side-rail">
+        <button type="button" class="rail-btn card-btn-focus" title="Phóng to màn hình lớn">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="15 3 21 3 21 9" />
+            <polyline points="9 21 3 21 3 15" />
+            <line x1="21" y1="3" x2="14" y2="10" />
+            <line x1="3" y1="21" x2="10" y2="14" />
+          </svg>
+        </button>
+        <button type="button" class="rail-btn card-btn-wake" title="Bật sáng màn hình">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2" />
+          </svg>
+        </button>
+        <button type="button" class="rail-btn card-btn-type" title="Nhập chữ / Gửi tiếng Việt">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="2" y="5" width="20" height="14" rx="2" />
+            <line x1="7" y1="15" x2="17" y2="15" />
+          </svg>
+        </button>
+        <button type="button" class="rail-btn card-btn-net" title="Mạng USB &amp; Xoay IP Proxy">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          </svg>
+        </button>
+        <button type="button" class="rail-btn card-btn-volup" title="Tăng âm lượng">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+            <line x1="16" y1="12" x2="22" y2="12" />
+            <line x1="19" y1="9" x2="19" y2="15" />
+          </svg>
+        </button>
+        <button type="button" class="rail-btn card-btn-voldown" title="Giảm âm lượng">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+            <line x1="16" y1="12" x2="22" y2="12" />
+          </svg>
+        </button>
+        <button type="button" class="rail-btn card-btn-shot" title="Chụp ảnh màn hình máy này">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+            <circle cx="12" cy="13" r="4" />
+          </svg>
+        </button>
+        <button type="button" class="rail-btn card-btn-share" title="Tạo Link cho Khách xem riêng máy này">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="18" cy="5" r="3" />
+            <circle cx="6" cy="12" r="3" />
+            <circle cx="18" cy="19" r="3" />
+            <line x1="8.59" y1="13.51" x2="15.42" y2="17.49" />
+            <line x1="15.41" y1="6.51" x2="8.59" y2="10.49" />
+          </svg>
+        </button>
+        <button type="button" class="rail-btn card-btn-rename" title="Đổi tên gợi nhớ cho máy">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 20h9" />
+            <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+          </svg>
+        </button>
+      </div>
+    </article>
+  </template>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════
+     BIG SCREEN STUDIO MODAL
+════════════════════════════════════════════════════════════════════════ -->
+  <div id="focus-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true">
+    <div class="studio-dialog">
+      <div class="studio-phone-col">
+        <div class="phone-bezel studio-bezel">
+          <div class="canvas-wrap studio-canvas-wrap">
+            <canvas id="focus-canvas" class="device-canvas" width="498" height="1080"></canvas>
+          </div>
+          <footer class="phone-chin">
+            <button type="button" class="chin-btn" data-focus-key="4" title="Back">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                <polygon points="19 20 9 12 19 4 19 20" />
+              </svg>
+            </button>
+            <button type="button" class="chin-btn" data-focus-key="3" title="Home">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                <circle cx="12" cy="12" r="7" />
+              </svg>
+            </button>
+            <button type="button" class="chin-btn" data-focus-key="187" title="Recent">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                <rect x="5" y="5" width="14" height="14" rx="2" />
+              </svg>
+            </button>
+          </footer>
+        </div>
+      </div>
+
+      <div class="studio-deck-col">
+        <div class="studio-header">
+          <div>
+            <h2 id="focus-title" class="studio-title">Điện thoại</h2>
+            <p id="focus-serial-sub" class="studio-sub">Click lên màn hình để gõ bàn phím máy tính trực tiếp</p>
+          </div>
+          <button class="icon-close" id="btn-focus-close" title="Đóng">✕</button>
+        </div>
+
+        <div class="deck-group">
+          <div class="deck-label">MỞ NHANH ỨNG DỤNG TRÊN MÁY</div>
+          <div class="app-Tiles">
+            <button class="app-tile" data-focus-quick="shopee">Shopee</button>
+            <button class="app-tile" data-focus-quick="tiktok">TikTok</button>
+            <button class="app-tile" data-focus-quick="playstore">CH Play</button>
+            <button class="app-tile" data-focus-quick="browser">Chrome / Web</button>
+            <button class="app-tile" data-focus-quick="settings">Cài đặt máy</button>
+            <button class="app-tile" data-focus-quick="clear-apps">Dọn ứng dụng</button>
+          </div>
+        </div>
+
+        <div class="deck-group">
+          <div class="deck-label">GỬI CHỮ TIẾNG VIỆT VÀO Ô ĐANG CHỌN</div>
+          <form id="focus-text-form" class="row-gap">
+            <input id="focus-text-input" type="text" class="text-input"
+              placeholder="Nhập nội dung tiếng Việt có dấu rồi nhấn Enter…" autocomplete="off" />
+            <button type="submit" class="btn-primary btn-sm">Gửi</button>
+          </form>
+          <div class="row-gap" style="margin-top:8px">
+            <button type="button" class="btn-outline btn-xs" data-focus-action="wake">Bật sáng màn</button>
+            <button type="button" class="btn-outline btn-xs" data-focus-key="26">Nút Nguồn</button>
+            <button type="button" class="btn-outline btn-xs" data-focus-key="66">Phím Enter</button>
+            <button type="button" class="btn-outline btn-xs" data-focus-key="67">Xóa lùi</button>
+          </div>
+        </div>
+
+        <div class="deck-group">
+          <div class="deck-label">MỞ ĐƯỜNG LINK WEB / SẢN PHẨM</div>
+          <form id="focus-url-form" class="row-gap">
+            <input id="focus-url-input" type="text" class="text-input" placeholder="VD: ip-api.com hoặc shopee.vn…"
+              autocomplete="off" />
+            <button type="submit" class="btn-outline btn-sm">Mở Link</button>
+          </form>
+        </div>
+
+        <div class="deck-group">
+          <div class="deck-label">PROXY RIÊNG CỦA MÁY NÀY (1 MÁY = 1 IP RIÊNG BIỆT)</div>
+          <select id="focus-proxy-select" class="select-clean" style="width:100%;margin-bottom:8px;padding:7px 10px">
+            <option value="">-- Khóa mạng (Chưa gán Proxy riêng) --</option>
+          </select>
+          <div class="row-gap" style="flex-wrap:wrap">
+            <button class="btn-primary btn-xs" style="flex:1" data-focus-net="open-proxy-drawer">+ Nạp Proxy mới</button>
+            <button class="btn-outline btn-xs" style="flex:1" data-focus-net="pc-proxy">Bật Cầu Cáp USB</button>
+            <button class="btn-outline btn-xs" style="flex:1" data-focus-net="rotate-now">Xoay IP mới</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════
+     BATCH ZERO-LEAK PROXY MODAL
+════════════════════════════════════════════════════════════════════════ -->
+  <div id="usb-net-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true">
+    <div class="dialog-box">
+      <div class="dialog-header">
+        <h3>Truyền mạng Cáp USB &amp; Fake IP cho các máy đang chọn</h3>
+        <button class="icon-close" data-close-modal="usb-net-modal">✕</button>
+      </div>
+      <p class="dialog-sub">Tắt 100% WiFi &amp; 4G trên điện thoại, truyền mạng từ máy tính qua cáp USB nhưng đi ra bằng <strong>IP Proxy riêng</strong> (tự động khóa cứng nếu Proxy đứt để không bao giờ lộ IP máy tính):</p>
+      <div style="display:flex;flex-direction:column;gap:8px;margin-top:14px">
+        <button class="btn-primary btn-sm" id="btn-modal-open-proxy" style="justify-content:flex-start;padding:10px 14px">
+          1. + Nạp danh sách Proxy Fake IP &amp; Link Reset (Tự chia 1 máy 1 IP riêng)
+        </button>
+        <button class="btn-outline btn-sm" id="btn-modal-usb-cable" style="justify-content:flex-start;padding:10px 14px">
+          2. Bật Cầu Cáp USB trực tiếp (Chỉ cần dây sạc USB · Chạy Chrome, Shopee, TikTok…)
+        </button>
+        <button class="btn-outline btn-sm" id="btn-modal-rotate" style="justify-content:flex-start;padding:10px 14px">
+          3. Xoay sang IP mới / Kiểm tra lại IP Fake ngay cho các máy đang chọn
+        </button>
+        <button class="btn-outline btn-sm" id="btn-modal-otg-lan" style="justify-content:flex-start;padding:10px 14px">
+          4. Chế độ cắm Hub OTG dây LAN (Không qua ứng dụng phụ)
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════
+     BATCH OPEN APP / URL MODAL
+════════════════════════════════════════════════════════════════════════ -->
+  <div id="open-app-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true">
+    <div class="dialog-box">
+      <div class="dialog-header">
+        <h3>Mở nhanh Ứng dụng / Đường dẫn trên các máy đang chọn</h3>
+        <button class="icon-close" data-close-modal="open-app-modal">✕</button>
+      </div>
+      <div class="app-Tiles" style="margin:14px 0">
+        <button class="app-tile" data-batch-quick="shopee">Mở Shopee</button>
+        <button class="app-tile" data-batch-quick="tiktok">Mở TikTok</button>
+        <button class="app-tile" data-batch-quick="playstore">Mở CH Play</button>
+        <button class="app-tile" data-batch-quick="browser">Mở Chrome / Web</button>
+        <button class="app-tile" data-batch-quick="settings">Mở Cài đặt máy</button>
+        <button class="app-tile" data-batch-quick="clear-apps">Dọn RAM / Đóng App</button>
+      </div>
+      <form id="batch-url-form" class="row-gap" style="margin-top:12px">
+        <input id="batch-url-input" type="text" class="text-input"
+          placeholder="Hoặc dán link bất kỳ (VD: https://whoer.net hoặc https://shopee.vn…)" />
+        <button type="submit" class="btn-primary btn-sm">Mở Link</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════
+     BATCH TEXT MODAL
+════════════════════════════════════════════════════════════════════════ -->
+  <div id="batch-text-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true">
+    <div class="dialog-box">
+      <div class="dialog-header">
+        <h3>Nhập văn bản Tiếng Việt vào các máy đang chọn</h3>
+        <button class="icon-close" data-close-modal="batch-text-modal">✕</button>
+      </div>
+      <p class="dialog-sub">Chạm vào ô nhập liệu trên điện thoại trước, sau đó gửi chữ từ đây:</p>
+      <textarea id="batch-text-area" class="text-area" rows="5"
+        placeholder="Nhập nội dung cần gõ…&#10;(Nếu bấm 'Mỗi dòng 1 máy': Dòng 1 vào Máy chọn #1, Dòng 2 vào Máy chọn #2…)"></textarea>
+      <div class="row-gap" style="margin-top:14px; justify-content:flex-end">
+        <button class="btn-outline btn-sm" id="btn-send-text-lines">Gửi mỗi dòng 1 máy</button>
+        <button class="btn-primary btn-sm" id="btn-send-text-same">Gửi giống nhau cho các máy chọn</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════
+     SMART MKVN ROTATING PROXY IMPORT DRAWER
+════════════════════════════════════════════════════════════════════════ -->
+  <div id="proxy-drawer" class="drawer-overlay" hidden role="dialog" aria-modal="true">
+    <div class="drawer-panel">
+      <div class="drawer-header">
+        <h3 class="drawer-title">Nạp Proxy &amp; Link Reset Xoay IP (Truyền qua USB)</h3>
+        <button class="icon-close" id="btn-drawer-close">✕</button>
+      </div>
+      <div class="drawer-body">
+        <div class="callout-box">
+          <strong>Tự động xử lý trên Máy tính:</strong> Dù nhà cung cấp giao <strong>SOCKS5</strong> hay <strong>HTTP
+            Proxy</strong> có mật khẩu (như Proxy MKVN), máy tính sẽ tự nhận diện, chuyển thành đường truyền USB không
+          mật khẩu, chặn rò WebRTC và tự đổi Múi giờ điện thoại theo IP!
+        </div>
+
+        <label class="field-label" for="proxy-bulk-input">1. Danh sách Proxy (mỗi dòng 1 proxy)</label>
+        <p class="field-hint">Hỗ trợ mọi định dạng: <code>ip:port:user:pass</code>,
+          <code>ip:port:user:pass|link_reset</code>, <code>ip:port</code></p>
+        <textarea id="proxy-bulk-input" class="text-area" rows="5" spellcheck="false"
+          placeholder="103.145.22.10:1080:user1:pass1&#10;proxy.mkvn.net:8080:user2:pass2|https://proxy.mkvn.net/api/reset?key=..."></textarea>
+
+        <label class="field-label" for="proxy-reset-url-input">2. Link Reset xoay IP chủ động (nếu chưa ghép sau dấu
+          <code>|</code> ở trên)</label>
+        <input id="proxy-reset-url-input" type="text" class="text-input" spellcheck="false"
+          placeholder="VD: https://proxy.mkvn.net/reset?token=... (để trống nếu là proxy tĩnh hoặc xoay tự động)" />
+
+        <label class="field-label" for="proxy-autorotate-select">3. Hẹn giờ tự động gọi Link Reset đổi IP (Cron)</label>
+        <select id="proxy-autorotate-select" class="select-clean" style="width:100%;padding:8px 10px">
+          <option value="0">Không hẹn giờ — Chỉ đổi IP khi tôi bấm nút Xoay IP (hoặc Proxy tự xoay sẵn)</option>
+          <option value="1">Tự động gọi Link Reset mỗi 1 phút</option>
+          <option value="2">Tự động gọi Link Reset mỗi 2 phút</option>
+          <option value="5">Tự động gọi Link Reset mỗi 5 phút</option>
+          <option value="10">Tự động gọi Link Reset mỗi 10 phút</option>
+          <option value="15">Tự động gọi Link Reset mỗi 15 phút</option>
+          <option value="30">Tự động gọi Link Reset mỗi 30 phút</option>
+        </select>
+      </div>
+      <div class="drawer-footer">
+        <button class="btn-primary btn-sm" id="btn-proxy-import">Lưu &amp; Cấp qua USB cho các máy đang chọn</button>
+        <button class="btn-outline btn-sm" id="btn-drawer-cancel">Hủy</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════
+     CREATE CUSTOMER WEBRTC SHARE LINK DRAWER
+════════════════════════════════════════════════════════════════════════ -->
+  <div id="share-drawer" class="drawer-overlay" hidden role="dialog" aria-modal="true">
+    <div class="drawer-panel">
+      <div class="drawer-header">
+        <h3 class="drawer-title">Tạo Link Cho Khách Xem / Điều Khiển Từ Xa</h3>
+        <button class="icon-close" id="btn-share-drawer-close">✕</button>
+      </div>
+      <div class="drawer-body">
+        <div class="callout-box">
+          <strong>Cách ly bảo mật tuyệt đối:</strong> Khách mở Link này chỉ nhìn thấy đúng các màn hình điện thoại bạn tick bên dưới — ẩn sạch 100% các máy khác, địa chỉ IP Proxy và cài đặt quản trị!
+        </div>
+
+        <label class="field-label" for="share-customer-input">1. Tên khách hàng hoặc Ghi chú gói thuê</label>
+        <input id="share-customer-input" type="text" class="text-input" autocomplete="off"
+          placeholder="VD: Khách Anh Nam - Xem máy #01" />
+
+        <label class="field-label" style="margin-top:14px">2. Chọn các điện thoại cấp cho khách này</label>
+        <div id="share-devices-checklist" class="share-device-checklist"></div>
+
+        <label class="field-label" for="share-permission-select" style="margin-top:14px">3. Quyền hạn của khách khi mở Link</label>
+        <select id="share-permission-select" class="select-clean" style="width:100%;padding:8px 10px">
+          <option value="view">👁️ Chỉ Xem màn hình trực tiếp (View-Only · Không cho chạm/bấm)</option>
+          <option value="control">👆 Cho phép cả Xem lẫn Điều khiển cảm ứng &amp; gõ chữ trên máy được giao</option>
+        </select>
+
+        <label class="field-label" for="share-expire-select" style="margin-top:14px">4. Thời hạn hiệu lực của Link</label>
+        <select id="share-expire-select" class="select-clean" style="width:100%;padding:8px 10px">
+          <option value="0">Không giới hạn (Mở cho đến khi tôi bấm Khóa / Thu hồi)</option>
+          <option value="1">Tự hết hạn sau 1 giờ</option>
+          <option value="24">Tự hết hạn sau 24 giờ (1 ngày)</option>
+          <option value="168">Tự hết hạn sau 7 ngày</option>
+          <option value="720">Tự hết hạn sau 30 ngày</option>
+        </select>
+      </div>
+      <div class="drawer-footer">
+        <button class="btn-primary btn-sm" id="btn-share-create-submit">Tạo Link &amp; Mở Phòng Trực Tiếp</button>
+        <button class="btn-outline btn-sm" id="btn-share-drawer-cancel">Hủy</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════
+     CAPTCHA ALERT MODAL
+════════════════════════════════════════════════════════════════════════ -->
+  <div id="captcha-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true">
+    <div class="dialog-box">
+      <div class="dialog-header">
+        <h3 id="captcha-modal-title">Cần kéo Captcha</h3>
+        <button class="icon-close" id="btn-captcha-close">✕</button>
+      </div>
+      <p id="captcha-detail" class="dialog-sub"></p>
+      <div class="canvas-wrap" style="max-height:65vh; margin:12px auto;">
+        <canvas id="captcha-canvas" class="device-canvas"></canvas>
+      </div>
+      <div class="row-gap" style="justify-content:flex-end">
+        <button class="btn-outline btn-sm" id="btn-captcha-rotate-ip">Xoay IP mới</button>
+        <button class="btn-primary btn-sm" id="btn-captcha-reset">Đã giải xong</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="/js/h264-player.js"></script>
+  <script type="module" src="/js/control-center.js"></script>
+</body>
+
+</html>
