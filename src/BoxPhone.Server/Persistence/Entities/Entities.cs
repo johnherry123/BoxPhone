@@ -15,9 +15,11 @@ public sealed class DeviceEntity
     public string? AssignedProxyId   { get; set; }
     public string? TargetPackage     { get; set; }
     public string? LastKnownIp       { get; set; }
-    public string  NetworkMode       { get; set; } = "pc-direct"; // "pc-direct" | "pc-proxy"
+    public string  NetworkMode       { get; set; } = "pc-proxy"; // Default strict proxy-isolated mode (locked by HardKillSwitch until proxy assigned)
     public string? LastKnownIsp      { get; set; }
     public string? LastKnownTimezone { get; set; }
+    public string? ApprovedTemplateId          { get; set; }
+    public bool    AutoResetAfterOrderCaptured { get; set; }
     // Legacy columns kept for backward compat with existing tests
     public string? ProxyProfileId  { get; set; }
     public string? Notes           { get; set; }

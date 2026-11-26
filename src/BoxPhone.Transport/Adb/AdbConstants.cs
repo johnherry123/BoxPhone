@@ -44,7 +44,7 @@ internal static class AdbConstants
     public const int    ScrcpyMaxFps       = 60;
     public const int    ScrcpyBitRate      = 2_000_000; // 2 Mbps: enough for crisp 60fps without over-compressing (less re-encoding stalls)
 
-    // scrcpy 5.x control message types (binary, big-endian)
+    // scrcpy 5.x control message types (PC -> Device, binary, big-endian)
     public const byte   MsgInjectKeyEvent  = 0;
     public const byte   MsgInjectText      = 1;
     public const byte   MsgInjectTouch     = 2;
@@ -53,6 +53,12 @@ internal static class AdbConstants
     public const byte   MsgUhidCreate      = 12;
     public const byte   MsgUhidInput       = 13;
     public const byte   MsgResetVideo      = 17;
+
+    // scrcpy device message types (Device -> PC on control socket, binary, big-endian)
+    public const byte   DeviceMsgTypeClipboard    = 0;
+    public const byte   DeviceMsgTypeAckClipboard = 1;
+    public const byte   DeviceMsgTypeUhidOutput   = 2;
+    public const int    MaxDeviceClipboardBytes   = 256 * 1024; // 256 KB safety cap
 
     // Android input device ID injected into UHID (matches scrcpy source)
     public const int    VirtualTouchscreenId = unchecked((int)0xFFFF_FFFF); // -1 signed

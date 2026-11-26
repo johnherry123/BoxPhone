@@ -1545,6 +1545,260 @@ textarea {
   border-color: rgba(16, 185, 129, 0.38);
 }
 
+/* ── Shopee Orders & T3 Reconciliation Studio ────────────────────────── */
+.orders-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(170px, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+@media (max-width: 1100px) {
+  .orders-kpi-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+.order-kpi-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+}
+
+.order-kpi-label {
+  font-size: 11.5px;
+  color: var(--text-sec);
+  font-weight: 500;
+}
+
+.order-kpi-val {
+  font-size: 26px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  margin-top: 4px;
+  line-height: 1.15;
+}
+
+.orders-split-row {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr;
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+@media (max-width: 1150px) {
+  .orders-split-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+.account-bind-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 185px;
+  overflow-y: auto;
+  margin-top: 8px;
+}
+
+.account-bind-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+}
+
+.order-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.order-st-completed {
+  background: rgba(16, 185, 129, 0.15);
+  color: #34d399;
+}
+
+.order-st-transit {
+  background: rgba(245, 158, 11, 0.15);
+  color: #fbbf24;
+}
+
+.order-st-cancelled {
+  background: rgba(239, 68, 68, 0.15);
+  color: #f87171;
+}
+
+/* ── Phone Card Shopee Account, 6-Step Session Reset & Template Drawer ── */
+.ready-session-pill {
+  background: rgba(16, 185, 129, 0.2);
+  border: 1px solid rgba(16, 185, 129, 0.5);
+  color: #34d399;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  padding: 2px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.phone-unit.is-ready-session .phone-bezel {
+  box-shadow: 0 0 0 1.5px rgba(16, 185, 129, 0.55), 0 12px 30px rgba(0, 0, 0, 0.55);
+}
+
+.phone-session-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 8px;
+  background: rgba(18, 18, 26, 0.96);
+  border-bottom: 1px solid var(--border);
+}
+
+.card-account-form {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.card-account-input {
+  flex: 1;
+  min-width: 0;
+  height: 23px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: #fff;
+  font-size: 11px;
+  font-family: var(--font-mono);
+}
+
+.card-account-input:focus {
+  outline: none;
+  border-color: var(--primary);
+}
+
+.card-account-save {
+  height: 23px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid rgba(99, 102, 241, 0.45);
+  background: rgba(99, 102, 241, 0.18);
+  color: #a5b4fc;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.card-reset-session-btn {
+  width: 100%;
+  height: 24px;
+  border-radius: 5px;
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  background: rgba(16, 185, 129, 0.13);
+  color: #34d399;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms, opacity 120ms;
+}
+
+.card-reset-session-btn:hover:not(:disabled) {
+  background: rgba(16, 185, 129, 0.24);
+}
+
+.card-reset-session-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.card-reset-progress {
+  padding: 5px 8px 6px;
+  background: rgba(15, 23, 42, 0.95);
+  border-bottom: 1px solid var(--border);
+}
+
+.card-reset-progress-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  margin-bottom: 4px;
+}
+
+.card-reset-step-badge {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: #818cf8;
+  white-space: nowrap;
+}
+
+.card-reset-step-text {
+  color: var(--text-sec);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-reset-track {
+  height: 5px;
+  width: 100%;
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.card-reset-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #6366f1, #38bdf8);
+  border-radius: 999px;
+  transition: width 220ms ease;
+}
+
+.card-reset-fill.is-completed {
+  background: linear-gradient(90deg, #10b981, #34d399);
+}
+
+.card-reset-fill.is-failed {
+  background: linear-gradient(90deg, #ef4444, #f87171);
+}
+
+.batch-btn-reset {
+  border-color: rgba(16, 185, 129, 0.4) !important;
+  color: #34d399 !important;
+}
+
+.apk-repo-box {
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+}
+
+.approved-tpl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.approved-tpl-card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 9px 11px;
+}
+
 [hidden] {
   display: none !important;
 }

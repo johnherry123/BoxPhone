@@ -1,0 +1,618 @@
+// ===========================================================================
+// BoxPhone.Server.Api — Shopee Orders & Third-Party (T3) Reconciliation API
+//
+// Admin Endpoints (/api/orders, RequireAuthorization):
+//   GET    /api/orders                        – filter & KPI summary by date/serial/status
+//   GET    /api/orders/export-excel           – download 2-sheet .xlsx for date
+//   POST   /api/orders/send-t3                – push Excel (Telegram) + HMAC JSON (Webhook)
+//   POST   /api/orders/t3-token               – issue Read-Only time-limited T3 partner link
+//   GET    /api/orders/t3-tokens              – list active T3 tokens
+//   DELETE /api/orders/t3-tokens/{id}         – revoke T3 token immediately
+//   GET    /api/orders/accounts               – list ShopeeAccountEntity per device
+//   POST   /api/orders/accounts               – bind Shopee username to device serial
+//   POST   /api/orders/capture                – manual/scripted clipboard capture
+//   PUT    /api/orders/{orderSn}              – update tracking / status / T3 note
+//   DELETE /api/orders/{orderSn}              – delete mistaken order
+//   POST   /api/orders/refresh-tracking       – trigger immediate CarrierTrackingClient scan
+//   POST   /api/orders/check-ui               – trigger immediate DeviceActor UI status scan
+//
+// Public / Partner T3 Read-Only Portal Endpoints (Allowed on port 5216):
+//   GET    /t3/{id}                           – short entry to /reconcile.html
+//   GET    /api/t3/reconcile                  – read-only order list & KPIs for T3
+//   GET    /api/t3/reconcile/export-excel     – download .xlsx for T3
+//   POST   /api/t3/reconcile/{orderSn}        – submit partner T3 reconciliation feedback
+// ===========================================================================
+using System.Security.Cryptography;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using BoxPhone.Server.Orders;
+using BoxPhone.Server.Persistence;
+using BoxPhone.Server.Persistence.Entities;
+using BoxPhone.Server.Services;
+
+namespace BoxPhone.Server.Api;
+
+public static class OrderEndpoints
+{
+    private const string TokenAlphabet = "abcdefghjkmnpqrstuvwxyz23456789";
+
+    public static void MapOrderEndpoints(this IEndpointRouteBuilder app)
+    {
+        // =====================================================================
+        // 1. ADMIN ORDER & T3 MANAGEMENT ENDPOINTS
+        // =====================================================================
+        var grp = app.MapGroup("/api/orders").RequireAuthorization();
+
+        // GET /api/orders?date=YYYY-MM-DD&serial=...&status=...
+        grp.MapGet("/", async (
+            [FromQuery] string? date,
+            [FromQuery] string? serial,
+            [FromQuery] string? status,
+            BoxPhoneDbContext db,
+            CancellationToken ct) =>
+        {
+            string dateKey = NormalizeDateKey(date);
+
+            var query = db.ShopeeOrders.AsNoTracking().Where(o => o.OrderDateKey == dateKey);
+
+            // Compute day-wide KPI before applying status/serial sub-filters (or scoped to serial if chosen)
+            if (!string.IsNullOrWhiteSpace(serial))
+            {
+                string s = serial.Trim();
+                query = query.Where(o => o.DeviceSerial == s);
+            }
+
+            var dayOrders = (await query.ToListAsync(ct))
+                .OrderByDescending(o => o.CreatedUtc)
+                .ToList();
+
+            var kpi = new
+            {
+                total             = dayOrders.Count,
+                completed         = dayOrders.Count(o => o.Status == ShopeeOrderStatus.ConfirmedCompleted),
+                inTransit         = dayOrders.Count(o => o.Status == ShopeeOrderStatus.InTransit),
+                cancelledOrFailed = dayOrders.Count(o => o.Status == ShopeeOrderStatus.CancelledOrFailed),
+                syncedToT3        = dayOrders.Count(o => o.SyncedToT3)
+            };
+
+            IEnumerable<ShopeeOrderEntity> filtered = dayOrders;
+            if (!string.IsNullOrWhiteSpace(status) &&
+                Enum.TryParse<ShopeeOrderStatus>(status.Trim(), ignoreCase: true, out var parsedStatus))
+            {
+                filtered = filtered.Where(o => o.Status == parsedStatus);
+            }
+
+            var accounts = await db.ShopeeAccounts.AsNoTracking()
+                .OrderBy(a => a.AssignedDeviceSerial)
+                .ToListAsync(ct);
+
+            return Results.Ok(new
+            {
+                date     = dateKey,
+                kpi,
+                accounts,
+                items    = filtered.Select(OrderDtoMapper.ToDto).ToList()
+            });
+        });
+
+        // GET /api/orders/export-excel?date=YYYY-MM-DD
+        grp.MapGet("/export-excel", async (
+            [FromQuery] string? date,
+            OrderExportAndT3Service exporter,
+            CancellationToken ct) =>
+        {
+            string dateKey = NormalizeDateKey(date);
+            byte[] xlsx    = await exporter.ExportDateExcelFromDbAsync(dateKey, ct);
+            return Results.File(
+                xlsx,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                $"BoxPhone_ShopeeOrders_{dateKey}.xlsx");
+        });
+
+        // POST /api/orders/send-t3
+        grp.MapPost("/send-t3", async (
+            [FromBody] SendT3ReportRequest? req,
+            OrderExportAndT3Service exporter,
+            CancellationToken ct) =>
+        {
+            string dateKey = NormalizeDateKey(req?.Date);
+            var outcome = await exporter.SendDailyReportToT3Async(
+                dateKey,
+                req?.WebhookUrl,
+                req?.WebhookSecret,
+                req?.TelegramBotToken,
+                req?.TelegramChatId,
+                ct);
+            return Results.Ok(outcome);
+        });
+
+        // POST /api/orders/t3-token — Issue time-limited Read-Only Partner T3 reconciliation link
+        grp.MapPost("/t3-token", async (
+            HttpContext ctx,
+            [FromBody] CreateT3TokenRequest req,
+            BoxPhoneDbContext db,
+            PublicShareTunnelService tunnel,
+            CancellationToken ct) =>
+        {
+            string id      = GenerateRandomId(10);
+            string rawSecret = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(24));
+            string hash    = HashSha256Hex(rawSecret);
+
+            int hours = req.ExpireHours is > 0 ? Math.Min(req.ExpireHours.Value, 24 * 90) : 72;
+            string partner = string.IsNullOrWhiteSpace(req.PartnerName)
+                ? $"Đối tác T3 #{id[..4].ToUpperInvariant()}"
+                : req.PartnerName.Trim();
+            string? dateFilter = string.IsNullOrWhiteSpace(req.Date) ? null : NormalizeDateKey(req.Date);
+
+            var entity = new T3ReconcileTokenEntity
+            {
+                Id          = id,
+                PartnerName = partner,
+                TokenHash   = hash,
+                DateFilter  = dateFilter,
+                IsActive    = true,
+                ExpiresUtc  = DateTimeOffset.UtcNow.AddHours(hours),
+                CreatedUtc  = DateTimeOffset.UtcNow
+            };
+
+            db.T3ReconcileTokens.Add(entity);
+            await db.SaveChangesAsync(ct);
+
+            string baseUrl = !string.IsNullOrWhiteSpace(tunnel.PublicBaseUrl)
+                ? tunnel.PublicBaseUrl.TrimEnd('/')
+                : $"{ctx.Request.Scheme}://{ctx.Request.Host}";
+
+            string compositeToken = $"{id}.{rawSecret}";
+            string dateQuery = dateFilter is not null ? $"&date={Uri.EscapeDataString(dateFilter)}" : string.Empty;
+            string reconcileUrl = $"{baseUrl}/reconcile.html?token={Uri.EscapeDataString(compositeToken)}{dateQuery}";
+
+            return Results.Ok(new
+            {
+                id           = entity.Id,
+                partnerName  = entity.PartnerName,
+                token        = compositeToken,
+                secret       = rawSecret,
+                dateFilter   = entity.DateFilter,
+                expiresUtc   = entity.ExpiresUtc,
+                reconcileUrl
+            });
+        });
+
+        grp.MapGet("/t3-tokens", async (BoxPhoneDbContext db, CancellationToken ct) =>
+        {
+            var now = DateTimeOffset.UtcNow;
+            var list = (await db.T3ReconcileTokens.AsNoTracking().ToListAsync(ct))
+                .OrderByDescending(t => t.CreatedUtc)
+                .Select(t => new
+                {
+                    t.Id,
+                    t.PartnerName,
+                    t.DateFilter,
+                    t.IsActive,
+                    isExpired = t.ExpiresUtc <= now,
+                    t.ExpiresUtc,
+                    t.CreatedUtc
+                })
+                .ToList();
+            return Results.Ok(list);
+        });
+
+        grp.MapDelete("/t3-tokens/{id}", async (string id, BoxPhoneDbContext db, CancellationToken ct) =>
+        {
+            var entity = await db.T3ReconcileTokens.FindAsync([id], ct);
+            if (entity is null) return Results.NotFound();
+            db.T3ReconcileTokens.Remove(entity);
+            await db.SaveChangesAsync(ct);
+            return Results.NoContent();
+        });
+
+        // GET & POST /api/orders/accounts — Assign Shopee Account Username per phone
+        grp.MapGet("/accounts", async (BoxPhoneDbContext db, CancellationToken ct) =>
+            Results.Ok(await db.ShopeeAccounts.AsNoTracking().OrderBy(a => a.AssignedDeviceSerial).ToListAsync(ct)));
+
+        grp.MapPost("/accounts", async (
+            [FromBody] UpsertShopeeAccountRequest req,
+            BoxPhoneDbContext db,
+            CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(req.DeviceSerial))
+                return Results.BadRequest(new { error = "Thiếu mã thiết bị (DeviceSerial)." });
+
+            string serial   = req.DeviceSerial.Trim();
+            string username = (req.Username ?? string.Empty).Trim();
+
+            var existing = await db.ShopeeAccounts
+                .FirstOrDefaultAsync(a => a.AssignedDeviceSerial == serial, ct);
+
+            if (string.IsNullOrWhiteSpace(username))
+            {
+                if (existing is not null)
+                {
+                    db.ShopeeAccounts.Remove(existing);
+                    await db.SaveChangesAsync(ct);
+                }
+                return Results.Ok(new { serial, username = string.Empty });
+            }
+
+            if (existing is null)
+            {
+                existing = new ShopeeAccountEntity
+                {
+                    Id                   = Guid.NewGuid().ToString("N"),
+                    AssignedDeviceSerial = serial,
+                    Username             = username,
+                    UpdatedUtc           = DateTimeOffset.UtcNow
+                };
+                db.ShopeeAccounts.Add(existing);
+            }
+            else
+            {
+                existing.Username   = username;
+                existing.UpdatedUtc = DateTimeOffset.UtcNow;
+            }
+
+            // Backfill today's unassigned orders on this device so reports stay complete
+            string todayKey = VietnamTimeHelper.GetTodayDateKey();
+            var todayUnassigned = await db.ShopeeOrders
+                .Where(o => o.DeviceSerial == serial && o.OrderDateKey == todayKey && o.AccountUsername == "")
+                .ToListAsync(ct);
+            foreach (var ord in todayUnassigned)
+                ord.AccountUsername = username;
+
+            await db.SaveChangesAsync(ct);
+            return Results.Ok(existing);
+        });
+
+        // POST /api/orders/capture — Manual / workflow clipboard capture
+        grp.MapPost("/capture", async (
+            [FromBody] ManualOrderCaptureRequest req,
+            OrderCaptureCoordinator coordinator,
+            CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(req.Text))
+                return Results.BadRequest(new { error = "Nội dung mã đơn / vận đơn trống." });
+
+            string serial = string.IsNullOrWhiteSpace(req.DeviceSerial) ? "MANUAL" : req.DeviceSerial.Trim();
+            var res = await coordinator.ProcessClipboardAsync(serial, req.Text, req.TargetOrderSn, ct);
+            return Results.Ok(new
+            {
+                kind       = res.Kind.ToString(),
+                isNewOrder = res.IsNewOrder,
+                message    = res.Message,
+                order      = res.Order is not null ? OrderDtoMapper.ToDto(res.Order) : null
+            });
+        });
+
+        // PUT /api/orders/{orderSn} — Update tracking number or status
+        grp.MapPut("/{orderSn}", async (
+            string orderSn,
+            [FromBody] UpdateShopeeOrderRequest req,
+            BoxPhoneDbContext db,
+            CancellationToken ct) =>
+        {
+            var entity = await db.ShopeeOrders.FindAsync([orderSn.Trim()], ct);
+            if (entity is null) return Results.NotFound();
+
+            if (req.TrackingNumber is not null)
+            {
+                string tn = req.TrackingNumber.Trim();
+                entity.TrackingNumber = string.IsNullOrEmpty(tn) ? null : tn;
+                entity.CarrierCode    = string.IsNullOrEmpty(tn)
+                    ? string.Empty
+                    : (!string.IsNullOrWhiteSpace(req.CarrierCode) ? req.CarrierCode.Trim().ToUpperInvariant() : OrderCaptureCoordinator.DetectCarrierCode(tn));
+            }
+
+            if (!string.IsNullOrWhiteSpace(req.Status) &&
+                Enum.TryParse<ShopeeOrderStatus>(req.Status.Trim(), ignoreCase: true, out var newSt))
+            {
+                if (req.ForceUnlockFinalState == true)
+                    entity.IsFinalState = false;
+
+                ShopeeStatusMapper.TryApplyStatusUpdate(entity, newSt, req.RawStatusText, DateTimeOffset.UtcNow);
+            }
+            else if (!string.IsNullOrWhiteSpace(req.RawStatusText) && !entity.IsFinalState)
+            {
+                var (classified, _) = ShopeeStatusMapper.ClassifyStatus(req.RawStatusText);
+                ShopeeStatusMapper.TryApplyStatusUpdate(entity, classified, req.RawStatusText, DateTimeOffset.UtcNow);
+            }
+
+            if (req.T3ReconcileStatus is not null)
+                entity.T3ReconcileStatus = req.T3ReconcileStatus.Trim();
+            if (req.T3ReconcileNote is not null)
+                entity.T3ReconcileNote = req.T3ReconcileNote.Trim();
+
+            await db.SaveChangesAsync(ct);
+            return Results.Ok(OrderDtoMapper.ToDto(entity));
+        });
+
+        grp.MapDelete("/{orderSn}", async (string orderSn, BoxPhoneDbContext db, CancellationToken ct) =>
+        {
+            var entity = await db.ShopeeOrders.FindAsync([orderSn.Trim()], ct);
+            if (entity is null) return Results.NotFound();
+            db.ShopeeOrders.Remove(entity);
+            await db.SaveChangesAsync(ct);
+            return Results.NoContent();
+        });
+
+        // POST /api/orders/refresh-tracking — Trigger immediate carrier tracking sweep
+        grp.MapPost("/refresh-tracking", async (
+            OrderTrackingBackgroundService tracker,
+            CancellationToken ct) =>
+        {
+            var (checkedCnt, updatedCnt) = await tracker.RefreshActiveCarrierTrackingAsync(ct);
+            return Results.Ok(new
+            {
+                checkedCount = checkedCnt,
+                updatedCount = updatedCnt,
+                message      = $"Đã kiểm tra {checkedCnt} vận đơn đang mở (cập nhật {updatedCnt} đơn)."
+            });
+        });
+
+        // POST /api/orders/check-ui — Trigger immediate DeviceActor UI inspection for untracked orders
+        grp.MapPost("/check-ui", async (
+            OrderTrackingBackgroundService tracker,
+            CancellationToken ct) =>
+        {
+            int updated = await tracker.InspectUntrackedOrdersViaDeviceUiAsync(ct);
+            return Results.Ok(new
+            {
+                updatedCount = updated,
+                message      = $"Đã rà soát màn hình các máy rảnh (cập nhật {updated} đơn chưa có mã vận đơn)."
+            });
+        });
+
+        // =====================================================================
+        // 2. PARTNER T3 READ-ONLY RECONCILIATION PORTAL ENDPOINTS (Port 5216 OK)
+        // =====================================================================
+
+        app.MapGet("/t3/{id}", (string id, [FromQuery] string? t, [FromQuery] string? token, [FromQuery] string? date) =>
+        {
+            string resolvedToken = !string.IsNullOrWhiteSpace(token)
+                ? token.Trim()
+                : (!string.IsNullOrWhiteSpace(t) ? $"{id}.{t.Trim()}" : id);
+            string qs = $"?token={Uri.EscapeDataString(resolvedToken)}";
+            if (!string.IsNullOrWhiteSpace(date))
+                qs += $"&date={Uri.EscapeDataString(NormalizeDateKey(date))}";
+            return Results.Redirect($"/reconcile.html{qs}");
+        });
+
+        app.MapGet("/api/t3/reconcile", async (
+            HttpContext ctx,
+            [FromQuery] string? token,
+            [FromQuery] string? id,
+            [FromQuery] string? t,
+            [FromQuery] string? date,
+            BoxPhoneDbContext db,
+            CancellationToken ct) =>
+        {
+            if (CustomerRateLimiter.IsRateLimited(ctx))
+                return Results.StatusCode(429);
+
+            var (resolvedId, resolvedSecret) = ResolveT3Credentials(token, id, t);
+            var (ok, err, tokenEntity) = await ValidateT3TokenAsync(db, resolvedId, resolvedSecret, ct);
+            if (!ok || tokenEntity is null)
+                return Results.Json(new { error = err }, statusCode: 403);
+
+            string effectiveDate = !string.IsNullOrWhiteSpace(tokenEntity.DateFilter)
+                ? tokenEntity.DateFilter!
+                : NormalizeDateKey(date);
+
+            var orders = (await db.ShopeeOrders.AsNoTracking()
+                .Where(o => o.OrderDateKey == effectiveDate)
+                .ToListAsync(ct))
+                .OrderByDescending(o => o.CreatedUtc)
+                .ToList();
+
+            var items = orders.Select(o => new
+            {
+                orderSn           = o.OrderSn,
+                trackingNumber    = o.TrackingNumber,
+                carrierCode       = o.CarrierCode,
+                deviceSerial      = o.DeviceSerial,
+                accountUsername   = o.AccountUsername,
+                orderDateKey      = o.OrderDateKey,
+                status            = o.Status.ToString(),
+                statusLabel       = OrderDtoMapper.GetVietnameseStatusLabel(o.Status),
+                rawStatusText     = o.RawStatusText,
+                isFinalState      = o.IsFinalState,
+                t3ReconcileStatus = o.T3ReconcileStatus,
+                t3ReconcileNote   = o.T3ReconcileNote,
+                proofImagePath    = o.ProofImagePath,
+                lastCheckedVn     = VietnamTimeHelper.FormatVietnamDateTime(o.LastCheckedUtc)
+            }).ToList();
+
+            return Results.Ok(new
+            {
+                partnerName = tokenEntity.PartnerName,
+                lockedDate  = tokenEntity.DateFilter,
+                expiresUtc  = tokenEntity.ExpiresUtc,
+                date        = effectiveDate,
+                kpi         = new
+                {
+                    total             = orders.Count,
+                    completed         = orders.Count(o => o.Status == ShopeeOrderStatus.ConfirmedCompleted),
+                    inTransit         = orders.Count(o => o.Status == ShopeeOrderStatus.InTransit),
+                    cancelledOrFailed = orders.Count(o => o.Status == ShopeeOrderStatus.CancelledOrFailed)
+                },
+                items
+            });
+        });
+
+        app.MapGet("/api/t3/reconcile/export-excel", async (
+            HttpContext ctx,
+            [FromQuery] string? token,
+            [FromQuery] string? id,
+            [FromQuery] string? t,
+            [FromQuery] string? date,
+            BoxPhoneDbContext db,
+            OrderExcelAndT3Service exporter,
+            CancellationToken ct) =>
+        {
+            if (CustomerRateLimiter.IsRateLimited(ctx))
+                return Results.StatusCode(429);
+
+            var (resolvedId, resolvedSecret) = ResolveT3Credentials(token, id, t);
+            var (ok, _, tokenEntity) = await ValidateT3TokenAsync(db, resolvedId, resolvedSecret, ct);
+            if (!ok || tokenEntity is null)
+                return Results.StatusCode(403);
+
+            string effectiveDate = !string.IsNullOrWhiteSpace(tokenEntity.DateFilter)
+                ? tokenEntity.DateFilter!
+                : NormalizeDateKey(date);
+
+            byte[] xlsx = await exporter.ExportDateExcelFromDbAsync(effectiveDate, ct);
+            return Results.File(
+                xlsx,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                $"DoiSoat_T3_{effectiveDate}.xlsx");
+        });
+
+        app.MapPost("/api/t3/reconcile/{orderSn}/feedback", async (
+            HttpContext ctx,
+            string orderSn,
+            [FromQuery] string? token,
+            [FromQuery] string? id,
+            [FromQuery] string? t,
+            [FromBody] T3PartnerFeedbackRequest req,
+            BoxPhoneDbContext db,
+            CancellationToken ct) =>
+        {
+            if (CustomerRateLimiter.IsRateLimited(ctx))
+                return Results.StatusCode(429);
+
+            var (resolvedId, resolvedSecret) = ResolveT3Credentials(token, id, t);
+            var (ok, err, tokenEntity) = await ValidateT3TokenAsync(db, resolvedId, resolvedSecret, ct);
+            if (!ok || tokenEntity is null)
+                return Results.Json(new { error = err }, statusCode: 403);
+
+            var order = await db.ShopeeOrders.FindAsync([orderSn.Trim()], ct);
+            if (order is null)
+                return Results.NotFound(new { error = "Không tìm thấy mã đơn hàng." });
+
+            if (!string.IsNullOrWhiteSpace(tokenEntity.DateFilter) &&
+                !string.Equals(order.OrderDateKey, tokenEntity.DateFilter, StringComparison.Ordinal))
+            {
+                return Results.StatusCode(403);
+            }
+
+            string decision = string.Equals(req.Decision, "Disputed", StringComparison.OrdinalIgnoreCase)
+                ? "Disputed"
+                : "Approved";
+            string cleanNote = string.IsNullOrWhiteSpace(req.Note) ? string.Empty : req.Note.Trim();
+            if (cleanNote.Length > 160) cleanNote = cleanNote[..160];
+
+            string suffix = string.IsNullOrEmpty(cleanNote) ? string.Empty : $": {cleanNote}";
+            order.T3ReconcileStatus = $"{decision} ({tokenEntity.PartnerName}){suffix}";
+            order.T3ReconcileNote   = string.IsNullOrEmpty(cleanNote)
+                ? $"{decision} ({tokenEntity.PartnerName})"
+                : $"{decision}: {cleanNote}";
+            order.SyncedToT3        = true;
+            await db.SaveChangesAsync(ct);
+
+            return Results.Ok(new
+            {
+                orderSn           = order.OrderSn,
+                t3ReconcileStatus = order.T3ReconcileStatus,
+                t3ReconcileNote   = order.T3ReconcileNote
+            });
+        });
+    }
+
+    // -------------------------------------------------------------------------
+    // Helpers
+    // -------------------------------------------------------------------------
+
+    private static (string? Id, string? Secret) ResolveT3Credentials(string? compositeToken, string? id, string? secret)
+    {
+        if (!string.IsNullOrWhiteSpace(compositeToken))
+        {
+            string trimmed = compositeToken.Trim();
+            int dot = trimmed.IndexOf('.');
+            if (dot > 0 && dot + 1 < trimmed.Length)
+                return (trimmed[..dot], trimmed[(dot + 1)..]);
+        }
+        return (id, secret);
+    }
+
+    private static string NormalizeDateKey(string? rawDate)
+    {
+        if (!string.IsNullOrWhiteSpace(rawDate) &&
+            DateOnly.TryParseExact(rawDate.Trim(), "yyyy-MM-dd", out var parsed))
+        {
+            return parsed.ToString("yyyy-MM-dd");
+        }
+        return VietnamTimeHelper.GetTodayDateKey();
+    }
+
+    private static async Task<(bool Ok, string? Error, T3ReconcileTokenEntity? Token)> ValidateT3TokenAsync(
+        BoxPhoneDbContext db, string? id, string? secret, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(secret))
+            return (false, "Thiếu mã phiên đối soát T3.", null);
+
+        var entity = await db.T3ReconcileTokens.AsNoTracking()
+            .FirstOrDefaultAsync(x => x.Id == id.Trim(), ct);
+        if (entity is null)
+            return (false, "Link đối soát không tồn tại hoặc đã bị thu hồi.", null);
+
+        string candidateHash = HashSha256Hex(secret.Trim());
+        bool match = CryptographicOperations.FixedTimeEquals(
+            Encoding.UTF8.GetBytes(entity.TokenHash),
+            Encoding.UTF8.GetBytes(candidateHash));
+        if (!match)
+            return (false, "Mã xác thực đối soát T3 không hợp lệ.", null);
+
+        if (!entity.IsActive)
+            return (false, "Link đối soát này đang tạm khóa.", null);
+
+        if (entity.ExpiresUtc <= DateTimeOffset.UtcNow)
+            return (false, "Link đối soát này đã hết thời hạn hiệu lực.", null);
+
+        return (true, null, entity);
+    }
+
+    private static string GenerateRandomId(int len)
+    {
+        Span<byte> buf = stackalloc byte[len];
+        RandomNumberGenerator.Fill(buf);
+        char[] chars = new char[len];
+        for (int i = 0; i < len; i++)
+            chars[i] = TokenAlphabet[buf[i] % TokenAlphabet.Length];
+        return new string(chars);
+    }
+
+    private static string HashSha256Hex(string value)
+        => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+}
+
+public sealed record UpsertShopeeAccountRequest(string DeviceSerial, string? Username);
+
+public sealed record ManualOrderCaptureRequest(
+    string? DeviceSerial,
+    string  Text,
+    string? TargetOrderSn = null);
+
+public sealed record UpdateShopeeOrderRequest(
+    string? TrackingNumber        = null,
+    string? CarrierCode           = null,
+    string? Status                = null,
+    string? RawStatusText         = null,
+    string? T3ReconcileStatus     = null,
+    string? T3ReconcileNote       = null,
+    bool?   ForceUnlockFinalState = null);
+
+public sealed record SendT3ReportRequest(
+    string? Date             = null,
+    string? WebhookUrl       = null,
+    string? WebhookSecret    = null,
+    string? TelegramBotToken = null,
+    string? TelegramChatId   = null);
+
+public sealed record CreateT3TokenRequest(
+    string? PartnerName = null,
+    string? Date        = null,
+    int?    ExpireHours = 72);
+
+public sealed record T3PartnerFeedbackRequest(
+    string? Decision,
+    string? Note = null);

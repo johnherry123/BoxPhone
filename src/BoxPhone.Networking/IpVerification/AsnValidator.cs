@@ -14,10 +14,10 @@
 // ===========================================================================
 namespace BoxPhone.Networking.IpVerification;
 
-internal sealed class AsnValidator
+public sealed class AsnValidator
 {
     // ── Datacenter / Cloud / VPN / Hosting ASN blacklist ─────────────────────
-    // Prefix match (case-insensitive) — thêm ASN mới vào đây khi cần.
+    // Exact ASN token or prefix match (case-insensitive).
     private static readonly HashSet<string> DatacenterAsnPrefixes = new(StringComparer.OrdinalIgnoreCase)
     {
         // Cloudflare
@@ -25,15 +25,15 @@ internal sealed class AsnValidator
         // Amazon AWS
         "AS16509", "AS14618",
         // Google Cloud
-        "AS15169",
+        "AS15169", "AS396982",
         // Microsoft Azure
         "AS8075",
         // DigitalOcean
         "AS14061",
-        // Vultr
+        // Vultr / Choopa
         "AS20473",
-        // Linode/Akamai
-        "AS63949",
+        // Linode / Akamai
+        "AS63949", "AS20940",
         // OVH
         "AS16276",
         // Online.net / Scaleway
@@ -51,10 +51,20 @@ internal sealed class AsnValidator
         // Hetzner
         "AS24940",
         // Leaseweb
-        "AS28753",
+        "AS28753", "AS60781",
         // Zenlayer
         "AS21859",
+        // Contabo / M247 / Datacamp / Alibaba / Tencent Cloud
+        "AS51167", "AS9009", "AS60068", "AS45102", "AS132203", "AS44477"
     };
+
+    private static readonly string[] HostingKeywords =
+    [
+        "Datacenter", "Data Center", "Hosting", "Cloud", "DigitalOcean",
+        "Vultr", "Choopa", "Linode", "Hetzner", "OVH", "Contabo", "Leaseweb",
+        "Amazon.com", "Amazon Technologies", "AWS", "Google Cloud", "Microsoft Corporation",
+        "M247", "Datacamp", "CDN77", "Scaleway", "Oracle Corporation", "Alibaba"
+    ];
 
     // ── Latency threshold (user spec: 300ms) ──────────────────────────────────
     private const int MaxLatencyMs = 300;
@@ -229,13 +239,78 @@ internal sealed class AsnValidator
         return (int)sw.ElapsedMilliseconds;
     }
 
-    internal static bool IsDatacenterAsn(string asn)
+    public static bool IsDatacenterAsn(string asn)
     {
-        if (string.IsNullOrEmpty(asn)) return false;
+        if (string.IsNullOrWhiteSpace(asn)) return false;
+        string trimmed = asn.Trim();
+        string firstToken = trimmed.Split([' ', '\t', ',', '-'], StringSplitOptions.RemoveEmptyEntries)[0];
+        if (firstToken.All(char.IsDigit))
+            firstToken = "AS" + firstToken;
+
+        if (DatacenterAsnPrefixes.Contains(firstToken))
+            return true;
+
         foreach (string prefix in DatacenterAsnPrefixes)
-            if (asn.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            if (trimmed.Equals(prefix, StringComparison.OrdinalIgnoreCase) ||
+                trimmed.StartsWith(prefix + " ", StringComparison.OrdinalIgnoreCase))
+            {
                 return true;
+            }
+        }
         return false;
+    }
+
+    public static bool IsHostingOrgOrIsp(string? isp, string? org)
+    {
+        foreach (string kw in HostingKeywords)
+        {
+            if ((!string.IsNullOrWhiteSpace(isp) && isp.Contains(kw, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrWhiteSpace(org) && org.Contains(kw, StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Enforces strict Residential/Mobile IP hygiene: throws <see cref="InvalidOperationException"/>
+    /// immediately if <paramref name="isHosting"/> is true, ASN is empty/blacklisted, or ISP/Org is a known cloud host.
+    /// </summary>
+    public static void EnsureCleanMetadata(
+        string  ip,
+        string? asn,
+        string? isp,
+        string? org,
+        bool    isHosting)
+    {
+        if (string.IsNullOrWhiteSpace(ip))
+            throw new InvalidOperationException("IP rỗng — từ chối mở khóa HardKillSwitch.");
+
+        if (isHosting)
+        {
+            throw new InvalidOperationException(
+                $"IP {ip} bị chặn cứng: thuộc dải Hosting/Datacenter (hosting=true, ASN='{asn}', ISP='{isp}', Org='{org}').");
+        }
+
+        if (string.IsNullOrWhiteSpace(asn))
+        {
+            throw new InvalidOperationException(
+                $"IP {ip} bị chặn cứng: không xác thực được thông tin ASN từ nguồn kiểm định.");
+        }
+
+        if (IsDatacenterAsn(asn) || (!string.IsNullOrWhiteSpace(org) && IsDatacenterAsn(org)))
+        {
+            throw new InvalidOperationException(
+                $"IP {ip} bị chặn cứng: ASN nằm trong danh sách cấm Datacenter/Cloud/VPN ({asn}).");
+        }
+
+        if (IsHostingOrgOrIsp(isp, org))
+        {
+            throw new InvalidOperationException(
+                $"IP {ip} bị chặn cứng: tổ chức phát hành thuộc Datacenter/Cloud (ISP='{isp}', Org='{org}').");
+        }
     }
 
     private static bool IsTimezoneCompatible(string proxyTz, string deviceTz)

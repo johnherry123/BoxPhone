@@ -77,10 +77,13 @@ public sealed class ScrcpyVideoSocket : IDisposable
                 long  pts       = isConfig ? -1L : (long)(ptsFull & AdbConstants.ScrcpyPtsMask);
                 int   size      = (int)ReadUInt32Be(metaBuf, 8);
 
-                if (size <= 0 || size > 8 * 1024 * 1024)
-                {
-                    _log.LogWarning("scrcpy: invalid NAL size {Size} — skipping.", size);
+                if (size == 0)
                     continue;
+
+                if (size < 0 || size > 8 * 1024 * 1024)
+                {
+                    _log.LogWarning("scrcpy: stream desynchronized (invalid NAL size {Size}) — closing video loop.", size);
+                    break;
                 }
 
                 byte[] rented = ArrayPool<byte>.Shared.Rent(size);

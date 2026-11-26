@@ -77,6 +77,14 @@ public static class ProxyEndpoints
             [FromBody] CreateProxyRequest req,
             BoxPhoneDbContext db) =>
         {
+            if (!IsAllowedProxyType(req.Type))
+            {
+                return Results.BadRequest(new
+                {
+                    error = "Loại Proxy không hợp lệ. Cấm dùng mạng trực tiếp PC (DirectPc) — chỉ chấp nhận ExternalSocks5, ExternalHttp hoặc DcomHiLink."
+                });
+            }
+
             var entity = new ProxyProfileEntity
             {
                 Id            = Guid.NewGuid().ToString(),
@@ -121,12 +129,35 @@ public static class ProxyEndpoints
             return Results.Ok(entity);
         });
 
-        prx.MapDelete("/{id}", async (string id, BoxPhoneDbContext db) =>
+        prx.MapDelete("/{id}", async (
+            string id,
+            BoxPhoneDbContext db,
+            BoxPhone.Networking.KillSwitch.HardKillSwitch killSwitch,
+            BoxPhone.Runtime.Actors.DeviceActorSupervisor supervisor,
+            CancellationToken ct) =>
         {
-            var entity = await db.ProxyProfiles.FindAsync(id);
+            var entity = await db.ProxyProfiles.FindAsync([id], ct);
             if (entity is null) return Results.NotFound();
+
+            // Immediately engage HardKillSwitch on any device that was using this proxy so 0 bytes leak!
+            var affectedDevices = await db.Devices
+                .Where(d => d.AssignedProxyId == id || d.ProxyProfileId == id)
+                .ToListAsync(ct);
+
+            foreach (var dev in affectedDevices)
+            {
+                killSwitch.Engage(dev.Serial, KillReason.ProxyDisconnected);
+                dev.AssignedProxyId   = null;
+                dev.ProxyProfileId    = null;
+                dev.LastKnownIp       = null;
+                dev.LastKnownIsp      = null;
+                dev.LastKnownTimezone = null;
+                if (supervisor.TryGet(dev.Serial, out var act) && act is BoxPhone.Runtime.Actors.DeviceActor ca)
+                    ca.UpdateNetworkTelemetry(string.Empty, 0);
+            }
+
             db.ProxyProfiles.Remove(entity);
-            await db.SaveChangesAsync();
+            await db.SaveChangesAsync(ct);
             return Results.NoContent();
         });
 
@@ -366,6 +397,11 @@ public static class ProxyEndpoints
             return Results.NoContent();
         });
     }
+
+    private static bool IsAllowedProxyType(string? type)
+        => string.Equals(type, "ExternalSocks5", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(type, "ExternalHttp", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(type, "DcomHiLink", StringComparison.OrdinalIgnoreCase);
 }
 
 // DTO records

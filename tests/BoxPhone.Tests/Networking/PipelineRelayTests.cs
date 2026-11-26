@@ -80,6 +80,28 @@ public sealed class PipelineRelayTests
         await task.AsTask().WaitAsync(TimeSpan.FromSeconds(3));
     }
 
+    [Fact]
+    public async Task RelayAsync_ClientHalfClosesEarly_DoesNotTruncateLargeUpstreamDownload()
+    {
+        byte[] requestBytes  = Encoding.ASCII.GetBytes("GET /apk/shopee.apk HTTP/1.1\r\nHost: edgedl.me.gvt1.com\r\n\r\n");
+        byte[] apkPayload    = new byte[512 * 1024]; // 512 KB multi-chunk payload
+        Random.Shared.NextBytes(apkPayload);
+
+        var clientReceiveSink = new MemoryStream();
+        var upstreamReqSink   = new MemoryStream();
+
+        using var clientStream   = new BidirectionalStream(new SingleSendStream(requestBytes), clientReceiveSink);
+        using var upstreamStream = new BidirectionalStream(new ChunkedSlowReadStream(apkPayload, chunkSize: 32_768), upstreamReqSink);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        long total = await PipelineRelay.RelayAsync(clientStream, upstreamStream, cts.Token);
+
+        upstreamReqSink.ToArray().Should().Equal(requestBytes);
+        clientReceiveSink.ToArray().Should().Equal(apkPayload,
+            because: "client half-closing after sending request must NEVER abort ongoing upstream APK download");
+        total.Should().Be(requestBytes.Length + apkPayload.Length);
+    }
+
     // -----------------------------------------------------------------------
     // Test stream helpers
     // -----------------------------------------------------------------------
@@ -147,6 +169,32 @@ public sealed class PipelineRelayTests
             ct.ThrowIfCancellationRequested();
             buf.Span[0] = 0xAB;
             return 1;
+        }
+
+        public override int  Read(byte[] b, int o, int c) => throw new NotSupportedException();
+        public override void Write(byte[] b, int o, int c) => throw new NotSupportedException();
+        public override long Seek(long o, SeekOrigin s)    => throw new NotSupportedException();
+        public override void SetLength(long v)             => throw new NotSupportedException();
+        public override void Flush() { }
+    }
+
+    private sealed class ChunkedSlowReadStream(byte[] payload, int chunkSize) : Stream
+    {
+        private int _offset;
+        public override bool CanRead  => true;
+        public override bool CanWrite => false;
+        public override bool CanSeek  => false;
+        public override long Length   => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buf, CancellationToken ct)
+        {
+            if (_offset >= payload.Length) return 0;
+            await Task.Delay(2, ct);
+            int take = Math.Min(Math.Min(chunkSize, payload.Length - _offset), buf.Length);
+            payload.AsSpan(_offset, take).CopyTo(buf.Span);
+            _offset += take;
+            return take;
         }
 
         public override int  Read(byte[] b, int o, int c) => throw new NotSupportedException();

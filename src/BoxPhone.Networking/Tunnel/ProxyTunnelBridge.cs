@@ -16,6 +16,8 @@
 //
 // Thread model: one accept loop Task; N handler Tasks (one per connection).
 // ===========================================================================
+using System.Collections.Concurrent;
+using System.Net.Http;
 using System.Net.Security;
 using BoxPhone.Networking.KillSwitch;
 
@@ -24,9 +26,20 @@ namespace BoxPhone.Networking.Tunnel;
 
 public sealed class Socks5TunnelBridge : IProxyTunnelBridge
 {
+    private const int SocketBufferBytes = 262_144; // 256 KB send/recv buffers for fast APK downloads
+    private static readonly TimeSpan UpstreamConnectTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan DnsCacheTtl            = TimeSpan.FromSeconds(90);
+
     private readonly ILogger<Socks5TunnelBridge> _log;
     private readonly IUpstreamProxy              _upstream;
     private readonly HardKillSwitch              _killSwitch;
+    private readonly SocketsHttpHandler          _dohHandler;
+    private readonly HttpClient                  _dohClient;
+
+    private readonly ConcurrentDictionary<string, (byte[] Payload, DateTimeOffset ExpiresUtc)> _dnsCache
+        = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Task<byte[]?>> _inflightDns
+        = new(StringComparer.Ordinal);
 
     public string DeviceSerial { get; }
     public int    ListenPort   { get; }
@@ -48,14 +61,44 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
         string                      deviceSerial,
         int                         listenPort)
     {
-        _log        = log;
-        _upstream   = upstream;
-        _killSwitch = killSwitch;
+        _log         = log;
+        _upstream    = upstream;
+        _killSwitch  = killSwitch;
         DeviceSerial = deviceSerial;
         ListenPort   = listenPort;
 
         // Ensure device is in registry with default = Active (locked)
         _killSwitch.EnsureDeviceRegistered(deviceSerial);
+
+        // Persistent Keep-Alive HTTP/2 DoH client strictly bound to this device's upstream proxy + HardKillSwitch
+        _dohHandler = new SocketsHttpHandler
+        {
+            UseProxy                        = false,
+            AllowAutoRedirect               = false,
+            AutomaticDecompression          = DecompressionMethods.None,
+            PooledConnectionLifetime        = TimeSpan.FromMinutes(2),
+            PooledConnectionIdleTimeout     = TimeSpan.FromSeconds(45),
+            MaxConnectionsPerServer         = 8,
+            EnableMultipleHttp2Connections  = true,
+            ConnectTimeout                  = TimeSpan.FromSeconds(8),
+            ConnectCallback = async (ctx, token) =>
+            {
+                if (_killSwitch.GetState(DeviceSerial) == KillSwitchState.Active)
+                    throw new SocketException((int)SocketError.NetworkUnreachable, "HardKillSwitch is Active.");
+
+                var sock = await _upstream.ConnectUpstreamAsync(ctx.DnsEndPoint.Host, ctx.DnsEndPoint.Port, token);
+                ConfigureHighThroughputSocket(sock);
+                _killSwitch.Register(DeviceSerial, sock);
+                return new NetworkStream(sock, ownsSocket: true);
+            }
+        };
+
+        _dohClient = new HttpClient(_dohHandler, disposeHandler: false)
+        {
+            Timeout               = TimeSpan.FromSeconds(6),
+            DefaultRequestVersion = HttpVersion.Version20,
+            DefaultVersionPolicy  = HttpVersionPolicy.RequestVersionOrLower
+        };
     }
 
 
@@ -94,6 +137,11 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
             catch (OperationCanceledException) { }
         }
 
+        _dnsCache.Clear();
+        _inflightDns.Clear();
+        try { _dohClient.Dispose(); } catch { }
+        try { _dohHandler.Dispose(); } catch { }
+
         _log.LogInformation(
             "[{S}] Socks5TunnelBridge stopped. " +
             "Total accepted={A}, rejected={R}, bytes={B}.",
@@ -129,12 +177,13 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
                 continue;
             }
 
-            // Apply NoDelay on the inbound socket immediately
-            client.Client.NoDelay = true;
+            // Apply NoDelay + 256 KB buffers on the inbound USB reverse socket immediately
+            ConfigureHighThroughputSocket(client.Client);
 
             // Check kill-switch BEFORE registering
             if (_killSwitch.GetState(DeviceSerial) == KillSwitchState.Active)
             {
+                _dnsCache.Clear();
                 Interlocked.Increment(ref _totalConnectionsRejected);
                 try { client.Client.Close(0); } catch { }
                 client.Dispose();
@@ -203,18 +252,20 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
             // ── 2. Connect upstream (domain NOT resolved locally) ─────────
             try
             {
+                using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                connectCts.CancelAfter(UpstreamConnectTimeout);
                 upstreamSocket = await _upstream.ConnectUpstreamAsync(
-                    target.Host, target.Port, ct);
+                    target.Host, target.Port, connectCts.Token);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
-                _log.LogWarning(ex,
+                _log.LogDebug(ex,
                     "[{S}] Upstream connect failed for {H}:{P}.", DeviceSerial, target.Host, target.Port);
                 await Socks5Handshake.SendFailResponse(clientStream, ct);
                 return;
             }
 
-            upstreamSocket.NoDelay = true;
+            ConfigureHighThroughputSocket(upstreamSocket);
             _killSwitch.Register(DeviceSerial, upstreamSocket);
 
             // ── 3. SOCKS5 success reply ───────────────────────────────────
@@ -292,16 +343,18 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
 
                 try
                 {
-                    upstreamSocket = await _upstream.ConnectUpstreamAsync(host, port, ct);
+                    using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    connectCts.CancelAfter(UpstreamConnectTimeout);
+                    upstreamSocket = await _upstream.ConnectUpstreamAsync(host, port, connectCts.Token);
                 }
-                catch
+                catch when (!ct.IsCancellationRequested)
                 {
                     byte[] badGw = "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n"u8.ToArray();
                     await clientStream.WriteAsync(badGw, ct);
                     return;
                 }
 
-                upstreamSocket.NoDelay = true;
+                ConfigureHighThroughputSocket(upstreamSocket);
                 _killSwitch.Register(DeviceSerial, upstreamSocket);
 
                 byte[] established = "HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray();
@@ -424,10 +477,9 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
 
             int dstPort = (addrBytes[^2] << 8) | addrBytes[^1];
 
-            // Only forward DNS (port 53) through upstream proxy (zero DNS leak!);
-            // immediately close QUIC (443/UDP) & WebRTC STUN streams so apps instantly use TCP HTTPS!
-            if (dstPort != 53) break;
-            if (datLen == 0) continue;
+            // CRITICAL: NEVER `break` out of the multiplexed hev-socks5-tunnel FWD_UDP session on non-53 packets!
+            // Simply discard QUIC (443/UDP), STUN, and NTP datagrams while keeping the DNS FWD_UDP stream alive!
+            if (dstPort != 53 || datLen == 0) continue;
 
             byte replyHdrLenByte = includesPrefixInHdrLen
                 ? (byte)(addrBytes.Length + 3)
@@ -437,7 +489,7 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
             {
                 try
                 {
-                    byte[]? dnsReply = await QueryDnsViaUpstreamAsync(data, ct);
+                    byte[]? dnsReply = await ResolveDnsPacketAsync(data, ct);
                     if (dnsReply is not { Length: > 0 }) return;
 
                     byte[] outFrame = new byte[3 + addrBytes.Length + dnsReply.Length];
@@ -464,17 +516,90 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
         }
     }
 
+    private async Task<byte[]?> ResolveDnsPacketAsync(byte[] dnsQuery, CancellationToken ct)
+    {
+        if (_killSwitch.GetState(DeviceSerial) == KillSwitchState.Active)
+        {
+            _dnsCache.Clear();
+            return null;
+        }
+
+        if (TryParseDnsQuestion(dnsQuery, out string qnameLower, out ushort qtype, out ushort qclass, out int questionEnd))
+        {
+            // Synthesize immediate NOERROR (0 answers) for:
+            //   • AAAA (28): USB tunnel is IPv4-only; prevents Happy-Eyeballs IPv6 timeouts.
+            //   • SVCB (64) & HTTPS (65): prevents `alpn="h3"` QUIC discovery so Chrome, WebView,
+            //     Cronet & Google Play Store connect immediately over fast TCP TLS (HTTP/2) with 0ms QUIC stall!
+            if (qclass == 1 && qtype is 28 or 64 or 65)
+                return BuildEmptyNoErrorDnsReply(dnsQuery, questionEnd);
+
+            string cacheKey = $"{qtype}:{qnameLower}";
+            var now = DateTimeOffset.UtcNow;
+
+            if (_dnsCache.TryGetValue(cacheKey, out var hit))
+            {
+                if (now < hit.ExpiresUtc && hit.Payload.Length >= 12)
+                    return CloneDnsReplyWithTransactionId(hit.Payload, dnsQuery[0], dnsQuery[1]);
+
+                _dnsCache.TryRemove(cacheKey, out _);
+            }
+
+            // Coalesce simultaneous identical DNS lookups from Android netd / Play Store
+            Task<byte[]?> sharedTask = _inflightDns.GetOrAdd(
+                cacheKey,
+                _ => QueryAndCacheUpstreamDnsAsync(cacheKey, dnsQuery, ct));
+
+            byte[]? templateReply;
+            try
+            {
+                templateReply = await sharedTask;
+            }
+            finally
+            {
+                _inflightDns.TryRemove(cacheKey, out _);
+            }
+
+            return templateReply is { Length: >= 12 }
+                ? CloneDnsReplyWithTransactionId(templateReply, dnsQuery[0], dnsQuery[1])
+                : templateReply;
+        }
+
+        return await QueryDnsViaUpstreamAsync(dnsQuery, ct);
+    }
+
+    private async Task<byte[]?> QueryAndCacheUpstreamDnsAsync(string cacheKey, byte[] dnsQuery, CancellationToken ct)
+    {
+        byte[]? reply = await QueryDnsViaUpstreamAsync(dnsQuery, ct);
+        if (reply is { Length: >= 12 })
+        {
+            int rcode   = reply[3] & 0x0F;
+            int anCount = (reply[6] << 8) | reply[7];
+            if (rcode == 0 && anCount > 0)
+            {
+                if (_dnsCache.Count > 1_024)
+                    _dnsCache.Clear();
+
+                byte[] cachedCopy = new byte[reply.Length];
+                Buffer.BlockCopy(reply, 0, cachedCopy, 0, reply.Length);
+                _dnsCache[cacheKey] = (cachedCopy, DateTimeOffset.UtcNow.Add(DnsCacheTtl));
+            }
+        }
+        return reply;
+    }
+
     private async Task<byte[]?> QueryDnsViaUpstreamAsync(byte[] dnsQuery, CancellationToken ct)
     {
-        // 1. Fast path: 1-RTT RFC 1035 DNS-over-TCP via upstream proxy to 8.8.8.8:53 (~80ms, zero leak!)
-        using (var tcpCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        // 1. Fast path for SOCKS5/Dcom upstreams: 1-RTT RFC 1035 DNS-over-TCP to 8.8.8.8:53 (~60ms, zero leak!)
+        //    Skip port 53 when upstream is ExternalHttp since HTTP proxies reject port-53 CONNECT.
+        if (_upstream.Type != ProxyType.ExternalHttp)
         {
-            tcpCts.CancelAfter(3_000);
+            using var tcpCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            tcpCts.CancelAfter(1_500);
             Socket? dnsSock = null;
             try
             {
                 dnsSock = await _upstream.ConnectUpstreamAsync("8.8.8.8", 53, tcpCts.Token);
-                dnsSock.NoDelay = true;
+                ConfigureHighThroughputSocket(dnsSock);
                 _killSwitch.Register(DeviceSerial, dnsSock);
 
                 await using var ns = new NetworkStream(dnsSock, ownsSocket: false);
@@ -498,7 +623,7 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
                     }
                 }
             }
-            catch { /* Fallback to DoH over port 443 below */ }
+            catch { /* Fallback to pooled HTTP/2 DoH over port 443 below */ }
             finally
             {
                 if (dnsSock is not null)
@@ -509,68 +634,122 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
             }
         }
 
-        // 2. Fallback: RFC 8484 DNS-over-HTTPS (port 443) via upstream proxy (works on HTTP-443-only proxies)
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(6_000);
+        // 2. Pooled Keep-Alive HTTP/2 RFC 8484 DNS-over-HTTPS via upstream proxy (~80ms on warm connection!)
+        return await QueryDohEndpointAsync("https://cloudflare-dns.com/dns-query", dnsQuery, ct)
+            ?? await QueryDohEndpointAsync("https://dns.google/dns-query", dnsQuery, ct);
+    }
 
-        Socket? dohSock = null;
+    private async Task<byte[]?> QueryDohEndpointAsync(string dohUrl, byte[] dnsQuery, CancellationToken ct)
+    {
         try
         {
-            dohSock = await _upstream.ConnectUpstreamAsync("cloudflare-dns.com", 443, cts.Token);
-            dohSock.NoDelay = true;
-            _killSwitch.Register(DeviceSerial, dohSock);
-
-            await using var rawStream = new NetworkStream(dohSock, ownsSocket: false);
-            await using var tlsStream = new SslStream(rawStream, leaveInnerStreamOpen: true);
-            await tlsStream.AuthenticateAsClientAsync("cloudflare-dns.com", null, System.Security.Authentication.SslProtocols.None, false);
-
-            string reqHdr =
-                $"POST /dns-query HTTP/1.1\r\n" +
-                $"Host: cloudflare-dns.com\r\n" +
-                $"Content-Type: application/dns-message\r\n" +
-                $"Accept: application/dns-message\r\n" +
-                $"Content-Length: {dnsQuery.Length}\r\n" +
-                $"Connection: close\r\n\r\n";
-
-            byte[] hdrBytes = Encoding.ASCII.GetBytes(reqHdr);
-            await tlsStream.WriteAsync(hdrBytes, cts.Token);
-            await tlsStream.WriteAsync(dnsQuery, cts.Token);
-            await tlsStream.FlushAsync(cts.Token);
-
-            using var ms = new MemoryStream(1024);
-            byte[] buf = new byte[1024];
-            int n;
-            while ((n = await tlsStream.ReadAsync(buf, cts.Token)) > 0)
-                ms.Write(buf, 0, n);
-
-            byte[] full = ms.ToArray();
-            // Locate \r\n\r\n boundary separating HTTP headers and raw DNS wire message
-            for (int i = 0; i <= full.Length - 4; i++)
+            using var req = new HttpRequestMessage(HttpMethod.Post, dohUrl)
             {
-                if (full[i] == '\r' && full[i + 1] == '\n' && full[i + 2] == '\r' && full[i + 3] == '\n')
-                {
-                    int bodyOffset = i + 4;
-                    int bodyLen    = full.Length - bodyOffset;
-                    if (bodyLen <= 0) return null;
-                    byte[] dnsResp = new byte[bodyLen];
-                    Buffer.BlockCopy(full, bodyOffset, dnsResp, 0, bodyLen);
-                    return dnsResp;
-                }
-            }
-            return null;
+                Version       = HttpVersion.Version20,
+                VersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
+                Content       = new ByteArrayContent(dnsQuery)
+            };
+            req.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/dns-message");
+            req.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/dns-message"));
+
+            using var resp = await _dohClient.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct);
+            if (!resp.IsSuccessStatusCode) return null;
+
+            byte[] bytes = await resp.Content.ReadAsByteArrayAsync(ct);
+            return bytes.Length >= 12 ? bytes : null;
         }
         catch
         {
             return null;
         }
-        finally
+    }
+
+    private static bool TryParseDnsQuestion(
+        ReadOnlySpan<byte> packet,
+        out string         qnameLower,
+        out ushort         qtype,
+        out ushort         qclass,
+        out int            questionEndOffset)
+    {
+        qnameLower        = string.Empty;
+        qtype             = 0;
+        qclass            = 0;
+        questionEndOffset = 0;
+
+        if (packet.Length < 17) return false;
+        if ((packet[2] & 0x80) != 0) return false; // Must be a query (QR == 0)
+
+        int qdCount = (packet[4] << 8) | packet[5];
+        if (qdCount != 1) return false;
+
+        int pos = 12;
+        var sb = new StringBuilder(64);
+        while (pos < packet.Length)
         {
-            if (dohSock is not null)
+            byte labelLen = packet[pos++];
+            if (labelLen == 0)
             {
-                _killSwitch.Unregister(DeviceSerial, dohSock);
-                try { dohSock.Dispose(); } catch { }
+                if (pos + 4 > packet.Length) return false;
+                qtype             = (ushort)((packet[pos] << 8) | packet[pos + 1]);
+                qclass            = (ushort)((packet[pos + 2] << 8) | packet[pos + 3]);
+                questionEndOffset = pos + 4;
+                qnameLower        = sb.ToString();
+                return true;
             }
+
+            if ((labelLen & 0xC0) != 0 || pos + labelLen > packet.Length)
+                return false;
+
+            if (sb.Length > 0) sb.Append('.');
+            for (int i = 0; i < labelLen; i++)
+            {
+                char c = (char)packet[pos + i];
+                sb.Append(c is >= 'A' and <= 'Z' ? (char)(c + 32) : c);
+            }
+            pos += labelLen;
         }
+
+        return false;
+    }
+
+    private static byte[] BuildEmptyNoErrorDnsReply(ReadOnlySpan<byte> query, int questionEndOffset)
+    {
+        byte[] reply = new byte[questionEndOffset];
+        query[..questionEndOffset].CopyTo(reply);
+
+        // QR=1, Opcode=preserved, AA=0, TC=0, RD=preserved -> byte[2]; RA=1, Z=0, RCODE=0 (NOERROR) -> byte[3]
+        reply[2] = (byte)(0x80 | (query[2] & 0x79));
+        reply[3] = 0x80;
+        // QDCOUNT = 1, ANCOUNT = 0, NSCOUNT = 0, ARCOUNT = 0 (strip EDNS OPT record cleanly)
+        reply[4]  = 0x00;
+        reply[5]  = 0x01;
+        reply[6]  = 0x00;
+        reply[7]  = 0x00;
+        reply[8]  = 0x00;
+        reply[9]  = 0x00;
+        reply[10] = 0x00;
+        reply[11] = 0x00;
+        return reply;
+    }
+
+    private static byte[] CloneDnsReplyWithTransactionId(byte[] template, byte idHi, byte idLo)
+    {
+        byte[] copy = new byte[template.Length];
+        Buffer.BlockCopy(template, 0, copy, 0, template.Length);
+        copy[0] = idHi;
+        copy[1] = idLo;
+        return copy;
+    }
+
+    private static void ConfigureHighThroughputSocket(Socket socket)
+    {
+        try
+        {
+            socket.NoDelay           = true;
+            socket.ReceiveBufferSize = SocketBufferBytes;
+            socket.SendBufferSize    = SocketBufferBytes;
+        }
+        catch { }
     }
 
     private static (string Host, int Port) ParseHostPort(string raw, int defaultPort)

@@ -1,0 +1,418 @@
+// ===========================================================================
+// BoxPhone.Server.Orders — OrderExportAndT3Service
+//
+// 1. Professional 2-Sheet Excel (.xlsx) Generator using ClosedXML:
+//      • Sheet 1: DanhSachDonHang (Full order rows with 3-group Vietnamese status)
+//      • Sheet 2: TongHopNgay     (Daily KPI summary + per-Device/Account breakdown)
+// 2. Third-Party (T3) Reconciliation Push:
+//      • Telegram Bot API multipart sendDocument (.xlsx attachment + KPI caption)
+//      • Partner T3 Webhook JSON signed with HMAC-SHA256 (X-BoxPhone-Signature-256)
+//      • Marks exported orders SyncedToT3 = true in SQLite
+// ===========================================================================
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text.Json;
+using ClosedXML.Excel;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using BoxPhone.Server.Persistence;
+using BoxPhone.Server.Persistence.Entities;
+
+namespace BoxPhone.Server.Orders;
+
+public sealed record T3SyncOutcome(
+    bool   Success,
+    string DateKey,
+    int    OrderCount,
+    bool   TelegramSent,
+    bool   WebhookSent,
+    string SignatureSha256,
+    string Message);
+
+public class OrderExcelAndT3Service
+{
+    private static readonly SocketsHttpHandler SharedT3Handler = new()
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        MaxConnectionsPerServer  = 16
+    };
+    private static readonly HttpClient SharedHttp = new(SharedT3Handler, disposeHandler: false)
+    {
+        Timeout = TimeSpan.FromSeconds(25)
+    };
+
+    private readonly IServiceScopeFactory            _scopeFactory;
+    private readonly IConfiguration?                 _config;
+    private readonly HttpClient                      _http;
+    private readonly ILogger<OrderExcelAndT3Service> _log;
+
+    public OrderExcelAndT3Service(
+        IServiceScopeFactory            scopeFactory,
+        ILogger<OrderExcelAndT3Service> log,
+        IConfiguration?                 config = null,
+        HttpClient?                     http   = null)
+    {
+        _scopeFactory = scopeFactory;
+        _log          = log;
+        _config       = config;
+        _http         = http ?? SharedHttp;
+    }
+
+    /// <summary>
+    /// Computes lowercase hex HMAC-SHA256 signature for T3 webhook payloads.
+    /// </summary>
+    public static string ComputeHmacSha256Hex(string secret, ReadOnlySpan<byte> payload)
+    {
+        byte[] keyBytes = Encoding.UTF8.GetBytes(secret ?? string.Empty);
+        byte[] mac      = HMACSHA256.HashData(keyBytes, payload);
+        return Convert.ToHexStringLower(mac);
+    }
+
+    /// <summary>
+    /// Builds a formatted 2-sheet <c>.xlsx</c> workbook (<c>DanhSachDonHang</c> + <c>TongHopNgay</c>)
+    /// in memory and returns the raw Excel bytes.
+    /// </summary>
+    public byte[] BuildExcelWorkbookBytes(
+        IReadOnlyList<ShopeeOrderEntity>           orders,
+        string                                     dateKey,
+        IReadOnlyDictionary<string, string>?       deviceDisplayNames = null)
+    {
+        using var wb = new XLWorkbook();
+
+        // =====================================================================
+        // Sheet 1: DanhSachDonHang
+        // =====================================================================
+        var ws1 = wb.Worksheets.Add("DanhSachDonHang");
+
+        string[] headers1 =
+        [
+            "STT",
+            "Mã Đơn Hàng",
+            "Mã Vận Đơn",
+            "ĐVVC",
+            "Ngày Đặt",
+            "Thiết Bị (Serial)",
+            "Tài Khoản Shopee",
+            "IP Đặt Đơn",
+            "Trạng Thái",
+            "Chi Tiết Trạng Thái",
+            "Cập Nhật Cuối (GMT+7)",
+            "Đối Soát T3"
+        ];
+
+        for (int col = 0; col < headers1.Length; col++)
+        {
+            var cell = ws1.Cell(1, col + 1);
+            cell.Value = headers1[col];
+            cell.Style.Font.Bold = true;
+            cell.Style.Font.FontColor = XLColor.White;
+            cell.Style.Fill.BackgroundColor = XLColor.FromHtml("#312E81");
+            cell.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
+        }
+        ws1.Row(1).Height = 24;
+
+        for (int i = 0; i < orders.Count; i++)
+        {
+            var o   = orders[i];
+            int row = i + 2;
+
+            string devLabel = o.DeviceSerial;
+            if (deviceDisplayNames is not null &&
+                deviceDisplayNames.TryGetValue(o.DeviceSerial, out string? friendly) &&
+                !string.IsNullOrWhiteSpace(friendly) &&
+                !string.Equals(friendly, o.DeviceSerial, StringComparison.OrdinalIgnoreCase))
+            {
+                devLabel = $"{friendly} ({o.DeviceSerial})";
+            }
+
+            string vnStatus = OrderDtoMapper.GetVietnameseStatusLabel(o.Status);
+            string rawNote  = !string.IsNullOrWhiteSpace(o.T3ReconcileNote) ? o.T3ReconcileNote : o.T3ReconcileStatus;
+            string t3Text   = o.SyncedToT3
+                ? $"Đã gửi T3 ({(string.IsNullOrWhiteSpace(rawNote) ? "Synced" : rawNote)})"
+                : (string.IsNullOrWhiteSpace(rawNote) ? "Chờ gửi T3" : rawNote);
+
+            ws1.Cell(row, 1).Value  = i + 1;
+            ws1.Cell(row, 2).Value  = o.OrderSn;
+            ws1.Cell(row, 3).Value  = string.IsNullOrWhiteSpace(o.TrackingNumber) ? "—" : o.TrackingNumber;
+            ws1.Cell(row, 4).Value  = string.IsNullOrWhiteSpace(o.CarrierCode) ? "—" : o.CarrierCode;
+            ws1.Cell(row, 5).Value  = o.OrderDateKey;
+            ws1.Cell(row, 6).Value  = devLabel;
+            ws1.Cell(row, 7).Value  = string.IsNullOrWhiteSpace(o.AccountUsername) ? "—" : o.AccountUsername;
+            ws1.Cell(row, 8).Value  = string.IsNullOrWhiteSpace(o.ExitProxyIp) ? "—" : o.ExitProxyIp;
+            ws1.Cell(row, 9).Value  = vnStatus;
+            ws1.Cell(row, 10).Value = o.RawStatusText;
+            ws1.Cell(row, 11).Value = VietnamTimeHelper.FormatVietnamDateTime(o.LastCheckedUtc);
+            ws1.Cell(row, 12).Value = t3Text;
+
+            var statusCell = ws1.Cell(row, 9);
+            statusCell.Style.Font.Bold = true;
+            switch (o.Status)
+            {
+                case ShopeeOrderStatus.ConfirmedCompleted:
+                    statusCell.Style.Font.FontColor = XLColor.FromHtml("#065F46");
+                    statusCell.Style.Fill.BackgroundColor = XLColor.FromHtml("#D1FAE5");
+                    break;
+                case ShopeeOrderStatus.CancelledOrFailed:
+                    statusCell.Style.Font.FontColor = XLColor.FromHtml("#991B1B");
+                    statusCell.Style.Fill.BackgroundColor = XLColor.FromHtml("#FEE2E2");
+                    break;
+                default:
+                    statusCell.Style.Font.FontColor = XLColor.FromHtml("#92400E");
+                    statusCell.Style.Fill.BackgroundColor = XLColor.FromHtml("#FEF3C7");
+                    break;
+            }
+        }
+
+        if (orders.Count > 0)
+            ws1.Range(1, 1, orders.Count + 1, headers1.Length).SetAutoFilter();
+        ws1.Columns(1, headers1.Length).AdjustToContents(1, Math.Min(orders.Count + 1, 200), 8, 52);
+
+        // =====================================================================
+        // Sheet 2: TongHopTheoMay_TaiKhoan
+        // =====================================================================
+        var ws2 = wb.Worksheets.Add("TongHopTheoMay_TaiKhoan");
+
+        int totalOrders     = orders.Count;
+        int completedOrders = orders.Count(o => o.Status == ShopeeOrderStatus.ConfirmedCompleted);
+        int transitOrders   = orders.Count(o => o.Status == ShopeeOrderStatus.InTransit);
+        int cancelledOrders = orders.Count(o => o.Status == ShopeeOrderStatus.CancelledOrFailed);
+
+        ws2.Cell(1, 1).Value = $"BÁO CÁO ĐỐI SOÁT ĐƠN HÀNG SHOPEE NGÀY {dateKey}";
+        ws2.Cell(1, 1).Style.Font.Bold = true;
+        ws2.Cell(1, 1).Style.Font.FontSize = 13;
+
+        ws2.Cell(3, 1).Value = "Tổng đơn trong ngày";
+        ws2.Cell(3, 2).Value = totalOrders;
+        ws2.Cell(4, 1).Value = "Hoàn thành (Giao thành công)";
+        ws2.Cell(4, 2).Value = completedOrders;
+        ws2.Cell(5, 1).Value = "Đang vận chuyển / Chờ xử lý";
+        ws2.Cell(5, 2).Value = transitOrders;
+        ws2.Cell(6, 1).Value = "Đã hủy / Giao thất bại";
+        ws2.Cell(6, 2).Value = cancelledOrders;
+        ws2.Range(3, 1, 6, 1).Style.Font.Bold = true;
+
+        string[] headers2 =
+        [
+            "Thiết Bị (Serial)",
+            "Tên Gợi Nhớ",
+            "Tài Khoản Shopee",
+            "Tổng Đơn",
+            "Hoàn Thành",
+            "Đang Vận Chuyển",
+            "Đã Hủy / Lỗi",
+            "Đã Đồng Bộ T3"
+        ];
+
+        const int tableStartRow = 8;
+        for (int col = 0; col < headers2.Length; col++)
+        {
+            var cell = ws2.Cell(tableStartRow, col + 1);
+            cell.Value = headers2[col];
+            cell.Style.Font.Bold = true;
+            cell.Style.Font.FontColor = XLColor.White;
+            cell.Style.Fill.BackgroundColor = XLColor.FromHtml("#065F46");
+        }
+
+        var grouped = orders
+            .GroupBy(o => (Serial: o.DeviceSerial ?? string.Empty, Account: o.AccountUsername ?? string.Empty))
+            .OrderByDescending(g => g.Count())
+            .ThenBy(g => g.Key.Serial)
+            .ToList();
+
+        for (int gIdx = 0; gIdx < grouped.Count; gIdx++)
+        {
+            var g   = grouped[gIdx];
+            int row = tableStartRow + 1 + gIdx;
+
+            string friendly = g.Key.Serial;
+            if (deviceDisplayNames is not null &&
+                deviceDisplayNames.TryGetValue(g.Key.Serial, out string? fn) &&
+                !string.IsNullOrWhiteSpace(fn))
+            {
+                friendly = fn;
+            }
+
+            ws2.Cell(row, 1).Value = string.IsNullOrWhiteSpace(g.Key.Serial) ? "—" : g.Key.Serial;
+            ws2.Cell(row, 2).Value = string.IsNullOrWhiteSpace(friendly) ? "—" : friendly;
+            ws2.Cell(row, 3).Value = string.IsNullOrWhiteSpace(g.Key.Account) ? "—" : g.Key.Account;
+            ws2.Cell(row, 4).Value = g.Count();
+            ws2.Cell(row, 5).Value = g.Count(x => x.Status == ShopeeOrderStatus.ConfirmedCompleted);
+            ws2.Cell(row, 6).Value = g.Count(x => x.Status == ShopeeOrderStatus.InTransit);
+            ws2.Cell(row, 7).Value = g.Count(x => x.Status == ShopeeOrderStatus.CancelledOrFailed);
+            ws2.Cell(row, 8).Value = g.Count(x => x.SyncedToT3);
+        }
+
+        ws2.Columns(1, headers2.Length).AdjustToContents(1, Math.Max(tableStartRow + grouped.Count, 10), 12, 42);
+
+        using var ms = new MemoryStream();
+        wb.SaveAs(ms);
+        return ms.ToArray();
+    }
+
+    public async Task<byte[]> ExportDateExcelFromDbAsync(string dateKey, CancellationToken ct = default)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<BoxPhoneDbContext>();
+
+        var orders = (await db.ShopeeOrders
+            .AsNoTracking()
+            .Where(o => o.OrderDateKey == dateKey)
+            .ToListAsync(ct))
+            .OrderByDescending(o => o.CreatedUtc)
+            .ToList();
+
+        var names = await db.Devices.AsNoTracking()
+            .ToDictionaryAsync(
+                d => d.Serial,
+                d => d.DisplayName ?? d.Model ?? d.Serial,
+                StringComparer.OrdinalIgnoreCase,
+                ct);
+
+        return BuildExcelWorkbookBytes(orders, dateKey, names);
+    }
+
+    /// <summary>
+    /// Pushes daily Excel + HMAC-SHA256 signed JSON report to Telegram Bot API and/or Partner T3 Webhook,
+    /// and marks all orders of <paramref name="dateKey"/> as <c>SyncedToT3 = true</c>.
+    /// </summary>
+    public async Task<T3SyncOutcome> SendDailyReportToT3Async(
+        string  dateKey,
+        string? webhookUrlOverride    = null,
+        string? webhookSecretOverride = null,
+        string? telegramTokenOverride = null,
+        string? telegramChatOverride  = null,
+        CancellationToken ct          = default)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<BoxPhoneDbContext>();
+
+        var orders = (await db.ShopeeOrders
+            .Where(o => o.OrderDateKey == dateKey)
+            .ToListAsync(ct))
+            .OrderByDescending(o => o.CreatedUtc)
+            .ToList();
+
+        var names = await db.Devices.AsNoTracking()
+            .ToDictionaryAsync(
+                d => d.Serial,
+                d => d.DisplayName ?? d.Model ?? d.Serial,
+                StringComparer.OrdinalIgnoreCase,
+                ct);
+
+        byte[] xlsxBytes = BuildExcelWorkbookBytes(orders, dateKey, names);
+
+        int total     = orders.Count;
+        int completed = orders.Count(o => o.Status == ShopeeOrderStatus.ConfirmedCompleted);
+        int transit   = orders.Count(o => o.Status == ShopeeOrderStatus.InTransit);
+        int cancelled = orders.Count(o => o.Status == ShopeeOrderStatus.CancelledOrFailed);
+
+        string? tgToken   = FirstNonEmpty(telegramTokenOverride, _config?["T3Integration:TelegramBotToken"]);
+        string? tgChatId  = FirstNonEmpty(telegramChatOverride,  _config?["T3Integration:TelegramChatId"]);
+        string? hookUrl   = FirstNonEmpty(webhookUrlOverride,    _config?["T3Integration:WebhookUrl"]);
+        string  hookSecret = FirstNonEmpty(webhookSecretOverride, _config?["T3Integration:WebhookSecret"]) ?? "boxphone-t3-default-hmac-key";
+
+        var webhookPayload = new
+        {
+            reportDate   = dateKey,
+            generatedUtc = DateTimeOffset.UtcNow,
+            summary      = new { total, completed, inTransit = transit, cancelledOrFailed = cancelled },
+            orders       = orders.Select(OrderDtoMapper.ToDto).ToList()
+        };
+
+        byte[] jsonBytes    = JsonSerializer.SerializeToUtf8Bytes(webhookPayload);
+        string signatureHex = ComputeHmacSha256Hex(hookSecret, jsonBytes);
+
+        bool telegramSent = false;
+        bool webhookSent  = false;
+        var errors        = new List<string>();
+
+        // 1. Telegram Bot API sendDocument
+        if (!string.IsNullOrWhiteSpace(tgToken) && !string.IsNullOrWhiteSpace(tgChatId))
+        {
+            try
+            {
+                using var form = new MultipartFormDataContent();
+                form.Add(new StringContent(tgChatId), "chat_id");
+                form.Add(new StringContent(
+                    $"📊 [BoxPhone Đối Soát T3] Ngày {dateKey}\n" +
+                    $"• Tổng đơn: {total}\n" +
+                    $"• Hoàn thành: {completed}\n" +
+                    $"• Đang vận chuyển: {transit}\n" +
+                    $"• Đã hủy/Lỗi: {cancelled}"), "caption");
+
+                var fileContent = new ByteArrayContent(xlsxBytes);
+                fileContent.Headers.ContentType = new MediaTypeHeaderValue(
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+                form.Add(fileContent, "document", $"BoxPhone_Orders_{dateKey}.xlsx");
+
+                string tgUrl = $"https://api.telegram.org/bot{tgToken}/sendDocument";
+                using var tgResp = await _http.PostAsync(tgUrl, form, ct);
+                telegramSent = tgResp.IsSuccessStatusCode;
+                if (!telegramSent)
+                    errors.Add($"Telegram HTTP {(int)tgResp.StatusCode}");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _log.LogWarning(ex, "[T3Sync] Telegram sendDocument warning.");
+                errors.Add($"Telegram: {ex.Message}");
+            }
+        }
+
+        // 2. Partner T3 HMAC-SHA256 Signed JSON Webhook
+        if (!string.IsNullOrWhiteSpace(hookUrl))
+        {
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Post, hookUrl);
+                req.Headers.TryAddWithoutValidation("X-BoxPhone-Signature-256", $"sha256={signatureHex}");
+                req.Headers.TryAddWithoutValidation("X-BoxPhone-Report-Date", dateKey);
+                req.Content = new ByteArrayContent(jsonBytes);
+                req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+
+                using var hookResp = await _http.SendAsync(req, ct);
+                webhookSent = hookResp.IsSuccessStatusCode;
+                if (!webhookSent)
+                    errors.Add($"Webhook HTTP {(int)hookResp.StatusCode}");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _log.LogWarning(ex, "[T3Sync] Partner webhook warning.");
+                errors.Add($"Webhook: {ex.Message}");
+            }
+        }
+
+        bool anyChannelConfigured = (!string.IsNullOrWhiteSpace(tgToken) && !string.IsNullOrWhiteSpace(tgChatId))
+                                 || !string.IsNullOrWhiteSpace(hookUrl);
+        bool succeeded = !anyChannelConfigured || telegramSent || webhookSent;
+
+        if (succeeded && orders.Count > 0)
+        {
+            foreach (var o in orders)
+            {
+                o.SyncedToT3 = true;
+                if (string.IsNullOrWhiteSpace(o.T3ReconcileStatus) || o.T3ReconcileStatus == "Pending")
+                    o.T3ReconcileStatus = "Synced";
+            }
+            await db.SaveChangesAsync(ct);
+        }
+
+        string msg = !anyChannelConfigured
+            ? $"Đã chốt đối soát nội bộ {total} đơn ngày {dateKey} (chưa cấu hình URL Webhook/Telegram trong T3Integration — bạn có thể tạo Link Đối Soát T3 trực tiếp!)."
+            : (succeeded
+                ? $"Đã đẩy đối soát {total} đơn ngày {dateKey} sang T3 thành công (Telegram={telegramSent}, Webhook={webhookSent})."
+                : $"Lỗi gửi đối soát T3: {string.Join("; ", errors)}");
+
+        return new T3SyncOutcome(succeeded, dateKey, total, telegramSent, webhookSent, signatureHex, msg);
+    }
+
+    private static string? FirstNonEmpty(params string?[] values)
+        => values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v))?.Trim();
+}
+
+public sealed class OrderExportAndT3Service(
+    IServiceScopeFactory             scopeFactory,
+    ILogger<OrderExportAndT3Service> log,
+    IConfiguration?                  config = null,
+    HttpClient?                      http   = null)
+    : OrderExcelAndT3Service(scopeFactory, log, config, http);

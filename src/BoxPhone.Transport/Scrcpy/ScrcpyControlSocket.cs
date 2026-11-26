@@ -24,15 +24,20 @@ namespace BoxPhone.Transport.Scrcpy;
 /// </summary>
 public sealed class ScrcpyControlSocket : IDisposable
 {
-    private readonly Socket        _socket;
-    private readonly NetworkStream _stream;
+    private readonly Socket?       _socket;
+    private readonly Stream        _stream;
     private readonly ILogger       _log;
+    private readonly string        _serial;
 
     // Sequential write guard — control messages must not interleave
     private readonly SemaphoreSlim _writeLock = new(1, 1);
-#pragma warning disable CS0414 // assigned but value never read — used as sentinel via Dispose() guard
     private volatile bool _disposed;
-#pragma warning restore CS0414
+
+    /// <summary>
+    /// Fired whenever Android pushes a new clipboard string over the scrcpy control channel
+    /// (<c>SC_DEVICE_MSG_TYPE_CLIPBOARD == 0</c>). Parameters: <c>(serial, clipboardText)</c>.
+    /// </summary>
+    public event Action<string, string>? OnClipboardReceived;
 
     // MotionEvent actions (mirror Android constants)
     private const int MotionActionDown        = 0;
@@ -48,11 +53,19 @@ public sealed class ScrcpyControlSocket : IDisposable
 
     private bool _uhidCreated;
 
+    public string Serial => _serial;
+
     public ScrcpyControlSocket(Socket socket, NetworkStream stream, ILogger log)
+        : this(socket, (Stream)stream, log, string.Empty)
+    {
+    }
+
+    public ScrcpyControlSocket(Socket? socket, Stream stream, ILogger log, string serial = "")
     {
         _socket = socket;
-        _stream = stream;
-        _log    = log;
+        _stream = stream ?? throw new ArgumentNullException(nameof(stream));
+        _log    = log ?? throw new ArgumentNullException(nameof(log));
+        _serial = serial ?? string.Empty;
     }
 
     // -------------------------------------------------------------------------
@@ -322,6 +335,150 @@ public sealed class ScrcpyControlSocket : IDisposable
     }
 
     // -------------------------------------------------------------------------
+    // Device -> PC Reverse Control Stream (SC_DEVICE_MSG_TYPE_CLIPBOARD = 0)
+    // -------------------------------------------------------------------------
+
+    /// <summary>
+    /// Continuously reads reverse device-to-PC messages emitted by <c>scrcpy-server</c> on the
+    /// control socket and raises <see cref="OnClipboardReceived"/> whenever the phone's clipboard changes.
+    /// </summary>
+    public async Task ReceiveDeviceMessagesLoopAsync(string? serialOverride = null, CancellationToken ct = default)
+    {
+        string effectiveSerial = !string.IsNullOrWhiteSpace(serialOverride) ? serialOverride : _serial;
+        byte[] hdr1 = new byte[1];
+        byte[] hdr4 = new byte[4];
+        byte[] hdr8 = new byte[8];
+
+        try
+        {
+            while (!ct.IsCancellationRequested && !_disposed)
+            {
+                if (!await TryReadExactAsync(_stream, hdr1.AsMemory(0, 1), ct))
+                    break;
+
+                byte msgType = hdr1[0];
+                switch (msgType)
+                {
+                    case AdbConstants.DeviceMsgTypeClipboard: // 0: [4-byte UInt32 BE len][len UTF-8 bytes]
+                    {
+                        if (!await TryReadExactAsync(_stream, hdr4.AsMemory(0, 4), ct))
+                            return;
+
+                        uint len = BinaryPrimitives.ReadUInt32BigEndian(hdr4);
+                        if (len == 0)
+                            break;
+
+                        if (len > AdbConstants.MaxDeviceClipboardBytes)
+                        {
+                            // Drain oversized clipboard safely in chunks without allocating huge arrays
+                            uint remaining = len;
+                            byte[] skipBuf = ArrayPool<byte>.Shared.Rent(8192);
+                            try
+                            {
+                                while (remaining > 0)
+                                {
+                                    int chunk = (int)Math.Min(remaining, (uint)skipBuf.Length);
+                                    if (!await TryReadExactAsync(_stream, skipBuf.AsMemory(0, chunk), ct))
+                                        return;
+                                    remaining -= (uint)chunk;
+                                }
+                            }
+                            finally
+                            {
+                                ArrayPool<byte>.Shared.Return(skipBuf);
+                            }
+                            break;
+                        }
+
+                        byte[] payload = ArrayPool<byte>.Shared.Rent((int)len);
+                        string clipboardText;
+                        try
+                        {
+                            if (!await TryReadExactAsync(_stream, payload.AsMemory(0, (int)len), ct))
+                                return;
+                            clipboardText = Encoding.UTF8.GetString(payload, 0, (int)len);
+                        }
+                        finally
+                        {
+                            ArrayPool<byte>.Shared.Return(payload);
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(clipboardText))
+                        {
+                            _log.LogDebug("[{S}] Reverse clipboard received ({Len} chars).", effectiveSerial, clipboardText.Length);
+                            try
+                            {
+                                OnClipboardReceived?.Invoke(effectiveSerial, clipboardText);
+                            }
+                            catch (Exception cbEx)
+                            {
+                                _log.LogWarning(cbEx, "[{S}] OnClipboardReceived subscriber error.", effectiveSerial);
+                            }
+                        }
+                        break;
+                    }
+
+                    case AdbConstants.DeviceMsgTypeAckClipboard: // 1: [8-byte UInt64 BE sequence]
+                    {
+                        if (!await TryReadExactAsync(_stream, hdr8.AsMemory(0, 8), ct))
+                            return;
+                        break;
+                    }
+
+                    case AdbConstants.DeviceMsgTypeUhidOutput: // 2: [2B id BE][2B size BE][size bytes]
+                    {
+                        if (!await TryReadExactAsync(_stream, hdr4.AsMemory(0, 4), ct))
+                            return;
+
+                        ushort size = BinaryPrimitives.ReadUInt16BigEndian(hdr4.AsSpan(2, 2));
+                        if (size > 0)
+                        {
+                            byte[] uhidBuf = ArrayPool<byte>.Shared.Rent(size);
+                            try
+                            {
+                                if (!await TryReadExactAsync(_stream, uhidBuf.AsMemory(0, size), ct))
+                                    return;
+                            }
+                            finally
+                            {
+                                ArrayPool<byte>.Shared.Return(uhidBuf);
+                            }
+                        }
+                        break;
+                    }
+
+                    default:
+                    {
+                        _log.LogDebug("[{S}] Unknown scrcpy device message type 0x{Type:X2}; stopping control reader.",
+                            effectiveSerial, msgType);
+                        return;
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException) { /* expected on shutdown */ }
+        catch (ObjectDisposedException)    { /* expected on disconnect */ }
+        catch (IOException)                { /* normal socket EOF */ }
+        catch (Exception ex)
+        {
+            if (!_disposed)
+                _log.LogDebug(ex, "[{S}] Control reverse message loop ended.", effectiveSerial);
+        }
+    }
+
+    private static async ValueTask<bool> TryReadExactAsync(Stream stream, Memory<byte> buffer, CancellationToken ct)
+    {
+        int totalRead = 0;
+        while (totalRead < buffer.Length)
+        {
+            int n = await stream.ReadAsync(buffer.Slice(totalRead), ct);
+            if (n == 0) return false;
+            totalRead += n;
+        }
+        return true;
+    }
+
+    // -------------------------------------------------------------------------
     // Internal
     // -------------------------------------------------------------------------
 
@@ -368,6 +525,6 @@ public sealed class ScrcpyControlSocket : IDisposable
         _disposed = true;
         _writeLock.Dispose();
         try { _stream.Dispose(); } catch { }
-        try { _socket.Dispose(); } catch { }
+        try { _socket?.Dispose(); } catch { }
     }
 }

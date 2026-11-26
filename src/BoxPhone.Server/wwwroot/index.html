@@ -105,6 +105,16 @@
           <span>Mạng USB &amp; Proxy Xoay</span>
         </button>
 
+        <button class="nav-item" data-tab="orders">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z" />
+            <line x1="3" y1="6" x2="21" y2="6" />
+            <path d="M16 10a4 4 0 0 1-8 0" />
+          </svg>
+          <span>Đơn hàng &amp; Đối soát T3</span>
+          <span id="orders-today-count" class="nav-count">0</span>
+        </button>
+
         <button class="nav-item" data-tab="shares">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
             <circle cx="18" cy="5" r="3" />
@@ -242,12 +252,30 @@
           <input id="apk-file-input" type="file" accept=".apk" hidden />
 
           <button class="batch-btn" id="btn-batch-usb-net"
-            title="Truyền mạng từ Máy tính qua cáp USB (hoặc bật cổng VPN USB cho toàn bộ App)">
+            title="Kiểm tra đường hầm Kernel Redirect qua cáp USB &amp; xoay IP Proxy">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
               <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
             </svg>
             <span>Mạng USB</span>
+          </button>
+
+          <button class="batch-btn batch-btn-reset" id="btn-batch-reset-session"
+            title="Chạy quy trình Chuyển Phiên (Reset 6 Bước) cho các máy đang chọn">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="23 4 23 10 17 10" />
+              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+            </svg>
+            <span>Chuyển Phiên (6 Bước)</span>
+          </button>
+
+          <button class="batch-btn" id="btn-open-template-drawer"
+            title="Quản lý Cấu hình Phê duyệt (ApprovedProfileTemplate) &amp; Kho APK cài lại">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+              <polyline points="9 12 11 14 15 10" />
+            </svg>
+            <span>Cấu hình &amp; Kho APK</span>
           </button>
         </div>
 
@@ -339,14 +367,13 @@
           </div>
 
           <div class="net-option-card">
-            <span class="pill-tag tag-indigo">Chỉ cần 1 sợi cáp sạc USB · Tắt sạch WiFi &amp; 4G</span>
-            <h3>2. Đường dẫn vật lý từ Máy tính sang Điện thoại</h3>
-            <p>• <strong>Chỉ cắm cáp sạc USB thường (Khuyên dùng khi không có WiFi/SIM):</strong> Tắt 100% WiFi &amp;
-              4G, mở cầu mạng USB cho Chrome, Shopee, TikTok đi thẳng ra IP Proxy.<br />
-              • <strong>Có Hub OTG cắm dây LAN:</strong> Chạy mạng dây Ethernet gốc không qua ứng dụng phụ.</p>
+            <span class="pill-tag tag-indigo">Kernel Redirect · Tắt sạch 100% WiFi &amp; 4G</span>
+            <h3>2. Đường dẫn vật lý qua Cáp USB (sing-box GID 23333 · Zero VPN Flag)</h3>
+            <p>• <strong>Tắt hẳn 100% Wi-Fi &amp; 4G</strong> (<code>http_proxy :0</code>), định tuyến toàn bộ TCP &amp; DNS qua Kernel Redirect trên cáp USB mà không lộ cờ <code>TRANSPORT_VPN</code>.<br />
+              • Tự động chặn cứng QUIC/UDP rò rỉ và khóa <code>HardKillSwitch</code> nếu ASN thuộc Datacenter/Hosting.</p>
             <div class="net-card-actions">
-              <button class="btn-primary btn-sm" id="btn-all-usb-cable">Bật Cầu Cáp USB (Tắt WiFi/4G · Mọi App)</button>
-              <button class="btn-outline btn-sm" id="btn-all-otg-lan">Chế độ Hub OTG-LAN</button>
+              <button class="btn-primary btn-sm" id="btn-all-usb-cable">Kích hoạt Kernel Tunnel USB (Mọi máy chọn)</button>
+              <button class="btn-outline btn-sm" id="btn-open-template-drawer-2">Cấu hình Phê duyệt &amp; Kho APK</button>
             </div>
           </div>
 
@@ -457,6 +484,95 @@
         </div>
       </section>
 
+      <!-- ── PANE 3C: SHOPEE ORDERS & T3 RECONCILIATION STUDIO ────────── -->
+      <section id="tab-orders" class="view-pane" hidden>
+        <div class="orders-kpi-grid">
+          <div class="order-kpi-card">
+            <div class="order-kpi-label">Tổng đơn hôm nay / ngày chọn</div>
+            <div id="kpi-orders-total" class="order-kpi-val">0</div>
+          </div>
+          <div class="order-kpi-card">
+            <div class="order-kpi-label">Hoàn thành (Giao thành công)</div>
+            <div id="kpi-orders-completed" class="order-kpi-val" style="color:var(--emerald)">0</div>
+          </div>
+          <div class="order-kpi-card">
+            <div class="order-kpi-label">Đang vận chuyển / Chờ xử lý</div>
+            <div id="kpi-orders-transit" class="order-kpi-val" style="color:var(--amber)">0</div>
+          </div>
+          <div class="order-kpi-card">
+            <div class="order-kpi-label">Đã hủy / Giao thất bại</div>
+            <div id="kpi-orders-cancelled" class="order-kpi-val" style="color:var(--danger)">0</div>
+          </div>
+        </div>
+
+        <div class="orders-split-row">
+          <div class="surface-card" style="padding:14px 16px">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+              <div>
+                <h3 style="font-size:14px;font-weight:600">1. Gắn nhanh Tài khoản Shopee cho từng máy</h3>
+                <p class="surface-sub">Khi điện thoại bấm <strong>Sao chép</strong> mã đơn 14 ký tự hoặc mã vận đơn trên App Shopee, hệ thống tự bắt qua kênh điều khiển và gắn đúng TK + IP Proxy + ảnh chụp!</p>
+              </div>
+            </div>
+            <div id="orders-accounts-list" class="account-bind-list"></div>
+          </div>
+
+          <div class="surface-card" style="padding:14px 16px">
+            <h3 style="font-size:14px;font-weight:600">2. Bắt nhanh thủ công &amp; Link Đối Soát T3 đang mở</h3>
+            <form id="orders-manual-capture-form" class="row-gap" style="margin-top:8px">
+              <select id="orders-manual-serial" class="select-clean" style="max-width:155px">
+                <option value="MANUAL">Chọn máy…</option>
+              </select>
+              <input id="orders-manual-input" type="text" class="text-input" spellcheck="false"
+                placeholder="Dán Mã đơn 14 ký tự (VD: 261126ABCD1234) hoặc MVĐ SPXVN…" />
+              <button type="submit" class="btn-outline btn-xs">+ Ghi nhận</button>
+            </form>
+            <div id="t3-active-links-box" style="margin-top:10px;max-height:115px;overflow-y:auto;font-size:12px"></div>
+          </div>
+        </div>
+
+        <div class="surface-card">
+          <div class="surface-header" style="flex-wrap:wrap;gap:10px">
+            <div>
+              <h2>Danh sách Đơn hàng Shopee &amp; Đối soát T3 Realtime</h2>
+              <p class="surface-sub">Tự động tra cứu vận đơn SPX/GHN/J&amp;T không cần mở App · Khóa vĩnh viễn các đơn đã kết thúc</p>
+            </div>
+            <div class="row-gap" style="flex-wrap:wrap">
+              <input id="orders-date-input" type="date" class="select-clean" />
+              <select id="orders-serial-filter" class="select-clean">
+                <option value="">Tất cả thiết bị</option>
+              </select>
+              <select id="orders-status-filter" class="select-clean">
+                <option value="">Tất cả trạng thái</option>
+                <option value="InTransit">Đang vận chuyển</option>
+                <option value="ConfirmedCompleted">Hoàn thành</option>
+                <option value="CancelledOrFailed">Đã hủy / Thất bại</option>
+              </select>
+              <button type="button" class="btn-outline btn-sm" id="btn-orders-refresh-tracking">↻ Quét Vận Đơn</button>
+              <button type="button" class="btn-outline btn-sm" id="btn-orders-export-excel">📥 Xuất Excel Ngày</button>
+              <button type="button" class="btn-outline btn-sm" id="btn-orders-create-t3-link">🔗 Tạo Link Đối Soát T3</button>
+              <button type="button" class="btn-primary btn-sm" id="btn-orders-send-t3">🚀 Gửi Đối Soát Sang T3</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="clean-table">
+              <thead>
+                <tr>
+                  <th>Mã Đơn (OrderSn)</th>
+                  <th>Mã Vận Đơn &amp; ĐVVC</th>
+                  <th>Máy &amp; Tài Khoản Shopee</th>
+                  <th>IP Đặt Đơn</th>
+                  <th>Trạng Thái (3 Nhóm)</th>
+                  <th>Đối Soát T3</th>
+                  <th>Cập Nhật (GMT+7)</th>
+                  <th style="text-align:right">Thao Tác</th>
+                </tr>
+              </thead>
+              <tbody id="orders-table-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
       <!-- ── PANE 4: IP AUDIT LOGS ──────────────────────────────────────── -->
       <section id="tab-logs" class="view-pane" hidden>
         <div class="surface-card">
@@ -499,15 +615,40 @@
           </label>
           <span class="phone-index">#01</span>
           <span class="phone-title" title="Nhấp đúp để đổi tên gợi nhớ">Thiết bị</span>
+          <span class="ready-session-pill" hidden title="Máy đã hoàn tất Reset 6 bước và sẵn sàng cho phiên mới">READY FOR NEXT SESSION</span>
           <span class="sync-pill" hidden>ĐỒNG BỘ</span>
           <span class="live-dot" title="Đang truyền hình trực tiếp qua USB"></span>
         </header>
 
-        <!-- Sub-bar showing live PC-USB IP / Proxy status (1 click to switch/rotate) -->
-        <div class="phone-net-strip" title="Nhấp để chọn nguồn mạng USB hoặc xoay IP mới">
+        <!-- Sub-bar showing explicit KILL-SWITCH LOCKED / TUNNEL SECURE + IP + ISP -->
+        <div class="phone-net-strip is-locked" title="Nhấp để chọn Proxy riêng hoặc xoay IP mới">
           <span class="net-strip-dot"></span>
-          <span class="net-strip-text">USB Máy tính · Đang kiểm tra…</span>
-          <button type="button" class="net-strip-rotate" title="Xoay IP mới ngay (Link Reset)">↻</button>
+          <span class="net-strip-text">KILL-SWITCH LOCKED · Chưa gắn Proxy</span>
+          <button type="button" class="net-strip-rotate" title="Xoay IP mới ngay (am force-stop + ASN check)">↻</button>
+        </div>
+
+        <!-- Inline Shopee Account Quick-Bind & 6-Step Session Reset Strip -->
+        <div class="phone-session-strip">
+          <form class="card-account-form" autocomplete="off">
+            <input type="text" class="card-account-input" placeholder="TK Shopee…" spellcheck="false"
+              title="Nhập nhanh tài khoản Shopee đang chạy trên máy này rồi nhấn Enter hoặc Lưu" />
+            <button type="submit" class="card-account-save" title="Lưu tài khoản Shopee cho máy này">Lưu</button>
+          </form>
+          <button type="button" class="card-reset-session-btn"
+            title="Chuyển Phiên (Reset 6 Bước: Khóa KillSwitch → Đổi IP mới → Xóa sạch App/SSAID → Cài lại APK CH Play → Kiểm tra Egress IP → Sẵn sàng)">
+            ↻ Chuyển Phiên (Reset 6 Bước)
+          </button>
+        </div>
+
+        <!-- Live 6-Step Session Reset Progress Bar -->
+        <div class="card-reset-progress" hidden>
+          <div class="card-reset-progress-top">
+            <span class="card-reset-step-badge">Bước 1/6</span>
+            <span class="card-reset-step-text">Đang xử lý…</span>
+          </div>
+          <div class="card-reset-track">
+            <div class="card-reset-fill" style="width:16%"></div>
+          </div>
         </div>
 
         <!-- Edge-to-Edge Live H.264 Screen -->
@@ -736,10 +877,7 @@
           2. Bật Cầu Cáp USB trực tiếp (Chỉ cần dây sạc USB · Chạy Chrome, Shopee, TikTok…)
         </button>
         <button class="btn-outline btn-sm" id="btn-modal-rotate" style="justify-content:flex-start;padding:10px 14px">
-          3. Xoay sang IP mới / Kiểm tra lại IP Fake ngay cho các máy đang chọn
-        </button>
-        <button class="btn-outline btn-sm" id="btn-modal-otg-lan" style="justify-content:flex-start;padding:10px 14px">
-          4. Chế độ cắm Hub OTG dây LAN (Không qua ứng dụng phụ)
+          3. Xoay sang IP mới / Kiểm tra lại ASN &amp; ISP ngay cho các máy đang chọn
         </button>
       </div>
     </div>
@@ -877,6 +1015,97 @@
       <div class="drawer-footer">
         <button class="btn-primary btn-sm" id="btn-share-create-submit">Tạo Link &amp; Mở Phòng Trực Tiếp</button>
         <button class="btn-outline btn-sm" id="btn-share-drawer-cancel">Hủy</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════
+     T3 PARTNER RECONCILIATION LINK MODAL
+════════════════════════════════════════════════════════════════════════ -->
+  <div id="t3-token-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true">
+    <div class="dialog-box">
+      <div class="dialog-header">
+        <h3>Tạo Link Đối Soát Read-Only Cho Đối Tác T3</h3>
+        <button class="icon-close" data-close-modal="t3-token-modal">✕</button>
+      </div>
+      <p class="dialog-sub">Đối tác T3 mở Link <code>/reconcile.html</code> chỉ xem được danh sách đơn, tải file Excel chuẩn và bấm xác nhận Khớp / Báo lệch từng đơn (ẩn hoàn toàn quyền quản trị máy):</p>
+      <div style="display:flex;flex-direction:column;gap:10px;margin-top:12px">
+        <label class="field-label" for="t3-partner-name-input">Tên đối tác T3 / Nhóm đối soát</label>
+        <input id="t3-partner-name-input" type="text" class="text-input" placeholder="VD: Kế toán T3 - Ca tối" />
+
+        <label class="field-label" for="t3-expire-select">Thời hạn hiệu lực của Link</label>
+        <select id="t3-expire-select" class="select-clean" style="width:100%;padding:8px 10px">
+          <option value="24">Tự hết hạn sau 24 giờ</option>
+          <option value="72" selected>Tự hết hạn sau 72 giờ (3 ngày)</option>
+          <option value="168">Tự hết hạn sau 7 ngày</option>
+          <option value="720">Tự hết hạn sau 30 ngày</option>
+        </select>
+
+        <label class="share-check-row" style="margin-top:4px">
+          <input type="checkbox" id="t3-lock-date-cb" checked />
+          <span>Khóa cố định chỉ xem ngày đang chọn trên bộ lọc đơn hàng</span>
+        </label>
+      </div>
+      <div class="row-gap" style="margin-top:16px;justify-content:flex-end">
+        <button type="button" class="btn-outline btn-sm" data-close-modal="t3-token-modal">Hủy</button>
+        <button type="button" class="btn-primary btn-sm" id="btn-t3-token-submit">Tạo &amp; Copy Link T3</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════
+     APPROVED PROFILE TEMPLATE & APK REPOSITORY DRAWER
+════════════════════════════════════════════════════════════════════════ -->
+  <div id="template-drawer" class="drawer-overlay" hidden role="dialog" aria-modal="true">
+    <div class="drawer-panel" style="max-width:560px">
+      <div class="drawer-header">
+        <h3 class="drawer-title">Cấu hình Phê duyệt &amp; Kho APK (Reset 6 Bước)</h3>
+        <button class="icon-close" id="btn-template-drawer-close">✕</button>
+      </div>
+      <div class="drawer-body">
+        <div class="callout-box">
+          <strong>Chốt chặn an toàn Bước 3 &amp; Bước 4:</strong> Quy trình Reset 6 Bước chỉ chạy khi cấu hình được bật
+          <strong>Đã Phê Duyệt (IsApproved = true)</strong> và cài lại bộ APK chuẩn từ thư mục
+          <code>tools/apks/{packageName}/</code> với cờ <code>installer=com.android.vending</code> (CH Play).
+        </div>
+
+        <label class="field-label">1. Kho APK phát hiện trong <code>tools/apks/</code> trên máy chủ PC</label>
+        <div id="apk-repo-list" class="apk-repo-box">Đang quét kho APK…</div>
+
+        <label class="field-label" style="margin-top:14px">2. Danh sách Cấu hình Phê duyệt (ApprovedProfileTemplateEntity)</label>
+        <div id="approved-templates-list" class="approved-tpl-list"></div>
+
+        <hr style="border:none;border-top:1px solid var(--border);margin:14px 0" />
+        <label class="field-label" for="tpl-name-input">3. Tạo mới Cấu hình Thiết bị &amp; Gói APK</label>
+        <input id="tpl-name-input" type="text" class="text-input" placeholder="VD: Shopee + TikTok VN (Samsung Note 9)" />
+
+        <div style="display:grid;grid-template-columns:1.4fr 0.8fr;gap:8px;margin-top:8px">
+          <div>
+            <label class="field-label" for="tpl-packages-input">Danh sách Package (phẩy)</label>
+            <input id="tpl-packages-input" type="text" class="text-input" value="com.shopee.vn" spellcheck="false" />
+          </div>
+          <div>
+            <label class="field-label" for="tpl-locale-input">Ngôn ngữ (Locale)</label>
+            <input id="tpl-locale-input" type="text" class="text-input" value="vi-VN" spellcheck="false" />
+          </div>
+        </div>
+
+        <label class="share-check-row" style="margin-top:8px">
+          <input type="checkbox" id="tpl-rotate-ids-cb" checked />
+          <span>Xoay mới SSAID &amp; GAID qua Root (giữ nguyên vân tay phần cứng Samsung gốc)</span>
+        </label>
+        <label class="share-check-row" style="margin-top:6px">
+          <input type="checkbox" id="tpl-auto-reset-cb" />
+          <span>Tự động kích hoạt Reset 6 Bước ngay sau khi bắt được mã đơn <code>OrderSn</code> mới</span>
+        </label>
+        <label class="share-check-row" style="margin-top:6px">
+          <input type="checkbox" id="tpl-approved-cb" checked />
+          <span>Phê duyệt cấu hình này ngay (<code>IsApproved = true</code>)</span>
+        </label>
+      </div>
+      <div class="drawer-footer">
+        <button class="btn-primary btn-sm" id="btn-tpl-create-submit">+ Lưu &amp; Phê duyệt cấu hình</button>
+        <button class="btn-outline btn-sm" id="btn-template-drawer-cancel">Đóng</button>
       </div>
     </div>
   </div>

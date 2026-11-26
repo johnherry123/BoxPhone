@@ -28,83 +28,84 @@ public static class PipelineRelay
         Stream upstreamStream,
         CancellationToken ct)
     {
-        // Two independent pipelines, one per direction
+        // Two independent pipelines, one per direction (512 KB backpressure window for APK downloads)
         var pipeOpts = new PipeOptions(
-            minimumSegmentSize:    SegmentSize,
-            pauseWriterThreshold:  SegmentSize * 4,
-            resumeWriterThreshold: SegmentSize * 2,
+            minimumSegmentSize:        SegmentSize,
+            pauseWriterThreshold:      SegmentSize * 8,
+            resumeWriterThreshold:     SegmentSize * 4,
             useSynchronizationContext: false);
 
         var c2u = new Pipe(pipeOpts);
         var u2c = new Pipe(pipeOpts);
 
-        // Shared CTS: when either fill side finishes (EOF or error), cancel
-        // the OTHER fill side so it doesn't block forever.
         using var innerCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
-        // ── 4 tasks: fill C→U, drain C→U, fill U→C, drain U→C ───────────────
-        //
-        // Important: drain tasks are started with the OUTER ct, not innerCts.Token.
-        // This allows them to finish draining buffered pipe data after the
-        // fill side has completed the writer (signalled via Pipe.Writer.Complete).
-        //
-        Task<long> fillC = FillPipeAsync(clientStream,   c2u.Writer, innerCts);
-        Task<long> drainC = DrainPipeAsync(c2u.Reader,  upstreamStream, ct);
-        Task<long> fillU  = FillPipeAsync(upstreamStream, u2c.Writer, innerCts);
-        Task<long> drainU = DrainPipeAsync(u2c.Reader,  clientStream, ct);
+        Task<long> fillC  = FillPipeAsync(clientStream,   c2u.Writer, innerCts, cancelPeerOnCleanEof: false);
+        Task<long> drainC = DrainPipeAsync(c2u.Reader,    upstreamStream, halfCloseOnComplete: true, ct);
+        Task<long> fillU  = FillPipeAsync(upstreamStream, u2c.Writer, innerCts, cancelPeerOnCleanEof: false);
+        Task<long> drainU = DrainPipeAndCloseSessionAsync(u2c.Reader, clientStream, innerCts, ct);
 
-        // Wait for BOTH fill sides to finish (they cancel each other on EOF)
         await Task.WhenAll(fillC, fillU);
-
-        // Cancel any remaining drains that may still be waiting for data
-        // (they will drain buffered data first before stopping)
         await innerCts.CancelAsync();
 
-        // Collect all results — await drain tasks after fills are done
         long[] results = await Task.WhenAll(fillC, drainC, fillU, drainU);
-
-        // results[1] = bytes drained client→upstream
-        // results[3] = bytes drained upstream→client
         return results[1] + results[3];
     }
 
     // -------------------------------------------------------------------------
 
     private static async Task<long> FillPipeAsync(
-        Stream source, PipeWriter writer,
-        CancellationTokenSource doneCts)
+        Stream source,
+        PipeWriter writer,
+        CancellationTokenSource abortCts,
+        bool cancelPeerOnCleanEof)
     {
         long bytes = 0;
+        bool faulted = false;
         try
         {
             while (true)
             {
                 Memory<byte> buffer = writer.GetMemory(SegmentSize);
-                int n = await source.ReadAsync(buffer, doneCts.Token);
-                if (n == 0) break; // EOF — stop filling
+                int n = await source.ReadAsync(buffer, abortCts.Token);
+                if (n == 0) break; // Clean EOF — allow opposite download direction to finish!
 
                 writer.Advance(n);
                 bytes += n;
 
-                FlushResult flush = await writer.FlushAsync(doneCts.Token);
+                FlushResult flush = await writer.FlushAsync(abortCts.Token);
                 if (flush.IsCompleted || flush.IsCanceled) break;
             }
         }
         catch (OperationCanceledException) { }
-        catch (IOException)                { }
-        catch (SocketException)            { }
+        catch (IOException)                { faulted = true; }
+        catch (SocketException)            { faulted = true; }
         finally
         {
-            // Signal the drain side that no more data is coming
             await writer.CompleteAsync();
-            // Also signal the other fill side to stop
-            try { await doneCts.CancelAsync(); } catch { }
+            if (faulted || cancelPeerOnCleanEof)
+            {
+                try { await abortCts.CancelAsync(); } catch { }
+            }
         }
         return bytes;
     }
 
+    private static async Task<long> DrainPipeAndCloseSessionAsync(
+        PipeReader reader,
+        Stream dest,
+        CancellationTokenSource sessionCts,
+        CancellationToken ct)
+    {
+        long bytes = await DrainPipeAsync(reader, dest, halfCloseOnComplete: true, ct);
+        // Once upstream->client has completely flushed all server bytes (and sent FIN),
+        // cancel any idle client->upstream read so the session closes cleanly without hanging.
+        try { await sessionCts.CancelAsync(); } catch { }
+        return bytes;
+    }
+
     private static async Task<long> DrainPipeAsync(
-        PipeReader reader, Stream dest, CancellationToken ct)
+        PipeReader reader, Stream dest, bool halfCloseOnComplete, CancellationToken ct)
     {
         long bytes = 0;
         try
@@ -120,9 +121,17 @@ public static class PipelineRelay
                     bytes += segment.Length;
                 }
 
+                if (!buffer.IsEmpty)
+                    await dest.FlushAsync(ct);
+
                 reader.AdvanceTo(buffer.End);
 
                 if (result.IsCompleted || result.IsCanceled) break;
+            }
+
+            if (halfCloseOnComplete && dest is NetworkStream ns)
+            {
+                try { ns.Socket.Shutdown(SocketShutdown.Send); } catch { }
             }
         }
         catch (OperationCanceledException) { }

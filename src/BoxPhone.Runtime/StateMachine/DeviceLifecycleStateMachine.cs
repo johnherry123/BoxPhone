@@ -26,6 +26,9 @@ public sealed class DeviceLifecycleStateMachine
         IpRotationTriggered,
         IpRotationCompleted,
         IpRotationFailed,
+        SessionResetStarted,
+        SessionResetCompleted,
+        SessionResetFailed,
         CaptchaDetected,
         OperatorReset,
         FaultDetected,
@@ -69,6 +72,15 @@ public sealed class DeviceLifecycleStateMachine
         _sm.Configure(DeviceLifecycleState.Idle)
            .Permit(DeviceLifecycleTrigger.WorkflowStarted,       DeviceLifecycleState.RunningWorkflow)
            .Permit(DeviceLifecycleTrigger.IpRotationTriggered,   DeviceLifecycleState.WaitingForIpRotation)
+           .Permit(DeviceLifecycleTrigger.SessionResetStarted,   DeviceLifecycleState.ResettingSession)
+           .Permit(DeviceLifecycleTrigger.ShutdownRequested,      DeviceLifecycleState.ShuttingDown)
+           .Permit(DeviceLifecycleTrigger.FaultDetected,          DeviceLifecycleState.Faulted);
+
+        _sm.Configure(DeviceLifecycleState.Ready)
+           .Permit(DeviceLifecycleTrigger.WorkflowStarted,       DeviceLifecycleState.RunningWorkflow)
+           .Permit(DeviceLifecycleTrigger.IpRotationTriggered,   DeviceLifecycleState.WaitingForIpRotation)
+           .Permit(DeviceLifecycleTrigger.SessionResetStarted,   DeviceLifecycleState.ResettingSession)
+           .PermitReentry(DeviceLifecycleTrigger.SessionResetCompleted)
            .Permit(DeviceLifecycleTrigger.ShutdownRequested,      DeviceLifecycleState.ShuttingDown)
            .Permit(DeviceLifecycleTrigger.FaultDetected,          DeviceLifecycleState.Faulted);
 
@@ -76,6 +88,7 @@ public sealed class DeviceLifecycleStateMachine
            .Permit(DeviceLifecycleTrigger.WorkflowCompleted,     DeviceLifecycleState.Idle)
            .Permit(DeviceLifecycleTrigger.WorkflowStopped,       DeviceLifecycleState.Idle)
            .Permit(DeviceLifecycleTrigger.IpRotationTriggered,   DeviceLifecycleState.WaitingForIpRotation)
+           .Permit(DeviceLifecycleTrigger.SessionResetStarted,   DeviceLifecycleState.ResettingSession)
            .Permit(DeviceLifecycleTrigger.CaptchaDetected,       DeviceLifecycleState.CaptchaDetected)
            .Permit(DeviceLifecycleTrigger.FaultDetected,          DeviceLifecycleState.Faulted)
            .Permit(DeviceLifecycleTrigger.ShutdownRequested,      DeviceLifecycleState.ShuttingDown);
@@ -83,16 +96,25 @@ public sealed class DeviceLifecycleStateMachine
         _sm.Configure(DeviceLifecycleState.WaitingForIpRotation)
            .Permit(DeviceLifecycleTrigger.IpRotationCompleted,   DeviceLifecycleState.Idle)
            .Permit(DeviceLifecycleTrigger.IpRotationFailed,      DeviceLifecycleState.Faulted)
+           .Permit(DeviceLifecycleTrigger.SessionResetStarted,   DeviceLifecycleState.ResettingSession)
+           .Permit(DeviceLifecycleTrigger.ShutdownRequested,      DeviceLifecycleState.ShuttingDown);
+
+        _sm.Configure(DeviceLifecycleState.ResettingSession)
+           .Permit(DeviceLifecycleTrigger.SessionResetCompleted, DeviceLifecycleState.Ready)
+           .Permit(DeviceLifecycleTrigger.SessionResetFailed,    DeviceLifecycleState.Faulted)
+           .Permit(DeviceLifecycleTrigger.FaultDetected,          DeviceLifecycleState.Faulted)
            .Permit(DeviceLifecycleTrigger.ShutdownRequested,      DeviceLifecycleState.ShuttingDown);
 
         _sm.Configure(DeviceLifecycleState.CaptchaDetected)
            .Permit(DeviceLifecycleTrigger.OperatorReset,         DeviceLifecycleState.Idle)
            .Permit(DeviceLifecycleTrigger.IpRotationTriggered,   DeviceLifecycleState.WaitingForIpRotation)
+           .Permit(DeviceLifecycleTrigger.SessionResetStarted,   DeviceLifecycleState.ResettingSession)
            .Permit(DeviceLifecycleTrigger.ShutdownRequested,      DeviceLifecycleState.ShuttingDown);
 
         _sm.Configure(DeviceLifecycleState.Faulted)
            .Permit(DeviceLifecycleTrigger.OperatorReset,         DeviceLifecycleState.Idle)
            .Permit(DeviceLifecycleTrigger.RestartRequested,       DeviceLifecycleState.Bootstrapping)
+           .Permit(DeviceLifecycleTrigger.SessionResetStarted,   DeviceLifecycleState.ResettingSession)
            .Permit(DeviceLifecycleTrigger.ShutdownRequested,      DeviceLifecycleState.ShuttingDown);
 
         _sm.Configure(DeviceLifecycleState.ShuttingDown)

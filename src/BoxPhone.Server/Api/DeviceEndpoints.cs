@@ -20,10 +20,39 @@ public static class DeviceEndpoints
         // GET /api/devices/profiles — Lấy tên gợi nhớ, model & cấu hình mạng lưu trong DB
         grp.MapGet("/profiles", async (
             BoxPhone.Server.Persistence.BoxPhoneDbContext db,
+            BoxPhone.Networking.KillSwitch.HardKillSwitch killSwitch,
             CancellationToken ct) =>
         {
             var list = await db.Devices.AsNoTracking().ToListAsync(ct);
-            return Results.Ok(list);
+            var accounts = await db.ShopeeAccounts.AsNoTracking().ToListAsync(ct);
+            var accMap = accounts
+                .Where(a => !string.IsNullOrWhiteSpace(a.AssignedDeviceSerial))
+                .ToDictionary(a => a.AssignedDeviceSerial!, a => a.Username, StringComparer.OrdinalIgnoreCase);
+
+            var enriched = list.Select(d => new
+            {
+                d.Serial,
+                d.Model,
+                d.Manufacturer,
+                d.ScreenWidth,
+                d.ScreenHeight,
+                d.DisplayName,
+                d.AssignedProxyId,
+                d.TargetPackage,
+                d.LastKnownIp,
+                d.NetworkMode,
+                d.LastKnownIsp,
+                d.LastKnownTimezone,
+                d.ApprovedTemplateId,
+                d.AutoResetAfterOrderCaptured,
+                d.ProxyProfileId,
+                d.Notes,
+                d.LastSeenUtc,
+                killSwitchLocked = killSwitch.GetState(d.Serial) == KillSwitchState.Active,
+                shopeeUsername   = accMap.TryGetValue(d.Serial, out string? u) ? u : string.Empty
+            }).ToList();
+
+            return Results.Ok(enriched);
         });
 
         // GET /api/devices/pending — Danh sách thiết bị mới cắm cáp nhưng đang chờ bấm "Cho phép Gỡ lỗi USB" (unauthorized / offline)
@@ -61,20 +90,10 @@ public static class DeviceEndpoints
                     var all = await adb.GetDeviceListAsync(ct);
                     ScrcpyControlRegistry.UpdatePendingUsb(all);
 
-                    // If any device is stuck "offline", nudge adb reconnect offline
-                    if (all.Any(d => string.Equals(d.State, "offline", StringComparison.OrdinalIgnoreCase)) && adbExe is not null)
+                    // If any device is stuck "offline", nudge host:reconnect-offline over raw ADB socket
+                    if (all.Any(d => string.Equals(d.State, "offline", StringComparison.OrdinalIgnoreCase)))
                     {
-                        try
-                        {
-                            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-                            {
-                                FileName = adbExe,
-                                Arguments = "reconnect offline",
-                                CreateNoWindow = true,
-                                UseShellExecute = false
-                            });
-                        }
-                        catch { }
+                        await adb.ReconnectOfflineAsync(ct);
                     }
                 }
                 catch { }
@@ -269,10 +288,8 @@ public static class DeviceEndpoints
 
         // POST /api/devices/{serial}/network-mode — Zero-App, Zero-Leak Proxy Control
         // mode:
-        //   "otg-lan"    — Dùng Hub OTG cắm dây LAN (tắt hẳn WiFi & 4G) + Khóa cứng Proxy qua USB
-        //   "lan-bridge" — Mượn cầu LAN nội bộ (khi chưa có Hub OTG) + Khóa cứng Proxy qua USB (chặn lộ IP thật 100%)
-        //   "pc-proxy"   — Kiểm tra & kích hoạt lại Proxy Fake IP đang gán
-        //   "rotate-now" — Gọi Link Reset xoay IP mới ngay lập tức + tự đồng bộ Múi giờ
+        //   "pc-proxy"   — Kiểm tra & kích hoạt lại Proxy Fake IP qua Kernel Redirect/TProxy (WiFi=OFF, 4G=OFF, http_proxy=:0)
+        //   "rotate-now" — Tạm dừng Actor -> Khóa KillSwitch -> Force-stop App -> Xoay IP -> Kiểm định ASN/Hosting -> Mở khóa
         grp.MapPost("/{serial}/network-mode", async (
             string serial,
             [FromBody] NetworkModeRequest req,
@@ -280,24 +297,24 @@ public static class DeviceEndpoints
             CancellationToken ct) =>
         {
             string rawMode = (req.Mode ?? "pc-proxy").Trim().ToLowerInvariant();
-            if (rawMode == "auto-proxy") rawMode = "pc-proxy";
+            if (rawMode == "auto-proxy" || rawMode == "usb-cable" || rawMode == "otg-lan" || rawMode == "lan-bridge")
+                rawMode = "pc-proxy";
 
             if (rawMode == "rotate-now")
             {
                 var rotRes = await coordinator.ApplyAndVerifyDeviceNetworkAsync(
-                    serial, requestedMode: null, forceRotate: true, ct);
+                    serial, requestedMode: "pc-proxy", forceRotate: true, ct);
                 return Results.Ok(rotRes);
             }
 
-            if (rawMode is "otg-lan" or "lan-bridge" or "pc-proxy" or "usb-cable")
+            if (rawMode == "pc-proxy")
             {
-                if (rawMode == "usb-cable") rawMode = "pc-proxy";
                 var applyRes = await coordinator.ApplyAndVerifyDeviceNetworkAsync(
-                    serial, requestedMode: rawMode, forceRotate: false, ct);
+                    serial, requestedMode: "pc-proxy", forceRotate: false, ct);
                 return Results.Ok(applyRes);
             }
 
-            return Results.BadRequest(new { error = "Chế độ mạng không hợp lệ (dùng pc-proxy, usb-cable, otg-lan, lan-bridge hoặc rotate-now)" });
+            return Results.BadRequest(new { error = "Chế độ mạng không hợp lệ (chỉ hỗ trợ pc-proxy hoặc rotate-now)" });
         });
 
         // POST /api/devices/{serial}/kill-switch — Engage Hard Kill-Switch immediately

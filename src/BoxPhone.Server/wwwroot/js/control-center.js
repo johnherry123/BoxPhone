@@ -24,6 +24,12 @@ const STATE = {
   snapshots: new Map(),
   proxies: [],
   shares: [],
+  orders: [],
+  orderAccounts: new Map(), // serial → username
+  t3Tokens: [],
+  templates: [],
+  apkPackages: [],
+  resetProgress: new Map(), // serial → SessionResetProgressDto
   viewerBaseUrl: '',
   selectedSerials: new Set(),
   syncEnabled: false,     // false = 1 Máy lẻ, true = Đồng loạt các máy đã tick chọn
@@ -115,6 +121,8 @@ async function launchApp() {
     wireControlModeControls();
     wireProxyWizard();
     wireShareStudio();
+    wireOrdersStudio();
+    wireTemplateDrawer();
     wireStudioModal();
     wireBatchModals();
     wireCaptchaModal();
@@ -134,7 +142,15 @@ async function launchApp() {
     if (Array.isArray(initial)) handleFleetStatus(initial);
   } catch (_) { }
 
-  await Promise.all([connectSignalR(), loadProxies(), loadShares(), pollPendingAndProfiles()]);
+  await Promise.all([
+    connectSignalR(),
+    loadProxies(),
+    loadShares(),
+    loadOrders(true),
+    loadTemplatesAndApkRepo(true),
+    loadSessionResetProgress(),
+    pollPendingAndProfiles()
+  ]);
 
   // Continuous background auto-discovery check every 3s (complements 500ms server USB hotplug)
   clearInterval(STATE.scanIntervalId);
@@ -180,11 +196,17 @@ function renderPendingBanner(pendingList) {
     return;
   }
 
-  const items = pendingList.map(d =>
-    `<strong>${escHtml(d.serial)}</strong> (${d.state === 'unauthorized' ? 'Chờ bấm Cho phép Gỡ lỗi USB trên màn hình điện thoại' : escHtml(d.state)})`
-  ).join(' · ');
+  const items = pendingList.map(d => {
+    let reason = escHtml(d.state);
+    if (d.state === 'unauthorized') {
+      reason = 'Chờ bấm Cho phép Gỡ lỗi USB trên màn hình điện thoại';
+    } else if (d.state === 'offline') {
+      reason = 'Cáp USB/ADB đang bị treo offline — Hệ thống đang tự kết nối lại; nếu vẫn offline hãy rút cáp USB cắm lại hoặc tắt/bật Gỡ lỗi USB trên máy';
+    }
+    return `<strong>${escHtml(d.serial)}</strong> (${reason})`;
+  }).join(' · ');
 
-  banner.innerHTML = `<span>⚡ Phát hiện thiết bị mới cắm cáp: ${items}</span>`;
+  banner.innerHTML = `<span>⚡ Trạng thái kết nối USB cần chú ý: ${items}</span>`;
   banner.hidden = false;
 }
 
@@ -198,8 +220,12 @@ async function triggerManualScan() {
     renderPendingBanner(res?.pending || []);
 
     const readyCnt = res?.connected?.length || 0;
-    const pendCnt = res?.pending?.length || 0;
-    if (pendCnt > 0) {
+    const pendingArr = Array.isArray(res?.pending) ? res.pending : [];
+    const pendCnt = pendingArr.length;
+    const offlineCnt = pendingArr.filter(p => p.state === 'offline').length;
+    if (offlineCnt > 0) {
+      toast(`Có ${offlineCnt} máy đang ở trạng thái ADB 'offline' — Hãy rút cáp USB cắm lại hoặc tắt/bật Gỡ lỗi USB trên điện thoại!`, 'warn', 5500);
+    } else if (pendCnt > 0) {
       toast(`Quét xong: ${readyCnt} máy sẵn sàng, ${pendCnt} máy đang chờ bạn bấm 'Cho phép USB' trên điện thoại!`, 'warn', 4500);
     } else if (readyCnt > 0) {
       toast(`Quét hoàn tất: Đang kết nối trực tuyến ${readyCnt} điện thoại qua USB`, 'success');
@@ -231,20 +257,25 @@ function getFriendlyName(serial) {
 
 function formatDeviceNetStatus(serial, snap) {
   const prof = STATE.profiles.get(serial);
+  const prog = STATE.resetProgress.get(serial);
   const hasProxy = !!(prof?.assignedProxyId);
   const ip = (snap?.currentProxyIp && snap.currentProxyIp !== '0.0.0.0')
     ? snap.currentProxyIp
     : (prof?.lastKnownIp || '');
+  const isp = prof?.lastKnownIsp || '';
+  const ksLocked = Boolean(prof?.killSwitchLocked) || (prog?.status === 'Running' && Boolean(prog?.killSwitchLocked));
 
-  if (!hasProxy || !ip) {
+  if (ksLocked || !hasProxy || !ip) {
     return {
       locked: true,
-      label: hasProxy ? 'Proxy lỗi · Đã khóa chống lộ IP' : 'Khóa chống lộ IP · Bấm gắn Proxy'
+      label: hasProxy
+        ? 'KILL-SWITCH LOCKED · Chờ kiểm định IP/ASN'
+        : 'KILL-SWITCH LOCKED · Chưa gắn Proxy'
     };
   }
   return {
     locked: false,
-    label: `IP Fake: ${ip}`
+    label: isp ? `TUNNEL SECURE · ${ip} · ${isp}` : `TUNNEL SECURE · ${ip}`
   };
 }
 
@@ -267,6 +298,9 @@ async function connectSignalR() {
   STATE.connection = conn;
   conn.on('OnFleetStatus', (snapshots) => handleFleetStatus(snapshots));
   conn.on('OnCaptchaDetected', (payload) => handleCaptchaEvent(payload));
+  conn.on('OnNewOrderCaptured', (orderDto) => handleRealtimeOrderEvent(orderDto, true));
+  conn.on('OnOrderUpdated', (orderDto) => handleRealtimeOrderEvent(orderDto, false));
+  conn.on('OnSessionResetProgress', (dto) => handleSessionResetProgress(dto));
 
   conn.onreconnecting(() => { pill.className = 'conn-badge conn-offline'; pillLbl.textContent = 'Đang nối lại…'; });
   conn.onreconnected(() => { pill.className = 'conn-badge conn-online'; pillLbl.textContent = 'Tự quét USB bật'; });
@@ -347,7 +381,7 @@ function createPhoneUnit(serial, index, grid) {
   const netStrip = el.querySelector('.phone-net-strip');
   const btnRotate = el.querySelector('.net-strip-rotate');
 
-  STATE.cards.set(serial, { el, index, netLabel: 'Mạng PC qua USB' });
+  STATE.cards.set(serial, { el, index, netLabel: 'Khóa chống lộ IP · Bấm gắn Proxy' });
   refreshCardTitle(serial);
 
   // Auto-select newly plugged device so batch/multi-control works immediately
@@ -427,6 +461,31 @@ function createPhoneUnit(serial, index, grid) {
     await applyDeviceUsbNetwork(serial, 'rotate-now');
   });
 
+  // Quick Shopee Account Bind right on phone card
+  const accForm = el.querySelector('.card-account-form');
+  const accInp = el.querySelector('.card-account-input');
+  accForm?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const username = accInp?.value.trim() || '';
+    try {
+      await apiPost('/api/orders/accounts', { deviceSerial: serial, username });
+      STATE.orderAccounts.set(serial, username);
+      const prof = STATE.profiles.get(serial);
+      if (prof) prof.shopeeUsername = username;
+      renderOrderAccountsList();
+      toast(username
+        ? `Đã gắn TK Shopee "${username}" cho ${getFriendlyName(serial)}`
+        : `Đã xóa TK Shopee trên ${getFriendlyName(serial)}`, 'success');
+    } catch (err) {
+      toast(`Lỗi lưu TK Shopee: ${err.message}`, 'error');
+    }
+  });
+
+  // 1-Click 6-Step Session Reset button right on phone card
+  el.querySelector('.card-reset-session-btn')?.addEventListener('click', async () => {
+    await triggerDeviceSessionReset(serial);
+  });
+
   netPop.querySelectorAll('[data-net]').forEach(btn => {
     btn.addEventListener('click', async (ev) => {
       ev.stopPropagation();
@@ -465,6 +524,20 @@ function updatePhoneUnit(serial, index, snap) {
   strip.classList.toggle('is-locked', st.locked);
   el.querySelector('.net-strip-text').textContent = st.label;
   el.querySelector('.net-pop-current').textContent = st.label;
+
+  const prof = STATE.profiles.get(serial);
+  const accInp = el.querySelector('.card-account-input');
+  if (accInp && document.activeElement !== accInp) {
+    accInp.value = STATE.orderAccounts.get(serial) ?? prof?.shopeeUsername ?? '';
+  }
+
+  const prog = STATE.resetProgress.get(serial);
+  const isReady = snap?.state === 'Ready' || (Boolean(prog?.readyForNextSession) && snap?.state !== 'Faulted' && snap?.state !== 'RunningWorkflow');
+  const readyPill = el.querySelector('.ready-session-pill');
+  if (readyPill) readyPill.hidden = !isReady;
+  el.classList.toggle('is-ready-session', isReady);
+
+  renderCardResetProgress(serial, el, prog);
 
   const q = STATE.searchQuery.toLowerCase();
   const title = getFriendlyName(serial).toLowerCase();
@@ -716,6 +789,13 @@ function wireCommandBar() {
   document.getElementById('btn-batch-usb-net').addEventListener('click', () => {
     document.getElementById('usb-net-modal').hidden = false;
   });
+
+  document.getElementById('btn-batch-reset-session')?.addEventListener('click', async () => {
+    await triggerBatchSessionReset();
+  });
+
+  document.getElementById('btn-open-template-drawer')?.addEventListener('click', () => openTemplateDrawer());
+  document.getElementById('btn-open-template-drawer-2')?.addEventListener('click', () => openTemplateDrawer());
 
   const apkInput = document.getElementById('apk-file-input');
   document.getElementById('btn-batch-apk').addEventListener('click', () => apkInput.click());
@@ -1234,6 +1314,7 @@ function wireNavigation() {
       if (tab === 'table') renderDeviceTable();
       if (tab === 'proxies') loadProxies();
       if (tab === 'shares') loadShares();
+      if (tab === 'orders') loadOrders();
     });
   });
 }
@@ -1553,6 +1634,629 @@ async function loadIpLogs() {
 }
 
 document.getElementById('select-log-serial').addEventListener('change', loadIpLogs);
+
+// ============================================================================
+// ── Shopee Order Capture, Carrier Tracking & T3 Reconciliation Studio ────────
+// ============================================================================
+function getVietnamTodayIso() {
+  const vnStr = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' });
+  return /^\d{4}-\d{2}-\d{2}$/.test(vnStr) ? vnStr : new Date().toISOString().slice(0, 10);
+}
+
+function wireOrdersStudio() {
+  const dateInp = document.getElementById('orders-date-input');
+  if (dateInp && !dateInp.value) dateInp.value = getVietnamTodayIso();
+
+  dateInp?.addEventListener('change', () => loadOrders());
+  document.getElementById('orders-serial-filter')?.addEventListener('change', () => loadOrders());
+  document.getElementById('orders-status-filter')?.addEventListener('change', () => loadOrders());
+
+  document.getElementById('btn-orders-refresh-tracking')?.addEventListener('click', async () => {
+    toast('Đang quét trạng thái vận đơn SPX/GHN/J&T cho các đơn chưa kết thúc…', 'info', 3000);
+    try {
+      const res = await apiPost('/api/orders/refresh-tracking', {});
+      await loadOrders(true);
+      toast(res?.message || 'Đã cập nhật trạng thái vận đơn!', 'success', 3800);
+    } catch (err) {
+      toast(`Lỗi quét vận đơn: ${err.message}`, 'error');
+    }
+  });
+
+  document.getElementById('btn-orders-export-excel')?.addEventListener('click', async () => {
+    const dateVal = document.getElementById('orders-date-input')?.value || getVietnamTodayIso();
+    try {
+      const res = await fetch(`${STATE.apiBase}/api/orders/export-excel?date=${encodeURIComponent(dateVal)}`, {
+        headers: { 'X-Api-Key': STATE.token }
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `BoxPhone_ShopeeOrders_${dateVal}.xlsx`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 3000);
+      toast(`Đã tải file Excel đối soát ngày ${dateVal}`, 'success');
+    } catch (err) {
+      toast(`Lỗi xuất Excel: ${err.message}`, 'error');
+    }
+  });
+
+  document.getElementById('btn-orders-send-t3')?.addEventListener('click', async () => {
+    const dateVal = document.getElementById('orders-date-input')?.value || getVietnamTodayIso();
+    toast(`Đang tạo Excel & đẩy báo cáo đối soát ngày ${dateVal} sang T3…`, 'info', 3200);
+    try {
+      const res = await apiPost('/api/orders/send-t3', { date: dateVal });
+      await loadOrders(true);
+      toast(res?.message || 'Đã gửi báo cáo đối soát sang T3!', res?.success === false ? 'warn' : 'success', 4800);
+    } catch (err) {
+      toast(`Lỗi gửi đối soát T3: ${err.message}`, 'error');
+    }
+  });
+
+  document.getElementById('btn-orders-create-t3-link')?.addEventListener('click', () => {
+    document.getElementById('t3-token-modal').hidden = false;
+    setTimeout(() => document.getElementById('t3-partner-name-input')?.focus(), 40);
+  });
+
+  document.getElementById('btn-t3-token-submit')?.addEventListener('click', async () => {
+    const partnerName = document.getElementById('t3-partner-name-input')?.value.trim() || '';
+    const expireHours = parseInt(document.getElementById('t3-expire-select')?.value || '72', 10);
+    const lockDate = document.getElementById('t3-lock-date-cb')?.checked;
+    const selectedDate = document.getElementById('orders-date-input')?.value || getVietnamTodayIso();
+
+    try {
+      const created = await apiPost('/api/orders/t3-token', {
+        partnerName,
+        expireHours,
+        date: lockDate ? selectedDate : null
+      });
+      document.getElementById('t3-token-modal').hidden = true;
+      await loadT3Tokens();
+      try { await navigator.clipboard.writeText(created.reconcileUrl); } catch (_) { }
+      toast(`Đã tạo & Copy Link Đối Soát T3 cho "${created.partnerName}"!`, 'success', 4500);
+      window.open(created.reconcileUrl, '_blank', 'noopener');
+    } catch (err) {
+      toast(`Lỗi tạo Link T3: ${err.message}`, 'error');
+    }
+  });
+
+  document.getElementById('orders-manual-capture-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const inp = document.getElementById('orders-manual-input');
+    const ser = document.getElementById('orders-manual-serial')?.value || 'MANUAL';
+    const text = inp?.value.trim() || '';
+    if (!text) return;
+
+    try {
+      const res = await apiPost('/api/orders/capture', { deviceSerial: ser, text });
+      inp.value = '';
+      await loadOrders(true);
+      toast(res?.message || 'Đã xử lý mã clipboard!', res?.kind === 'Ignored' ? 'warn' : 'success', 3500);
+    } catch (err) {
+      toast(`Lỗi bắt mã: ${err.message}`, 'error');
+    }
+  });
+}
+
+function handleRealtimeOrderEvent(orderDto, isNewCapture) {
+  if (!orderDto || !orderDto.orderSn) return;
+  if (isNewCapture) {
+    toast(`🛍️ Đã tự động bắt đơn Shopee mới: ${orderDto.orderSn} (${getFriendlyName(orderDto.deviceSerial)})`, 'success', 4200);
+  }
+  loadOrders(true);
+}
+
+async function loadOrders(silent = false) {
+  try {
+    const dateInp = document.getElementById('orders-date-input');
+    if (dateInp && !dateInp.value) dateInp.value = getVietnamTodayIso();
+
+    const dateVal = dateInp?.value || getVietnamTodayIso();
+    const serialVal = document.getElementById('orders-serial-filter')?.value || '';
+    const statusVal = document.getElementById('orders-status-filter')?.value || '';
+
+    const qs = new URLSearchParams({ date: dateVal });
+    if (serialVal) qs.set('serial', serialVal);
+    if (statusVal) qs.set('status', statusVal);
+
+    const [data] = await Promise.all([
+      apiGet(`/api/orders?${qs.toString()}`),
+      loadT3Tokens()
+    ]);
+
+    STATE.orders = Array.isArray(data?.items) ? data.items : [];
+    STATE.orderAccounts.clear();
+    for (const acc of (data?.accounts || [])) {
+      if (acc.assignedDeviceSerial) STATE.orderAccounts.set(acc.assignedDeviceSerial, acc.username || '');
+    }
+
+    const kpi = data?.kpi || {};
+    document.getElementById('kpi-orders-total').textContent = String(kpi.total || 0);
+    document.getElementById('kpi-orders-completed').textContent = String(kpi.completed || 0);
+    document.getElementById('kpi-orders-transit').textContent = String(kpi.inTransit || 0);
+    document.getElementById('kpi-orders-cancelled').textContent = String(kpi.cancelledOrFailed || 0);
+    document.getElementById('orders-today-count').textContent = String(kpi.total || 0);
+
+    syncOrderDeviceSelects();
+    renderOrderAccountsList();
+    renderOrdersTable();
+  } catch (err) {
+    if (!silent) toast(`Không tải được danh sách đơn: ${err.message}`, 'error');
+  }
+}
+
+function syncOrderDeviceSelects() {
+  const allSerials = Array.from(new Set([
+    ...STATE.cards.keys(),
+    ...STATE.profiles.keys(),
+    ...STATE.orderAccounts.keys()
+  ]));
+
+  const filterSel = document.getElementById('orders-serial-filter');
+  if (filterSel) {
+    const prev = filterSel.value;
+    filterSel.innerHTML = `<option value="">Tất cả thiết bị</option>` +
+      allSerials.map(s => `<option value="${escHtml(s)}" ${s === prev ? 'selected' : ''}>${escHtml(getFriendlyName(s))} (${escHtml(s)})</option>`).join('');
+  }
+
+  const manualSel = document.getElementById('orders-manual-serial');
+  if (manualSel) {
+    const prevM = manualSel.value;
+    manualSel.innerHTML = `<option value="MANUAL">Ghi thủ công</option>` +
+      allSerials.map(s => `<option value="${escHtml(s)}" ${s === prevM ? 'selected' : ''}>${escHtml(getFriendlyName(s))}</option>`).join('');
+  }
+}
+
+function renderOrderAccountsList() {
+  const box = document.getElementById('orders-accounts-list');
+  if (!box) return;
+
+  const allSerials = Array.from(new Set([
+    ...STATE.cards.keys(),
+    ...STATE.profiles.keys()
+  ]));
+
+  if (!allSerials.length) {
+    box.innerHTML = `<div style="color:var(--text-mute);font-size:12px;padding:6px">Cắm điện thoại qua USB để gắn tên Tài khoản Shopee cho từng máy.</div>`;
+    return;
+  }
+
+  box.innerHTML = allSerials.map((s, idx) => {
+    const currentUser = STATE.orderAccounts.get(s) || '';
+    return `
+      <div class="account-bind-row">
+        <span style="font-family:var(--font-mono);color:var(--primary-hi);font-size:12px;min-width:28px">#${String(idx + 1).padStart(2, '0')}</span>
+        <strong style="min-width:115px;font-size:12.5px">${escHtml(getFriendlyName(s))}</strong>
+        <input type="text" class="text-input acc-user-inp" data-s="${escHtml(s)}" value="${escHtml(currentUser)}"
+          placeholder="Nhập username Shopee của máy này…" style="height:28px;font-size:12px;padding:0 9px" />
+        <button type="button" class="btn-primary btn-xs btn-save-acc" data-s="${escHtml(s)}">Lưu TK</button>
+      </div>`;
+  }).join('');
+
+  box.querySelectorAll('.btn-save-acc').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const serial = btn.dataset.s;
+      const inp = box.querySelector(`.acc-user-inp[data-s="${CSS.escape(serial)}"]`);
+      const username = inp?.value.trim() || '';
+      try {
+        await apiPost('/api/orders/accounts', { deviceSerial: serial, username });
+        STATE.orderAccounts.set(serial, username);
+        await loadOrders(true);
+        toast(username
+          ? `Đã gắn TK Shopee "${username}" cho ${getFriendlyName(serial)}`
+          : `Đã xóa TK Shopee khỏi ${getFriendlyName(serial)}`, 'success');
+      } catch (err) {
+        toast(`Lỗi lưu TK Shopee: ${err.message}`, 'error');
+      }
+    });
+  });
+}
+
+async function loadT3Tokens() {
+  try {
+    const list = await apiGet('/api/orders/t3-tokens');
+    STATE.t3Tokens = Array.isArray(list) ? list : [];
+    const box = document.getElementById('t3-active-links-box');
+    if (!box) return;
+
+    if (!STATE.t3Tokens.length) {
+      box.innerHTML = `<div style="color:var(--text-mute)">Chưa tạo Link đối soát T3 nào — Bấm <strong>🔗 Tạo Link Đối Soát T3</strong> để cấp cổng riêng cho kế toán / đối tác.</div>`;
+      return;
+    }
+
+    box.innerHTML = STATE.t3Tokens.map(t => {
+      const exp = new Date(t.expiresUtc).toLocaleString('vi-VN');
+      const scopeTxt = t.dateFilter ? `Ngày ${t.dateFilter}` : 'Mọi ngày';
+      return `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid var(--border)">
+          <span><strong>${escHtml(t.partnerName)}</strong> · <span style="color:var(--text-sec)">${escHtml(scopeTxt)} · HSD: ${escHtml(exp)}</span></span>
+          <button type="button" class="btn-outline btn-xs btn-revoke-t3" data-id="${escHtml(t.id)}" style="color:var(--danger)">Thu hồi</button>
+        </div>`;
+    }).join('');
+
+    box.querySelectorAll('.btn-revoke-t3').forEach(b => {
+      b.addEventListener('click', async () => {
+        await apiFetch('DELETE', `/api/orders/t3-tokens/${encodeURIComponent(b.dataset.id)}`);
+        await loadT3Tokens();
+        toast('Đã thu hồi Link đối soát T3', 'warn');
+      });
+    });
+  } catch (_) { }
+}
+
+function renderOrdersTable() {
+  const tbody = document.getElementById('orders-table-tbody');
+  if (!tbody) return;
+
+  if (!STATE.orders.length) {
+    tbody.innerHTML = `
+      <tr>
+        <td colspan="8" style="text-align:center;color:var(--text-mute);padding:28px">
+          Chưa có đơn hàng nào trong ngày này — Khi điện thoại bấm nút <strong>Sao chép</strong> mã đơn trên App Shopee, đơn sẽ nhảy lên đây tức thì!
+        </td>
+      </tr>`;
+    return;
+  }
+
+  tbody.innerHTML = STATE.orders.map(o => {
+    const stCls = o.status === 'ConfirmedCompleted' ? 'order-st-completed'
+      : (o.status === 'CancelledOrFailed' ? 'order-st-cancelled' : 'order-st-transit');
+    const lockTag = o.isFinalState ? ' 🔒' : '';
+
+    const proofHtml = o.proofImagePath
+      ? `<div style="margin-top:2px"><a href="${escHtml(o.proofImagePath)}" target="_blank" rel="noopener" style="color:var(--primary-hi);font-size:11px;text-decoration:none">📷 Xem ảnh đơn</a></div>`
+      : '';
+
+    const trkHtml = o.trackingNumber
+      ? `<div style="font-family:var(--font-mono);font-weight:600">${escHtml(o.trackingNumber)} <span class="pill-tag tag-indigo">${escHtml(o.carrierCode || 'SPX')}</span></div>`
+      : `<button type="button" class="btn-outline btn-xs btn-set-trk" data-sn="${escHtml(o.orderSn)}">+ Gắn MVĐ</button>`;
+
+    const t3Badge = o.syncedToT3
+      ? `<span class="pill-tag tag-green">✓ ${escHtml(o.t3ReconcileStatus || 'Đã đồng bộ T3')}</span>`
+      : `<span class="pill-tag tag-indigo">${escHtml(o.t3ReconcileStatus || 'Pending')}</span>`;
+
+    return `
+      <tr>
+        <td>
+          <strong style="font-family:var(--font-mono)">${escHtml(o.orderSn)}</strong>
+          ${proofHtml}
+        </td>
+        <td>${trkHtml}</td>
+        <td>
+          <div style="font-weight:600">${escHtml(getFriendlyName(o.deviceSerial))}</div>
+          <div style="font-size:11.5px;color:var(--emerald)">TK: ${escHtml(o.accountUsername || 'Chưa gắn')}</div>
+        </td>
+        <td style="font-family:var(--font-mono);color:var(--text-sec)">${escHtml(o.exitProxyIp || '—')}</td>
+        <td>
+          <span class="order-status-pill ${stCls}">${escHtml(o.statusLabel)}${lockTag}</span>
+          <div style="font-size:11px;color:var(--text-mute);margin-top:2px">${escHtml(o.rawStatusText || '')}</div>
+        </td>
+        <td>${t3Badge}</td>
+        <td style="font-size:11.5px;color:var(--text-sec)">${escHtml(o.lastCheckedVn || '')}</td>
+        <td style="text-align:right;white-space:nowrap">
+          <select class="select-clean sel-ord-st" data-sn="${escHtml(o.orderSn)}" style="font-size:11px;padding:3px 6px" ${o.isFinalState ? 'disabled title="Đơn đã ở trạng thái kết thúc (IsFinalState)"' : ''}>
+            <option value="InTransit" ${o.status === 'InTransit' ? 'selected' : ''}>Đang vận chuyển</option>
+            <option value="ConfirmedCompleted" ${o.status === 'ConfirmedCompleted' ? 'selected' : ''}>Hoàn thành</option>
+            <option value="CancelledOrFailed" ${o.status === 'CancelledOrFailed' ? 'selected' : ''}>Đã hủy / Lỗi</option>
+          </select>
+          <button type="button" class="btn-outline btn-xs btn-del-ord" data-sn="${escHtml(o.orderSn)}" style="color:var(--danger)">Xóa</button>
+        </td>
+      </tr>`;
+  }).join('');
+
+  tbody.querySelectorAll('.btn-set-trk').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const sn = btn.dataset.sn;
+      const tn = prompt(`Nhập mã vận đơn (SPXVN / GHN / 84...) cho đơn ${sn}:`);
+      if (!tn || !tn.trim()) return;
+      try {
+        await apiFetch('PUT', `/api/orders/${encodeURIComponent(sn)}`, { trackingNumber: tn.trim() });
+        await loadOrders(true);
+        toast(`Đã gắn mã vận đơn cho ${sn}`, 'success');
+      } catch (err) {
+        toast(`Lỗi gắn mã vận đơn: ${err.message}`, 'error');
+      }
+    });
+  });
+
+  tbody.querySelectorAll('.sel-ord-st').forEach(sel => {
+    sel.addEventListener('change', async () => {
+      const sn = sel.dataset.sn;
+      try {
+        await apiFetch('PUT', `/api/orders/${encodeURIComponent(sn)}`, { status: sel.value });
+        await loadOrders(true);
+        toast(`Đã cập nhật trạng thái đơn ${sn}`, 'success');
+      } catch (err) {
+        toast(`Lỗi cập nhật trạng thái: ${err.message}`, 'error');
+      }
+    });
+  });
+
+  tbody.querySelectorAll('.btn-del-ord').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const sn = btn.dataset.sn;
+      await apiFetch('DELETE', `/api/orders/${encodeURIComponent(sn)}`);
+      await loadOrders(true);
+      toast(`Đã xóa đơn ${sn}`, 'warn');
+    });
+  });
+}
+
+// ============================================================================
+// ── 6-Step Session Reset & Approved Profile Template / APK Drawer ────────────
+// ============================================================================
+function renderCardResetProgress(serial, cardEl, prog) {
+  const box = cardEl?.querySelector('.card-reset-progress');
+  const btn = cardEl?.querySelector('.card-reset-session-btn');
+  if (!box) return;
+
+  if (!prog) {
+    box.hidden = true;
+    if (btn) btn.disabled = false;
+    return;
+  }
+
+  box.hidden = false;
+  const stepNum = Math.max(1, Math.min(6, prog.step || 1));
+  const pct = Math.round((stepNum / 6) * 100);
+  const badge = box.querySelector('.card-reset-step-badge');
+  const txt = box.querySelector('.card-reset-step-text');
+  const fill = box.querySelector('.card-reset-fill');
+
+  if (badge) badge.textContent = `Bước ${stepNum}/${prog.totalSteps || 6}`;
+  if (txt) txt.textContent = prog.stepTitle || prog.message || '';
+  if (fill) {
+    fill.style.width = `${pct}%`;
+    fill.className = 'card-reset-fill' +
+      (prog.status === 'Failed' ? ' is-failed' : (prog.status === 'Completed' ? ' is-completed' : ''));
+  }
+  if (btn) {
+    btn.disabled = prog.status === 'Running';
+    btn.textContent = prog.status === 'Running'
+      ? `⏳ Đang Reset Bước ${stepNum}/6…`
+      : '↻ Chuyển Phiên (Reset 6 Bước)';
+  }
+}
+
+function handleSessionResetProgress(dto) {
+  if (!dto || !dto.serial) return;
+  STATE.resetProgress.set(dto.serial, dto);
+
+  const prof = STATE.profiles.get(dto.serial);
+  if (prof) {
+    prof.killSwitchLocked = Boolean(dto.killSwitchLocked);
+    if (dto.newIp) prof.lastKnownIp = dto.newIp;
+    if (dto.newIsp) prof.lastKnownIsp = dto.newIsp;
+  }
+
+  const card = STATE.cards.get(dto.serial);
+  const snap = STATE.snapshots.get(dto.serial);
+  if (card) {
+    updatePhoneUnit(dto.serial, card.index, snap);
+  }
+
+  if (dto.status === 'Completed') {
+    toast(`✅ [${getFriendlyName(dto.serial)}] Hoàn tất Reset 6 Bước → IP mới ${dto.newIp} (READY FOR NEXT SESSION)`, 'success', 4800);
+    loadDeviceProfiles();
+    loadOrders(true);
+  } else if (dto.status === 'Failed') {
+    toast(`❌ [${getFriendlyName(dto.serial)}] ${dto.message}`, 'error', 5500);
+    loadDeviceProfiles();
+  }
+}
+
+async function loadSessionResetProgress() {
+  try {
+    const list = await apiGet('/api/session-reset/progress');
+    if (Array.isArray(list)) {
+      for (const p of list) {
+        if (p?.serial) STATE.resetProgress.set(p.serial, p);
+      }
+    }
+  } catch (_) { }
+}
+
+async function triggerDeviceSessionReset(serial) {
+  const name = getFriendlyName(serial);
+  const approvedTpl = STATE.templates.find(t => t.isApproved);
+  if (!approvedTpl) {
+    openTemplateDrawer();
+    toast('Chưa có Cấu hình nào được Phê duyệt (IsApproved=true) — Vui lòng bật Phê duyệt trước khi Reset!', 'warn', 4500);
+    return;
+  }
+
+  toast(`🚀 Bắt đầu quy trình Chuyển Phiên 6 Bước trên ${name}…`, 'info', 3500);
+  try {
+    const res = await apiPost(`/api/devices/${encodeURIComponent(serial)}/reset-session`, {
+      templateId: approvedTpl.id,
+      triggerSource: 'Manual'
+    });
+    await Promise.all([loadDeviceProfiles(), loadProxies(), loadOrders(true)]);
+    const card = STATE.cards.get(serial);
+    const snap = STATE.snapshots.get(serial);
+    if (card) updatePhoneUnit(serial, card.index, snap);
+    if (!res?.success) {
+      toast(res?.message || `Reset phiên thất bại trên ${name}`, 'error', 5000);
+    }
+  } catch (err) {
+    toast(`Lỗi Chuyển Phiên ${name}: ${err.message}`, 'error', 4800);
+  }
+}
+
+async function triggerBatchSessionReset() {
+  const targets = getTargetSerials();
+  if (!targets.length) {
+    toast('Chưa có thiết bị nào được chọn để Chuyển Phiên!', 'warn');
+    return;
+  }
+  const approvedTpl = STATE.templates.find(t => t.isApproved);
+  if (!approvedTpl) {
+    openTemplateDrawer();
+    toast('Vui lòng phê duyệt ít nhất 1 Cấu hình trước khi chạy Reset đồng loạt!', 'warn', 4500);
+    return;
+  }
+
+  toast(`🚀 Đang chạy Chuyển Phiên 6 Bước đồng loạt trên ${targets.length} máy…`, 'info', 4500);
+  try {
+    const res = await apiPost('/api/devices/batch-reset-session', {
+      serials: targets,
+      templateId: approvedTpl.id
+    });
+    await Promise.all([loadDeviceProfiles(), loadProxies(), loadOrders(true)]);
+    toast(`Hoàn tất Chuyển Phiên: ${res?.succeeded || 0}/${res?.total || targets.length} máy READY FOR NEXT SESSION!`,
+      (res?.failed || 0) > 0 ? 'warn' : 'success', 5000);
+  } catch (err) {
+    toast(`Lỗi Chuyển Phiên đồng loạt: ${err.message}`, 'error', 4800);
+  }
+}
+
+function openTemplateDrawer() {
+  document.getElementById('template-drawer').hidden = false;
+  loadTemplatesAndApkRepo();
+}
+
+async function loadTemplatesAndApkRepo(silent = false) {
+  try {
+    const data = await apiGet('/api/session-reset/templates');
+    STATE.templates = Array.isArray(data?.templates) ? data.templates : [];
+    STATE.apkPackages = Array.isArray(data?.apkPackages) ? data.apkPackages : [];
+    renderTemplatesDrawer();
+  } catch (err) {
+    if (!silent) toast(`Không tải được cấu hình phê duyệt: ${err.message}`, 'error');
+  }
+}
+
+function renderTemplatesDrawer() {
+  const apkBox = document.getElementById('apk-repo-list');
+  if (apkBox) {
+    if (!STATE.apkPackages.length) {
+      apkBox.innerHTML = `<div style="color:var(--amber);font-size:12px">Chưa thấy gói APK nào trong <code>tools/apks/</code> — Hãy đặt file <code>base.apk</code> (hoặc Split APKs) vào <code>tools/apks/com.shopee.vn/</code>.</div>`;
+    } else {
+      apkBox.innerHTML = STATE.apkPackages.map(pkg => {
+        const badge = pkg.ready
+          ? `<span class="pill-tag tag-green">✓ ${pkg.apkCount} file APK</span>`
+          : `<span class="pill-tag" style="background:rgba(245,158,11,0.16);color:#fbbf24">Thư mục trống (0 APK)</span>`;
+        return `
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:5px 0;border-bottom:1px solid var(--border)">
+            <code style="font-size:12px;color:#fff">${escHtml(pkg.packageName)}</code>
+            ${badge}
+          </div>`;
+      }).join('');
+    }
+  }
+
+  const listBox = document.getElementById('approved-templates-list');
+  if (!listBox) return;
+
+  if (!STATE.templates.length) {
+    listBox.innerHTML = `<div style="color:var(--text-mute);font-size:12px">Chưa có cấu hình nào.</div>`;
+    return;
+  }
+
+  listBox.innerHTML = STATE.templates.map(t => {
+    const appBadge = t.isApproved
+      ? `<span class="pill-tag tag-green">✓ Đã phê duyệt</span>`
+      : `<span class="pill-tag" style="background:rgba(239,68,68,0.16);color:#f87171">🔒 Chưa duyệt</span>`;
+    const autoBadge = t.autoResetAfterOrderCaptured
+      ? `<span class="pill-tag tag-indigo">⚡ Tự Reset sau đơn</span>`
+      : '';
+    return `
+      <div class="approved-tpl-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <strong>${escHtml(t.name)}</strong>
+          <div style="display:flex;gap:5px">${appBadge}${autoBadge}</div>
+        </div>
+        <div style="font-size:11.5px;color:var(--text-sec);margin-top:4px">
+          Gói cài lại: <code>${escHtml(t.targetPackagesCsv)}</code> · Locale: <code>${escHtml(t.locale)}</code> · SSAID/GAID: ${t.rotateSsaidAndGaid ? 'Có' : 'Không'}
+        </div>
+        <div class="row-gap" style="margin-top:8px;justify-content:flex-end">
+          <button type="button" class="btn-outline btn-xs btn-tpl-toggle-auto" data-id="${escHtml(t.id)}">
+            ${t.autoResetAfterOrderCaptured ? 'Tắt tự Reset sau đơn' : 'Bật tự Reset sau đơn'}
+          </button>
+          <button type="button" class="btn-primary btn-xs btn-tpl-toggle-approve" data-id="${escHtml(t.id)}">
+            ${t.isApproved ? 'Thu hồi duyệt' : 'Phê duyệt'}
+          </button>
+          <button type="button" class="btn-outline btn-xs btn-tpl-del" data-id="${escHtml(t.id)}" style="color:var(--danger)">Xóa</button>
+        </div>
+      </div>`;
+  }).join('');
+
+  listBox.querySelectorAll('.btn-tpl-toggle-approve').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const item = STATE.templates.find(x => x.id === btn.dataset.id);
+      if (!item) return;
+      await apiFetch('PUT', `/api/session-reset/templates/${encodeURIComponent(item.id)}`, { isApproved: !item.isApproved });
+      await loadTemplatesAndApkRepo(true);
+      toast(!item.isApproved ? `Đã phê duyệt "${item.name}"` : `Đã thu hồi phê duyệt "${item.name}"`, 'success');
+    });
+  });
+
+  listBox.querySelectorAll('.btn-tpl-toggle-auto').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const item = STATE.templates.find(x => x.id === btn.dataset.id);
+      if (!item) return;
+      await apiFetch('PUT', `/api/session-reset/templates/${encodeURIComponent(item.id)}`, {
+        autoResetAfterOrderCaptured: !item.autoResetAfterOrderCaptured
+      });
+      await loadTemplatesAndApkRepo(true);
+      toast(!item.autoResetAfterOrderCaptured
+        ? `Đã bật Tự động Reset 6 Bước sau khi bắt đơn cho "${item.name}"`
+        : `Đã tắt Tự động Reset sau đơn cho "${item.name}"`, 'info');
+    });
+  });
+
+  listBox.querySelectorAll('.btn-tpl-del').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      try {
+        await apiFetch('DELETE', `/api/session-reset/templates/${encodeURIComponent(btn.dataset.id)}`);
+        await loadTemplatesAndApkRepo(true);
+        toast('Đã xóa cấu hình', 'warn');
+      } catch (err) {
+        toast(`Không thể xóa: ${err.message}`, 'warn');
+      }
+    });
+  });
+}
+
+function wireTemplateDrawer() {
+  const drawer = document.getElementById('template-drawer');
+  const close = () => { if (drawer) drawer.hidden = true; };
+  document.getElementById('btn-template-drawer-close')?.addEventListener('click', close);
+  document.getElementById('btn-template-drawer-cancel')?.addEventListener('click', close);
+  drawer?.addEventListener('click', (e) => { if (e.target === drawer) close(); });
+
+  document.getElementById('btn-tpl-create-submit')?.addEventListener('click', async () => {
+    const name = document.getElementById('tpl-name-input')?.value.trim() || '';
+    const targetPackagesCsv = document.getElementById('tpl-packages-input')?.value.trim() || 'com.shopee.vn';
+    const locale = document.getElementById('tpl-locale-input')?.value.trim() || 'vi-VN';
+    const rotateSsaidAndGaid = Boolean(document.getElementById('tpl-rotate-ids-cb')?.checked);
+    const autoResetAfterOrderCaptured = Boolean(document.getElementById('tpl-auto-reset-cb')?.checked);
+    const isApproved = Boolean(document.getElementById('tpl-approved-cb')?.checked);
+
+    if (!name) {
+      toast('Vui lòng nhập tên Cấu hình thiết bị!', 'warn');
+      return;
+    }
+
+    try {
+      await apiPost('/api/session-reset/templates', {
+        name,
+        targetPackagesCsv,
+        locale,
+        rotateSsaidAndGaid,
+        clearWebViewAndClipboard: true,
+        autoResetAfterOrderCaptured,
+        isApproved
+      });
+      document.getElementById('tpl-name-input').value = '';
+      await loadTemplatesAndApkRepo(true);
+      toast(`Đã lưu cấu hình "${name}"`, 'success');
+    } catch (err) {
+      toast(`Lỗi tạo cấu hình: ${err.message}`, 'error');
+    }
+  });
+}
 
 async function apiFetch(method, path, body) {
   const opts = {

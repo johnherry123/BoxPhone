@@ -116,6 +116,140 @@ public sealed class Socks5HandshakeTests
         target!.Port.Should().Be(port);
     }
 
+    [Fact]
+    public async Task HevFwdUdp_InterleavedQuic443AndHttps65AndAaaa28_KeepsSessionAlive_AndSuppressesQuicAndIpv6()
+    {
+        const string serial = "FWD-UDP-MUX-001";
+        var killSwitch = new BoxPhone.Networking.KillSwitch.HardKillSwitch(
+            TestLoggerFactory.Create<BoxPhone.Networking.KillSwitch.HardKillSwitch>());
+        killSwitch.EnsureDeviceRegistered(serial);
+        killSwitch.Release(serial);
+
+        var upstream = Substitute.For<IUpstreamProxy>();
+        upstream.Type.Returns(ProxyType.ExternalHttp);
+
+        using var tmp = new TcpListener(IPAddress.Loopback, 0);
+        tmp.Start();
+        int freePort = ((IPEndPoint)tmp.LocalEndpoint).Port;
+        tmp.Stop();
+
+        await using var bridge = new Socks5TunnelBridge(
+            TestLoggerFactory.Create<Socks5TunnelBridge>(),
+            upstream,
+            killSwitch,
+            serial,
+            freePort);
+        await bridge.StartAsync();
+
+        try
+        {
+            using var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, freePort);
+            var stream = client.GetStream();
+
+            // 1. Open hev-socks5-tunnel FWD_UDP session (CMD = 0x05)
+            byte[] hs = [0x05, 0x01, 0x00, 0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
+            await stream.WriteAsync(hs);
+            await stream.FlushAsync();
+
+            byte[] hsReply = new byte[12]; // 2B method + 10B CMD reply
+            await stream.ReadExactlyAsync(hsReply);
+            hsReply[0].Should().Be(0x05);
+            hsReply[3].Should().Be(0x00);
+
+            // 2. Send a QUIC UDP packet (dstPort = 443) FIRST on the multiplexed FWD_UDP stream —
+            //    bridge MUST NOT close the stream!
+            byte[] quicFrame = WrapHevUdpIpv4Frame("142.250.199.14", 443, [0xC3, 0x00, 0x00, 0x01, 0x08]);
+            await stream.WriteAsync(quicFrame);
+
+            // 3. Immediately send QTYPE=65 (HTTPS / ALPN h3) & QTYPE=28 (AAAA) DNS queries on the SAME stream!
+            byte[] httpsQuery = BuildDnsQueryPacket(0x1234, "play.googleapis.com", qtype: 65);
+            byte[] aaaaQuery  = BuildDnsQueryPacket(0x5678, "edgedl.me.gvt1.com",  qtype: 28);
+            await stream.WriteAsync(WrapHevUdpIpv4Frame("8.8.8.8", 53, httpsQuery));
+            await stream.WriteAsync(WrapHevUdpIpv4Frame("8.8.8.8", 53, aaaaQuery));
+            await stream.FlushAsync();
+
+            using var readCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            byte[] reply1 = await ReadHevUdpIpv4PayloadAsync(stream, readCts.Token);
+            byte[] reply2 = await ReadHevUdpIpv4PayloadAsync(stream, readCts.Token);
+
+            var byTxId = new Dictionary<int, byte[]>
+            {
+                [(reply1[0] << 8) | reply1[1]] = reply1,
+                [(reply2[0] << 8) | reply2[1]] = reply2
+            };
+
+            byTxId.Should().ContainKey(0x1234);
+            byTxId.Should().ContainKey(0x5678);
+
+            // Both must be QR=1, RCODE=0 (NOERROR), ANCOUNT=0, and ZERO upstream sockets opened!
+            (byTxId[0x1234][2] & 0x80).Should().NotBe(0);
+            (byTxId[0x1234][3] & 0x0F).Should().Be(0);
+            ((byTxId[0x1234][6] << 8) | byTxId[0x1234][7]).Should().Be(0);
+
+            (byTxId[0x5678][2] & 0x80).Should().NotBe(0);
+            (byTxId[0x5678][3] & 0x0F).Should().Be(0);
+            ((byTxId[0x5678][6] << 8) | byTxId[0x5678][7]).Should().Be(0);
+
+            await upstream.DidNotReceive().ConnectUpstreamAsync(
+                Arg.Any<string>(), Arg.Any<int>(), Arg.Any<CancellationToken>());
+        }
+        finally
+        {
+            await bridge.StopAsync();
+        }
+    }
+
+    private static byte[] BuildDnsQueryPacket(ushort txId, string domain, ushort qtype)
+    {
+        var bytes = new List<byte>
+        {
+            (byte)(txId >> 8), (byte)txId,
+            0x01, 0x00, // RD=1
+            0x00, 0x01, // QDCOUNT=1
+            0x00, 0x00,
+            0x00, 0x00,
+            0x00, 0x00
+        };
+        foreach (string label in domain.Split('.'))
+        {
+            byte[] lb = Encoding.ASCII.GetBytes(label);
+            bytes.Add((byte)lb.Length);
+            bytes.AddRange(lb);
+        }
+        bytes.Add(0x00);
+        bytes.Add((byte)(qtype >> 8));
+        bytes.Add((byte)qtype);
+        bytes.Add(0x00);
+        bytes.Add(0x01); // IN
+        return [.. bytes];
+    }
+
+    private static byte[] WrapHevUdpIpv4Frame(string dstIp, int dstPort, byte[] payload)
+    {
+        byte[] ip = IPAddress.Parse(dstIp).GetAddressBytes();
+        byte[] frame = new byte[10 + payload.Length];
+        frame[0] = (byte)(payload.Length >> 8);
+        frame[1] = (byte)payload.Length;
+        frame[2] = 10;   // hdrlen = 3 + 7 (IPv4 addr)
+        frame[3] = 0x01; // ATYP = IPv4
+        Buffer.BlockCopy(ip, 0, frame, 4, 4);
+        frame[8] = (byte)(dstPort >> 8);
+        frame[9] = (byte)dstPort;
+        Buffer.BlockCopy(payload, 0, frame, 10, payload.Length);
+        return frame;
+    }
+
+    private static async Task<byte[]> ReadHevUdpIpv4PayloadAsync(NetworkStream stream, CancellationToken ct)
+    {
+        byte[] hdr = new byte[10];
+        await stream.ReadExactlyAsync(hdr, ct);
+        int len = (hdr[0] << 8) | hdr[1];
+        byte[] payload = new byte[len];
+        await stream.ReadExactlyAsync(payload, ct);
+        return payload;
+    }
+
     // -----------------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------------

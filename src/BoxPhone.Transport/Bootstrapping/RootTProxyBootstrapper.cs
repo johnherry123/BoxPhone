@@ -1,6 +1,21 @@
 // ===========================================================================
-// BoxPhone.Transport.Bootstrapping — Root TProxy Bootstrapper
-// Production-grade network isolation using kernel iptables TPROXY.
+// BoxPhone.Transport.Bootstrapping — Root Kernel Redirect Bootstrapper
+//
+// Production-grade Zero-VPN network isolation on rooted Android (KernelSU /
+// APatch / Magisk) when BOTH Wi-Fi and Mobile Data are completely disabled:
+//   • Runs sing-box (/data/local/tmp/sing-box) under dedicated GID 23333 so
+//     outbound sockets bypass iptables via `-m owner --gid-owner 23333 -j RETURN`
+//     (100% loop-free).
+//   • Uses `redirect` inbound on 127.0.0.1:10888 (works on 100% of Stock
+//     Samsung Note 9 / Exynos / Snapdragon kernels without needing xt_TPROXY)
+//     + DNS inbound on 127.0.0.1:10853, routed to SOCKS5 127.0.0.1:10800
+//     (`udp_over_tcp: true` over `adb reverse` to PC).
+//   • Creates internal dummy interface `bp0` (10.254.0.1/30) as default route
+//     so the Linux kernel never fails connect() with ENETUNREACH when wlan0
+//     and rmnet0 are down.
+//   • Rejects all non-DNS UDP in filter OUTPUT (`icmp-port-unreachable`) so
+//     Shopee / TikTok QUIC (HTTP/3) immediately falls back to TCP TLS 443
+//     with zero UDP leakage.
 // ===========================================================================
 using BoxPhone.Shared.Abstractions;
 using BoxPhone.Transport.Adb;
@@ -11,16 +26,21 @@ using Microsoft.Extensions.Logging;
 namespace BoxPhone.Transport.Bootstrapping;
 
 /// <summary>
-/// Bootstraps network via iptables TPROXY redirect on rooted Android devices.
-/// Does NOT use VpnService, does NOT install APK, does NOT create tun0 interface.
-/// Requires: root access (KernelSU, APatch, Magisk), sing-box or hev-socks5-tunnel binary.
+/// Bootstraps transparent kernel iptables REDIRECT + sing-box tunnel on rooted Android devices.
+/// Does NOT use VpnService, does NOT install any APK, and does NOT expose a <c>tun0</c> / <c>TRANSPORT_VPN</c> flag.
 /// </summary>
 public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
 {
     private readonly AdbSmartSocketClient _adb;
-    private readonly ILogger _log;
-    private const string BinaryPath = "/data/local/tmp/bp_socks5_tunnel";
-    private const string ReadyMarker = "/data/local/tmp/.bp_tproxy_v1";
+    private readonly ILogger              _log;
+
+    private const string BinaryPath  = "/data/local/tmp/sing-box";
+    private const string ConfigPath  = "/data/local/tmp/sing-box.json";
+    private const string ReadyMarker = "/data/local/tmp/.bp_singbox_redirect_v2";
+    private const int    BypassGid   = 23333;
+    private const int    RedirPort   = 10888;
+    private const int    DnsPort     = 10853;
+    private const int    SocksPort   = 10800;
 
     public string StrategyName => "RootTProxy";
 
@@ -32,107 +52,206 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
 
     public async ValueTask<bool> EnsureTunnelAsync(string serial, CancellationToken ct = default)
     {
-        // 1. Disable WiFi and mobile data
-        await _adb.ShellCommandAsync(serial,
-            "svc wifi disable; svc data disable; settings put global http_proxy :0", ct);
+        // 1. Force disable Wi-Fi + Mobile Data and clear any leftover Android global http_proxy
+        await _adb.ShellCommandAsync(
+            serial,
+            "cmd wifi set-wifi-enabled disabled 2>/dev/null; svc wifi disable; svc data disable; " +
+            "settings put global http_proxy :0; settings delete global http_proxy 2>/dev/null; " +
+            "settings delete global global_http_proxy_host 2>/dev/null; settings delete global global_http_proxy_port 2>/dev/null",
+            ct);
 
-        // 2. Check if TProxy is already active
-        string check = await _adb.ShellCommandAsync(serial,
-            $"[ -f {ReadyMarker} ] && iptables -t mangle -L BP_TPROXY 2>/dev/null | grep -q TPROXY && echo BP_TPROXY_ACTIVE", ct);
-        if (check.Contains("BP_TPROXY_ACTIVE", StringComparison.Ordinal))
+        // 2. Fast check if sing-box + bp0 dummy route + iptables REDIRECT + UDP filter are already active
+        string check = await _adb.ShellCommandAsync(
+            serial,
+            $"[ -f {ReadyMarker} ] && " +
+            $"su -c 'pgrep -f {BinaryPath} >/dev/null 2>&1 && " +
+            $"ip addr show bp0 2>/dev/null | grep -q 10.254.0.1 && " +
+            $"iptables -t nat -L BP_NAT_OUT -n 2>/dev/null | grep -q {RedirPort} && " +
+            $"iptables -t filter -L BP_FLT_OUT -n 2>/dev/null | grep -q REJECT' && " +
+            "echo BP_SINGBOX_ACTIVE",
+            ct);
+
+        if (check.Contains("BP_SINGBOX_ACTIVE", StringComparison.Ordinal))
         {
-            _log.LogDebug("[{S}] TProxy already active, skipping setup.", serial);
+            _log.LogDebug("[{S}] Root sing-box REDIRECT tunnel already active, skipping re-init.", serial);
             return true;
         }
 
-        // 3. Check root access
-        string whoami = await _adb.ShellCommandAsync(serial, "su -c 'whoami' 2>/dev/null || echo NO_ROOT", ct);
-        if (!whoami.Contains("root", StringComparison.OrdinalIgnoreCase))
+        // 3. Verify root access (KernelSU / APatch / Magisk)
+        string rootCheck = await _adb.ShellCommandAsync(
+            serial,
+            "su -c 'id -u' 2>/dev/null || echo NO_ROOT",
+            ct);
+        if (!rootCheck.Trim().Split('\n', '\r').Any(l => l.Trim() == "0"))
         {
-            _log.LogWarning("[{S}] Root access not available — cannot use TProxy strategy.", serial);
+            _log.LogWarning("[{S}] Root access unavailable — refusing unrooted tunnel in RootTProxyBootstrapper.", serial);
             return false;
         }
 
-        // 4. Push hev-socks5-tunnel binary if not present
-        string binaryCheck = await _adb.ShellCommandAsync(serial,
-            $"[ -x {BinaryPath} ] && echo BINARY_EXISTS", ct);
+        // 4. Push sing-box binary to /data/local/tmp/sing-box if not yet present on device
+        string binaryCheck = await _adb.ShellCommandAsync(
+            serial,
+            $"su -c '[ -x {BinaryPath} ] && echo BINARY_EXISTS'",
+            ct);
+
         if (!binaryCheck.Contains("BINARY_EXISTS", StringComparison.Ordinal))
         {
-            // Look for bundled binary
-            string[] candidates = [
-                Path.Combine(AppContext.BaseDirectory, "tools", "hev-socks5-tunnel"),
-                Path.Combine(Directory.GetCurrentDirectory(), "tools", "hev-socks5-tunnel")
+            string[] candidates =
+            [
+                Path.Combine(AppContext.BaseDirectory, "tools", "sing-box"),
+                Path.Combine(AppContext.BaseDirectory, "tools", "sing-box-android-arm64"),
+                Path.Combine(Directory.GetCurrentDirectory(), "tools", "sing-box"),
+                Path.Combine(Directory.GetCurrentDirectory(), "tools", "sing-box-android-arm64"),
+                Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "tools", "sing-box"))
             ];
+
             string? binaryFile = candidates.FirstOrDefault(File.Exists);
             if (binaryFile is null)
             {
-                _log.LogWarning("[{S}] hev-socks5-tunnel binary not found in tools/.", serial);
+                _log.LogError("[{S}] Missing sing-box binary in tools/ (and not found at {Path} on device).", serial, BinaryPath);
                 return false;
             }
+
             byte[] binaryBytes = await File.ReadAllBytesAsync(binaryFile, ct);
             await _adb.PushFileAsync(serial, binaryBytes, BinaryPath, 0x1ED, ct); // 0755
-            await _adb.ShellCommandAsync(serial, $"chmod 755 {BinaryPath}", ct);
+            await _adb.ShellCommandAsync(serial, $"su -c 'chown 0:{BypassGid} {BinaryPath} 2>/dev/null; chmod 755 {BinaryPath}'", ct);
         }
 
-        // 5. Write config and start tunnel + iptables TPROXY
-        string config = """
-        [Main]
-        log-level = warn
-        
-        [Socks5]
-        port = 10800
-        address = 127.0.0.1
-        udp = tcp
-        
-        [DNS]
-        port = 10853
-        address = 127.0.0.1
-        """;
-        string configPath = "/data/local/tmp/bp_tunnel.yml";
-        byte[] configBytes = System.Text.Encoding.UTF8.GetBytes(config);
-        await _adb.PushFileAsync(serial, configBytes, configPath, 0x1A4, ct);
+        // 5. Push canonical sing-box JSON configuration:
+        //    - redirect inbound 127.0.0.1:10888 (Stock Kernel compatible, zero xt_TPROXY dependency)
+        //    - DNS inbound 127.0.0.1:10853 hijacked over remote TCP DNS through socks-out
+        //    - socks5 outbound 127.0.0.1:10800 with udp_over_tcp: true (adb reverse to PC Socks5TunnelBridge)
+        string singBoxJson = BuildSingBoxConfigJson();
+        byte[] configBytes = Encoding.UTF8.GetBytes(singBoxJson);
+        await _adb.PushFileAsync(serial, configBytes, ConfigPath, 0x1A4, ct); // 0644
 
-        string setupScript = $"""
-        su -c '
-        # Kill existing instance
-        pkill -f {BinaryPath} 2>/dev/null
-        sleep 0.2
-        
-        # Start tunnel daemon
-        nohup {BinaryPath} {configPath} >/dev/null 2>&1 &
-        sleep 0.5
-        
-        # Setup iptables TPROXY rules
-        iptables -t mangle -N BP_TPROXY 2>/dev/null
-        iptables -t mangle -F BP_TPROXY
-        iptables -t mangle -A BP_TPROXY -d 127.0.0.0/8 -j RETURN
-        iptables -t mangle -A BP_TPROXY -d 10.0.0.0/8 -j RETURN
-        iptables -t mangle -A BP_TPROXY -d 192.168.0.0/16 -j RETURN
-        iptables -t mangle -A BP_TPROXY -p tcp -j TPROXY --on-port 10800 --tproxy-mark 0x1/0x1
-        iptables -t mangle -A BP_TPROXY -p udp -j TPROXY --on-port 10800 --tproxy-mark 0x1/0x1
-        
-        # Apply to PREROUTING
-        iptables -t mangle -D PREROUTING -j BP_TPROXY 2>/dev/null
-        iptables -t mangle -A PREROUTING -j BP_TPROXY
-        
-        # Policy routing for TPROXY
-        ip rule del fwmark 0x1 lookup 100 2>/dev/null
-        ip rule add fwmark 0x1 lookup 100
-        ip route replace local default dev lo table 100
-        
-        # Mark ready
-        touch {ReadyMarker}
-        echo TPROXY_SETUP_DONE
-        '
-        """;
+        // 6. Configure dummy route bp0, launch sing-box under GID 23333, and apply atomic iptables rules
+        string setupScript = BuildBootstrapRootScript();
+
         string result = await _adb.ShellCommandAsync(serial, setupScript, ct);
-        bool success = result.Contains("TPROXY_SETUP_DONE", StringComparison.Ordinal);
+        bool success = result.Contains("BP_SINGBOX_SETUP_DONE", StringComparison.Ordinal);
 
         if (success)
-            _log.LogInformation("[{S}] Root TProxy tunnel active (iptables TPROXY → 127.0.0.1:10800).", serial);
+            _log.LogInformation("[{S}] Root sing-box REDIRECT tunnel active (GID={Gid}, TCP->{Redir}, DNS->{Dns}, QUIC=REJECT, SOCKS5->127.0.0.1:{Socks}).",
+                serial, BypassGid, RedirPort, DnsPort, SocksPort);
         else
-            _log.LogWarning("[{S}] TProxy setup did not complete successfully.", serial);
+            _log.LogError("[{S}] Root sing-box REDIRECT setup failed: {Out}", serial, result);
 
         return success;
     }
+
+    internal static string BuildSingBoxConfigJson() => $$"""
+        {
+          "log": {
+            "level": "warn",
+            "timestamp": true
+          },
+          "dns": {
+            "servers": [
+              {
+                "tag": "remote-dns",
+                "address": "tcp://8.8.8.8",
+                "detour": "socks-out"
+              }
+            ],
+            "final": "remote-dns",
+            "strategy": "ipv4_only"
+          },
+          "inbounds": [
+            {
+              "type": "redirect",
+              "tag": "redir-in",
+              "listen": "127.0.0.1",
+              "listen_port": {{RedirPort}},
+              "sniff": true
+            },
+            {
+              "type": "direct",
+              "tag": "dns-in",
+              "listen": "127.0.0.1",
+              "listen_port": {{DnsPort}}
+            }
+          ],
+          "outbounds": [
+            {
+              "type": "socks",
+              "tag": "socks-out",
+              "server": "127.0.0.1",
+              "server_port": {{SocksPort}},
+              "version": "5",
+              "udp_over_tcp": true
+            },
+            {
+              "type": "dns",
+              "tag": "dns-out"
+            }
+          ],
+          "route": {
+            "rules": [
+              {
+                "inbound": ["dns-in"],
+                "outbound": "dns-out"
+              }
+            ],
+            "final": "socks-out"
+          }
+        }
+        """;
+
+    internal static string BuildBootstrapRootScript() => $$"""
+        su -c '
+        set -e
+        rm -f {{ReadyMarker}}
+        pkill -9 -f {{BinaryPath}} 2>/dev/null || true
+
+        # 1) Dummy interface + default route so connect() never fails with ENETUNREACH when wlan0 & rmnet0 are off
+        ip link add bp0 type dummy 2>/dev/null || true
+        ip link set bp0 up
+        ip addr replace 10.254.0.1/30 dev bp0 2>/dev/null || ip addr add 10.254.0.1/30 dev bp0 2>/dev/null || true
+        ip route replace default dev bp0
+        ip route replace default dev bp0 table local 2>/dev/null || true
+
+        # 2) Start sing-box under dedicated GID {{BypassGid}} to prevent OUTPUT routing loops
+        chmod 755 {{BinaryPath}}
+        chmod 644 {{ConfigPath}}
+        if su 0:{{BypassGid}} -c "true" >/dev/null 2>&1; then
+          su 0:{{BypassGid}} -c "nohup {{BinaryPath}} run -c {{ConfigPath}} >/data/local/tmp/sing-box.log 2>&1 &"
+        else
+          su -g {{BypassGid}} -c "nohup {{BinaryPath}} run -c {{ConfigPath}} >/data/local/tmp/sing-box.log 2>&1 &"
+        fi
+        sleep 0.4
+        pgrep -f {{BinaryPath}} >/dev/null 2>&1
+
+        # 3) iptables nat OUTPUT -> BP_NAT_OUT (bypass GID {{BypassGid}} & loopback, redirect TCP->{{RedirPort}}, DNS->{{DnsPort}})
+        iptables -t nat -N BP_NAT_OUT 2>/dev/null || true
+        iptables -t nat -F BP_NAT_OUT
+        iptables -t nat -A BP_NAT_OUT -m owner --gid-owner {{BypassGid}} -j RETURN
+        iptables -t nat -A BP_NAT_OUT -d 127.0.0.0/8 -j RETURN
+        iptables -t nat -A BP_NAT_OUT -p udp --dport 53 -j REDIRECT --to-ports {{DnsPort}}
+        iptables -t nat -A BP_NAT_OUT -p tcp --dport 53 -j REDIRECT --to-ports {{DnsPort}}
+        iptables -t nat -A BP_NAT_OUT -p tcp -j REDIRECT --to-ports {{RedirPort}}
+        while iptables -t nat -D OUTPUT -j BP_NAT_OUT 2>/dev/null; do :; done
+        iptables -t nat -I OUTPUT 1 -j BP_NAT_OUT
+
+        # 4) iptables filter OUTPUT -> BP_FLT_OUT (hard-reject all non-53 UDP so QUIC/HTTP3 falls back to TCP 443)
+        iptables -t filter -N BP_FLT_OUT 2>/dev/null || true
+        iptables -t filter -F BP_FLT_OUT
+        iptables -t filter -A BP_FLT_OUT -m owner --gid-owner {{BypassGid}} -j RETURN
+        iptables -t filter -A BP_FLT_OUT -d 127.0.0.0/8 -j RETURN
+        iptables -t filter -A BP_FLT_OUT -p udp ! --dport 53 -j REJECT --reject-with icmp-port-unreachable
+        while iptables -t filter -D OUTPUT -j BP_FLT_OUT 2>/dev/null; do :; done
+        iptables -t filter -I OUTPUT 1 -j BP_FLT_OUT
+
+        # 5) Block non-loopback IPv6 OUTPUT to prevent IPv6 leaks or stalls
+        ip6tables -t filter -N BP_FLT6_OUT 2>/dev/null || true
+        ip6tables -t filter -F BP_FLT6_OUT 2>/dev/null || true
+        ip6tables -t filter -A BP_FLT6_OUT -o lo -j RETURN 2>/dev/null || true
+        ip6tables -t filter -A BP_FLT6_OUT -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || true
+        while ip6tables -t filter -D OUTPUT -j BP_FLT6_OUT 2>/dev/null; do :; done
+        ip6tables -t filter -I OUTPUT 1 -j BP_FLT6_OUT 2>/dev/null || true
+
+        touch {{ReadyMarker}}
+        echo BP_SINGBOX_SETUP_DONE
+        '
+        """;
 }

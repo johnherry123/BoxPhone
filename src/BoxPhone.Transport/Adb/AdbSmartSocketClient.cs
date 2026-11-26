@@ -47,6 +47,44 @@ public sealed class AdbSmartSocketClient : IAsyncDisposable
         return ParseDeviceListFull(raw);
     }
 
+    /// <summary>Fast non-retrying TCP probe to check whether the local ADB daemon is listening.</summary>
+    public async ValueTask<bool> IsDaemonReachableAsync(int timeoutMs = 250, CancellationToken ct = default)
+    {
+        try
+        {
+            using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            probeCts.CancelAfter(timeoutMs);
+            using var sock = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
+            {
+                NoDelay = true
+            };
+            await sock.ConnectAsync(new IPEndPoint(IPAddress.Parse(_host), _port), probeCts.Token);
+            return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Asks the ADB daemon to reset any USB transports stuck in the "offline" state.</summary>
+    public async ValueTask ReconnectOfflineAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            await using var s = await OpenSessionAsync(ct);
+            _ = await s.ExecuteHostCommandAsync("host:reconnect-offline", ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _log.LogDebug("host:reconnect-offline non-fatal warning: {Msg}", ex.Message);
+        }
+    }
+
     /// <summary>Runs an adb shell command and returns all stdout as a string.</summary>
     public async ValueTask<string> ShellCommandAsync(string serial, string command,
                                                       CancellationToken ct)

@@ -43,11 +43,16 @@ public sealed class BoxPhoneDbContext : DbContext
 {
     public BoxPhoneDbContext(DbContextOptions<BoxPhoneDbContext> options) : base(options) { }
 
-    public DbSet<DeviceEntity>             Devices       => Set<DeviceEntity>();
-    public DbSet<ProxyProfileEntity>       ProxyProfiles => Set<ProxyProfileEntity>();
-    public DbSet<IpHistoryEntity>          IpHistory     => Set<IpHistoryEntity>();
-    public DbSet<WorkflowDefinitionEntity> Workflows     => Set<WorkflowDefinitionEntity>();
-    public DbSet<ShareLinkEntity>          ShareLinks    => Set<ShareLinkEntity>();
+    public DbSet<DeviceEntity>             Devices           => Set<DeviceEntity>();
+    public DbSet<ProxyProfileEntity>       ProxyProfiles     => Set<ProxyProfileEntity>();
+    public DbSet<IpHistoryEntity>          IpHistory         => Set<IpHistoryEntity>();
+    public DbSet<WorkflowDefinitionEntity> Workflows         => Set<WorkflowDefinitionEntity>();
+    public DbSet<ShareLinkEntity>          ShareLinks        => Set<ShareLinkEntity>();
+    public DbSet<ShopeeAccountEntity>           ShopeeAccounts           => Set<ShopeeAccountEntity>();
+    public DbSet<ShopeeOrderEntity>             ShopeeOrders             => Set<ShopeeOrderEntity>();
+    public DbSet<T3ReconcileTokenEntity>        T3ReconcileTokens        => Set<T3ReconcileTokenEntity>();
+    public DbSet<ApprovedProfileTemplateEntity> ApprovedProfileTemplates => Set<ApprovedProfileTemplateEntity>();
+    public DbSet<SessionResetAuditEntity>       SessionResetAudits       => Set<SessionResetAuditEntity>();
 
     protected override void OnModelCreating(ModelBuilder mb)
     {
@@ -76,6 +81,56 @@ public sealed class BoxPhoneDbContext : DbContext
         mb.Entity<ShareLinkEntity>(e =>
         {
             e.HasKey(s => s.Id);
+        });
+
+        mb.Entity<ShopeeAccountEntity>(e =>
+        {
+            e.HasKey(a => a.Id);
+            e.Property(a => a.Id).HasMaxLength(64);
+            e.Property(a => a.Username).HasMaxLength(128);
+            e.Property(a => a.AssignedDeviceSerial).HasMaxLength(64);
+            e.HasIndex(a => a.AssignedDeviceSerial);
+        });
+
+        mb.Entity<ShopeeOrderEntity>(e =>
+        {
+            e.HasKey(o => o.OrderSn);
+            e.Property(o => o.OrderSn).HasMaxLength(32);
+            e.Property(o => o.TrackingNumber).HasMaxLength(64);
+            e.Property(o => o.CarrierCode).HasMaxLength(16);
+            e.Property(o => o.DeviceSerial).HasMaxLength(64);
+            e.Property(o => o.AccountUsername).HasMaxLength(128);
+            e.Property(o => o.ExitProxyIp).HasMaxLength(64);
+            e.Property(o => o.OrderDateKey).HasMaxLength(16);
+            e.HasIndex(o => o.OrderSn).IsUnique();
+            e.HasIndex(o => new { o.OrderDateKey, o.Status, o.DeviceSerial });
+        });
+
+        mb.Entity<T3ReconcileTokenEntity>(e =>
+        {
+            e.HasKey(t => t.Id);
+            e.Property(t => t.Id).HasMaxLength(32);
+            e.Property(t => t.PartnerName).HasMaxLength(128);
+            e.Property(t => t.TokenHash).HasMaxLength(128);
+            e.Property(t => t.DateFilter).HasMaxLength(16);
+        });
+
+        mb.Entity<ApprovedProfileTemplateEntity>(e =>
+        {
+            e.HasKey(t => t.Id);
+            e.Property(t => t.Id).HasMaxLength(64);
+            e.Property(t => t.Name).HasMaxLength(128);
+            e.Property(t => t.TargetPackagesCsv).HasMaxLength(512);
+            e.Property(t => t.Locale).HasMaxLength(32);
+            e.Property(t => t.DefaultTimezone).HasMaxLength(64);
+        });
+
+        mb.Entity<SessionResetAuditEntity>(e =>
+        {
+            e.HasKey(a => a.Id);
+            e.Property(a => a.DeviceSerial).HasMaxLength(64);
+            e.Property(a => a.TemplateId).HasMaxLength(64);
+            e.HasIndex(a => new { a.DeviceSerial, a.StartedUtc });
         });
     }
 }

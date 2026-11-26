@@ -29,7 +29,10 @@ public sealed class DeviceFleetManager : IHostedService, IAsyncDisposable
     private readonly DeviceActorSupervisor          _supervisor;
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DeviceActor>
-        _actors = new();
+        _actors = new(StringComparer.OrdinalIgnoreCase);
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte>
+        _connecting = new(StringComparer.OrdinalIgnoreCase);
 
     private CancellationTokenSource? _cts;
     private Task?                    _watchTask;
@@ -93,11 +96,14 @@ public sealed class DeviceFleetManager : IHostedService, IAsyncDisposable
                 IReadOnlyList<string> current = await _transportFactory.GetConnectedSerialsAsync(ct);
                 var currentSet = new HashSet<string>(current, StringComparer.OrdinalIgnoreCase);
 
-                // New devices (plugged in)
-                foreach (string serial in currentSet.Except(knownSerials))
+                // New devices (plugged in, or recovering from an earlier transient connect error)
+                foreach (string serial in currentSet)
                 {
-                    _log.LogInformation("[Fleet] New device detected: {Serial}", serial);
-                    _ = Task.Run(() => OnDeviceConnectedAsync(serial, ct), ct);
+                    if (!_actors.ContainsKey(serial) && _connecting.TryAdd(serial, 0))
+                    {
+                        _log.LogInformation("[Fleet] New device detected: {Serial}", serial);
+                        _ = Task.Run(() => OnDeviceConnectedAsync(serial, ct), ct);
+                    }
                 }
 
                 // Removed devices (unplugged)
@@ -108,7 +114,11 @@ public sealed class DeviceFleetManager : IHostedService, IAsyncDisposable
                 }
 
                 knownSerials.Clear();
-                foreach (var s in currentSet) knownSerials.Add(s);
+                foreach (var s in currentSet)
+                {
+                    if (_actors.ContainsKey(s) || _connecting.ContainsKey(s))
+                        knownSerials.Add(s);
+                }
 
                 await Task.Delay(500, ct);
             }
@@ -151,6 +161,11 @@ public sealed class DeviceFleetManager : IHostedService, IAsyncDisposable
         catch (Exception ex)
         {
             _log.LogError(ex, "[Fleet] Failed to start actor for {Serial}.", serial);
+            try { await Task.Delay(1_500, ct); } catch { }
+        }
+        finally
+        {
+            _connecting.TryRemove(serial, out _);
         }
     }
 

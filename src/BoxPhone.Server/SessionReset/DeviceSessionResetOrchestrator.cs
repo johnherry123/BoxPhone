@@ -1,0 +1,1003 @@
+// ===========================================================================
+// BoxPhone.Server.SessionReset — DeviceSessionResetOrchestrator
+//
+// Deterministic 6-Step Session Transition & Anti-Detection Reset Pipeline:
+//   Step 1: Finalize last order, stop DeviceActor workflow (ResettingSession),
+//           force-stop session apps, and immediately ENGAGE HardKillSwitch.
+//   Step 2: Rotate proxy IP on PC, verify via IpMetadataProbe + AsnValidator
+//           (NewIp != OldIp, NewIp != PcRealWanIp, hosting == false, fleet-unique).
+//           KEEP HardKillSwitch LOCKED throughout Steps 2, 3, and 4.
+//   Step 3: Enforce ApprovedProfileTemplateEntity (IsApproved == true),
+//           uninstall previous session packages, clear external data/cache/clipboard,
+//           rotate SSAID/GAID while preserving hardware properties, sync Timezone & Locale.
+//   Step 4: Push single/split APKs from tools/apks/{pkg}/ over USB and install via
+//           pm install-create -r -i "com.android.vending" -> install-write -> install-commit,
+//           verifying installer=com.android.vending and cleaning temp files.
+//   Step 5: Release HardKillSwitch, verify RootTProxyBootstrapper tunnel, verify in-device
+//           egress IP matches NewIp, launch each app, verify pidof alive after 4000ms,
+//           and verify H264FrameDecoder frame color StdDev (not solid black/white hung screen).
+//           On any failure -> immediately re-engage HardKillSwitch and mark Actor Faulted.
+//   Step 6: Return to ready home screen, persist SessionResetAuditEntity, transition
+//           DeviceActor to Ready, and broadcast READY FOR NEXT SESSION (Step 6/6).
+// ===========================================================================
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.EntityFrameworkCore;
+using BoxPhone.Networking.KillSwitch;
+using BoxPhone.Networking.Upstream;
+using BoxPhone.Runtime.Actors;
+using BoxPhone.Runtime.Vision;
+using BoxPhone.Server.Hubs;
+using BoxPhone.Server.Orders;
+using BoxPhone.Server.Persistence;
+using BoxPhone.Server.Persistence.Entities;
+using BoxPhone.Server.Services;
+using BoxPhone.Shared.Abstractions;
+
+namespace BoxPhone.Server.SessionReset;
+
+public sealed record SessionResetProgressDto(
+    string         Serial,
+    int            Step,
+    int            TotalSteps,
+    string         StepTitle,
+    string         Status,
+    bool           KillSwitchLocked,
+    string         OldIp,
+    string         NewIp,
+    string         NewIsp,
+    bool           ReadyForNextSession,
+    string         Message,
+    DateTimeOffset UpdatedUtc);
+
+public sealed record SessionResetRequest(
+    string? TemplateId            = null,
+    string? TriggerSource         = "Manual",
+    string? FinalOrderSnOrText    = null,
+    string? NextShopeeUsername    = null,
+    bool    ClearPreviousAccount  = true);
+
+public sealed record SessionResetOutcome(
+    bool                   Success,
+    string                 Serial,
+    int                    CompletedSteps,
+    int                    FailedStep,
+    string                 OldIp,
+    string                 NewIp,
+    string                 NewIsp,
+    string                 SyncedTimezone,
+    IReadOnlyList<string>  ReinstalledPackages,
+    bool                   KillSwitchLocked,
+    bool                   ReadyForNextSession,
+    long                   DurationMs,
+    string                 Message);
+
+public interface ISessionResetHardwareOperations
+{
+    ValueTask<string> ExecuteShellAsync(string serial, string command, CancellationToken ct);
+    ValueTask PushFileAsync(string serial, string remotePath, byte[] data, string unixOctalMode, CancellationToken ct);
+    Task<bool> EnsureUsbTunnelAsync(string serial, CancellationToken ct);
+    IReadOnlyList<(string FileName, byte[] Bytes)> ResolvePackageApks(string packageName);
+    Task<double?> MeasureFrameColorStdDevAsync(string serial, CancellationToken ct);
+}
+
+internal sealed class AdbSessionResetHardwareOperations(
+    PcUsbNetworkCoordinator netCoordinator,
+    IConfiguration?         config) : ISessionResetHardwareOperations
+{
+    public ValueTask<string> ExecuteShellAsync(string serial, string command, CancellationToken ct)
+    {
+        var adb = ScrcpyControlRegistry.SharedAdb
+            ?? throw new InvalidOperationException("ADB kết nối thiết bị chưa sẵn sàng.");
+        return adb.ShellCommandAsync(serial, command, ct);
+    }
+
+    public ValueTask PushFileAsync(string serial, string remotePath, byte[] data, string unixOctalMode, CancellationToken ct)
+    {
+        var adb = ScrcpyControlRegistry.SharedAdb
+            ?? throw new InvalidOperationException("ADB kết nối thiết bị chưa sẵn sàng.");
+        int permissions = Convert.ToInt32(string.IsNullOrWhiteSpace(unixOctalMode) ? "0644" : unixOctalMode, 8);
+        return adb.PushFileAsync(serial, data, remotePath, permissions, ct);
+    }
+
+    public Task<bool> EnsureUsbTunnelAsync(string serial, CancellationToken ct)
+    {
+        var adb = ScrcpyControlRegistry.SharedAdb;
+        if (adb is null) return Task.FromResult(false);
+        return netCoordinator.EnsureUsbCableTunnelAsync(adb, serial, ct);
+    }
+
+    public IReadOnlyList<(string FileName, byte[] Bytes)> ResolvePackageApks(string packageName)
+    {
+        string safePkg = SanitizePackageName(packageName);
+        if (string.IsNullOrWhiteSpace(safePkg))
+            return Array.Empty<(string, byte[])>();
+
+        foreach (string root in EnumerateApkRoots(config))
+        {
+            string pkgDir = Path.Combine(root, safePkg);
+            if (Directory.Exists(pkgDir))
+            {
+                var files = Directory.GetFiles(pkgDir, "*.apk", SearchOption.TopDirectoryOnly)
+                    .OrderBy(f => Path.GetFileName(f).StartsWith("base", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                    .ThenBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
+                    .Select(f => (Path.GetFileName(f), File.ReadAllBytes(f)))
+                    .Where(x => x.Item2.Length > 0)
+                    .ToList();
+                if (files.Count > 0) return files;
+            }
+
+            string singleApk = Path.Combine(root, $"{safePkg}.apk");
+            if (File.Exists(singleApk))
+            {
+                byte[] bytes = File.ReadAllBytes(singleApk);
+                if (bytes.Length > 0)
+                    return [("base.apk", bytes)];
+            }
+        }
+
+        return Array.Empty<(string, byte[])>();
+    }
+
+    public async Task<double?> MeasureFrameColorStdDevAsync(string serial, CancellationToken ct)
+    {
+        if (DecoderRegistry.TryGet(serial, out var decoder) && decoder is not null)
+        {
+            double? decodedStdDev = decoder.TryComputeLatestFrameColorStdDev();
+            if (decodedStdDev.HasValue)
+                return decodedStdDev.Value;
+        }
+
+        if (ScrcpyControlRegistry.SharedAdb is { } adb)
+        {
+            try
+            {
+                using var capCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                capCts.CancelAfter(8_000);
+                byte[] png = await adb.ExecBinaryCommandAsync(serial, "screencap -p", capCts.Token);
+                return H264FrameDecoder.ComputeImageColorStdDev(png);
+            }
+            catch { }
+        }
+
+        return null;
+    }
+
+    internal static IEnumerable<string> EnumerateApkRoots(IConfiguration? config)
+    {
+        string? configured = config?["BoxPhone:ApkRepositoryPath"];
+        if (!string.IsNullOrWhiteSpace(configured))
+            yield return configured;
+
+        yield return Path.Combine(Directory.GetCurrentDirectory(), "tools", "apks");
+        yield return Path.Combine(AppContext.BaseDirectory, "tools", "apks");
+
+        var parent = Directory.GetParent(Directory.GetCurrentDirectory())?.Parent;
+        if (parent is not null)
+            yield return Path.Combine(parent.FullName, "tools", "apks");
+    }
+
+    internal static string SanitizePackageName(string raw)
+        => new(raw.Trim().Where(c => char.IsLetterOrDigit(c) || c is '.' or '_').ToArray());
+}
+
+public sealed partial class DeviceSessionResetOrchestrator
+{
+    public const string DefaultApprovedTemplateId = "tpl-shopee-vn-default";
+    public const double MinHealthyFrameColorStdDev = 3.5;
+
+    [GeneratedRegex(@"\[(\d+)\]|\b(\d+)\b", RegexOptions.CultureInvariant)]
+    private static partial Regex SessionIdRegex();
+
+    [GeneratedRegex(@"\b(?:\d{1,3}\.){3}\d{1,3}\b", RegexOptions.CultureInvariant)]
+    private static partial Regex Ipv4Regex();
+
+    private readonly IServiceScopeFactory                    _scopeFactory;
+    private readonly HardKillSwitch                          _killSwitch;
+    private readonly DeviceActorSupervisor                   _supervisor;
+    private readonly PcUsbNetworkCoordinator                 _netCoordinator;
+    private readonly IUpstreamProxyFactory                   _proxyFactory;
+    private readonly ISessionResetHardwareOperations         _hw;
+    private readonly IHubContext<TelemetryHub>?              _hub;
+    private readonly ILogger<DeviceSessionResetOrchestrator> _log;
+    private readonly int                                     _appLaunchVerifyDelayMs;
+    private readonly Func<CancellationToken, Task<string>>?  _pcWanIpOverride;
+    private readonly Action<int, KillSwitchState>?           _stepInvariantObserver;
+
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _deviceGates
+        = new(StringComparer.OrdinalIgnoreCase);
+
+    private readonly ConcurrentDictionary<string, SessionResetProgressDto> _latestProgress
+        = new(StringComparer.OrdinalIgnoreCase);
+
+    public DeviceSessionResetOrchestrator(
+        IServiceScopeFactory                    scopeFactory,
+        HardKillSwitch                          killSwitch,
+        DeviceActorSupervisor                   supervisor,
+        PcUsbNetworkCoordinator                 netCoordinator,
+        ILogger<DeviceSessionResetOrchestrator> log,
+        IHubContext<TelemetryHub>?              hub    = null,
+        IConfiguration?                         config = null)
+    {
+        _scopeFactory           = scopeFactory;
+        _killSwitch             = killSwitch;
+        _supervisor             = supervisor;
+        _netCoordinator         = netCoordinator;
+        _proxyFactory           = netCoordinator.ProxyFactory;
+        _hw                     = new AdbSessionResetHardwareOperations(netCoordinator, config);
+        _hub                    = hub;
+        _log                    = log;
+        _appLaunchVerifyDelayMs = 4_000;
+    }
+
+    internal DeviceSessionResetOrchestrator(
+        IServiceScopeFactory                    scopeFactory,
+        HardKillSwitch                          killSwitch,
+        DeviceActorSupervisor                   supervisor,
+        PcUsbNetworkCoordinator                 netCoordinator,
+        IUpstreamProxyFactory                   proxyFactory,
+        ISessionResetHardwareOperations         hardwareOperations,
+        ILogger<DeviceSessionResetOrchestrator> log,
+        int                                     appLaunchVerifyDelayMs = 4_000,
+        Func<CancellationToken, Task<string>>?  pcWanIpOverride        = null,
+        Action<int, KillSwitchState>?           stepInvariantObserver  = null,
+        IHubContext<TelemetryHub>?              hub                    = null)
+    {
+        _scopeFactory           = scopeFactory;
+        _killSwitch             = killSwitch;
+        _supervisor             = supervisor;
+        _netCoordinator         = netCoordinator;
+        _proxyFactory           = proxyFactory;
+        _hw                     = hardwareOperations;
+        _log                    = log;
+        _appLaunchVerifyDelayMs = Math.Max(0, appLaunchVerifyDelayMs);
+        _pcWanIpOverride        = pcWanIpOverride;
+        _stepInvariantObserver  = stepInvariantObserver;
+        _hub                    = hub;
+    }
+
+    public SessionResetProgressDto? GetLatestProgress(string serial)
+        => _latestProgress.TryGetValue(serial, out var p) ? p : null;
+
+    public IReadOnlyList<SessionResetProgressDto> GetAllProgress()
+        => _latestProgress.Values.OrderBy(x => x.Serial, StringComparer.OrdinalIgnoreCase).ToList();
+
+    public IReadOnlyList<object> ListAvailableApkPackages(IConfiguration? config = null)
+    {
+        var result = new Dictionary<string, (string Path, List<string> Files)>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (string root in AdbSessionResetHardwareOperations.EnumerateApkRoots(config))
+        {
+            if (!Directory.Exists(root)) continue;
+
+            foreach (string dir in Directory.GetDirectories(root))
+            {
+                string pkg = Path.GetFileName(dir);
+                var apks = Directory.GetFiles(dir, "*.apk", SearchOption.TopDirectoryOnly)
+                    .Select(Path.GetFileName)
+                    .Where(n => !string.IsNullOrWhiteSpace(n))
+                    .Cast<string>()
+                    .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                if (!result.ContainsKey(pkg))
+                    result[pkg] = (dir, apks);
+            }
+
+            foreach (string apkFile in Directory.GetFiles(root, "*.apk", SearchOption.TopDirectoryOnly))
+            {
+                string pkg = Path.GetFileNameWithoutExtension(apkFile);
+                if (!result.ContainsKey(pkg))
+                    result[pkg] = (root, [Path.GetFileName(apkFile)]);
+            }
+        }
+
+        return result
+            .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(kv => (object)new
+            {
+                packageName = kv.Key,
+                apkCount    = kv.Value.Files.Count,
+                files       = kv.Value.Files,
+                ready       = kv.Value.Files.Count > 0,
+                folderPath  = kv.Value.Path
+            })
+            .ToList();
+    }
+
+    public async Task<SessionResetOutcome> ExecuteResetAsync(
+        string               serial,
+        SessionResetRequest? request = null,
+        CancellationToken    ct      = default)
+    {
+        if (string.IsNullOrWhiteSpace(serial))
+            throw new ArgumentException("Device serial is required.", nameof(serial));
+
+        serial = serial.Trim();
+        request ??= new SessionResetRequest();
+
+        var gate = _deviceGates.GetOrAdd(serial, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            return await ExecutePipelineCoreAsync(serial, request, ct);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async Task<SessionResetOutcome> ExecutePipelineCoreAsync(
+        string              serial,
+        SessionResetRequest request,
+        CancellationToken   ct)
+    {
+        var startedUtc = DateTimeOffset.UtcNow;
+        var sw         = Stopwatch.StartNew();
+
+        int    currentStep    = 1;
+        string oldIp          = string.Empty;
+        string newIp          = string.Empty;
+        string newIsp         = string.Empty;
+        string syncedTimezone = string.Empty;
+        string templateId     = request.TemplateId ?? string.Empty;
+        string templateName   = string.Empty;
+        string? finalizedSn   = null;
+        bool installerVerified   = false;
+        bool inDeviceIpVerified  = false;
+        bool appAndFrameVerified = false;
+        var  reinstalledPackages = new List<string>();
+
+        DeviceActor? actor = _supervisor.TryGet(serial, out var rawActor) ? rawActor as DeviceActor : null;
+
+        try
+        {
+            // =================================================================
+            // STEP 1/6 — Finalize session, stop Actor, force-stop apps, ENGAGE HardKillSwitch
+            // =================================================================
+            currentStep = 1;
+            _killSwitch.EnsureDeviceRegistered(serial);
+            _killSwitch.Engage(serial, KillReason.IpRotationInProgress);
+
+            if (!string.IsNullOrWhiteSpace(request.FinalOrderSnOrText))
+            {
+                using var capScope = _scopeFactory.CreateScope();
+                var capture = capScope.ServiceProvider.GetService<OrderCaptureCoordinator>();
+                if (capture is not null)
+                {
+                    var capRes = await capture.ProcessClipboardAsync(serial, request.FinalOrderSnOrText, null, ct);
+                    finalizedSn = capRes.Order?.OrderSn;
+                }
+            }
+
+            if (actor is not null)
+                await actor.BeginSessionResetAsync(ct);
+
+            ApprovedProfileTemplateEntity? template;
+            ProxyProfileEntity? assignedProxy;
+            List<string> targetPackages;
+
+            using (var scope1 = _scopeFactory.CreateScope())
+            {
+                var db = scope1.ServiceProvider.GetRequiredService<BoxPhoneDbContext>();
+                var dev = await db.Devices.FindAsync([serial], ct);
+                if (dev is null)
+                {
+                    dev = new DeviceEntity { Serial = serial, NetworkMode = "pc-proxy", LastSeenUtc = DateTimeOffset.UtcNow };
+                    db.Devices.Add(dev);
+                    await db.SaveChangesAsync(ct);
+                }
+
+                oldIp = dev.LastKnownIp ?? string.Empty;
+
+                if (finalizedSn is null)
+                {
+                    string todayKey = VietnamTimeHelper.GetTodayDateKey();
+                    var lastOrd = (await db.ShopeeOrders.AsNoTracking()
+                        .Where(o => o.DeviceSerial == serial && o.OrderDateKey == todayKey)
+                        .ToListAsync(ct))
+                        .OrderByDescending(o => o.CreatedUtc)
+                        .FirstOrDefault();
+                    finalizedSn = lastOrd?.OrderSn;
+                }
+
+                string effectiveTplId = !string.IsNullOrWhiteSpace(request.TemplateId)
+                    ? request.TemplateId.Trim()
+                    : (!string.IsNullOrWhiteSpace(dev.ApprovedTemplateId) ? dev.ApprovedTemplateId! : DefaultApprovedTemplateId);
+
+                template = await db.ApprovedProfileTemplates.AsNoTracking()
+                    .FirstOrDefaultAsync(t => t.Id == effectiveTplId, ct)
+                    ?? await db.ApprovedProfileTemplates.AsNoTracking()
+                        .FirstOrDefaultAsync(t => t.IsApproved, ct);
+
+                templateId   = template?.Id ?? effectiveTplId;
+                templateName = template?.Name ?? string.Empty;
+
+                string? proxyId = dev.AssignedProxyId ?? dev.ProxyProfileId;
+                assignedProxy = !string.IsNullOrWhiteSpace(proxyId)
+                    ? await db.ProxyProfiles.AsNoTracking().FirstOrDefaultAsync(p => p.Id == proxyId, ct)
+                    : null;
+
+                if (string.IsNullOrWhiteSpace(oldIp) && assignedProxy is not null)
+                    oldIp = assignedProxy.LastPublicIp ?? string.Empty;
+
+                targetPackages = ParsePackagesCsv(template?.TargetPackagesCsv, dev.TargetPackage);
+            }
+
+            string forceStopAll = string.Join("; ",
+                targetPackages.Concat(["com.shopee.vn", "com.ss.android.ugc.trill"])
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Select(p => $"am force-stop {p}"));
+
+            await _hw.ExecuteShellAsync(serial, forceStopAll, ct);
+
+            RecordStepInvariant(serial, 1);
+            await PublishProgressAsync(
+                serial, 1, "Hoàn thành phiên & Khóa Kill-Switch", "Running",
+                oldIp, newIp, newIsp, false,
+                "Bước 1/6: Đã chốt đơn phiên cũ, dừng kịch bản, đóng ứng dụng và khóa cứng HardKillSwitch.", ct);
+
+            // =================================================================
+            // STEP 2/6 — Rotate to a fresh IP & verify via IpMetadataProbe + AsnValidator
+            //            (HardKillSwitch MUST stay Active!)
+            // =================================================================
+            currentStep = 2;
+            EnsureKillSwitchRemainsLocked(serial, 2);
+
+            if (assignedProxy is null)
+                throw new InvalidOperationException("Thiết bị chưa được gắn Proxy 1-1 riêng biệt để xoay IP.");
+
+            var proxy = _proxyFactory.Create(serial);
+            var rot   = await proxy.RotateIpAsync(ct);
+            if (!rot.Success)
+                throw new InvalidOperationException(rot.FailureReason ?? "RotateIpAsync thất bại ở Bước 2.");
+
+            string pcRealWanIp = _pcWanIpOverride is not null
+                ? await _pcWanIpOverride(ct)
+                : await _netCoordinator.GetPcRealWanIpAsync(ct);
+
+            var meta = await IpMetadataProbe.QueryViaProxyAsync(proxy, ct);
+            if (string.IsNullOrWhiteSpace(meta.Ip))
+                throw new InvalidOperationException("Không truy vấn được IP mới từ Proxy ở Bước 2.");
+
+            if (!string.IsNullOrWhiteSpace(oldIp) &&
+                string.Equals(meta.Ip, oldIp, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    $"IP sau khi xoay ({meta.Ip}) vẫn trùng với IP phiên cũ ({oldIp}) — từ chối Reset!");
+            }
+
+            if (!string.IsNullOrWhiteSpace(pcRealWanIp) &&
+                string.Equals(meta.Ip, pcRealWanIp, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    $"IP mới ({meta.Ip}) trùng với IP thật của máy chủ PC — từ chối Reset!");
+            }
+
+            using (var scope2 = _scopeFactory.CreateScope())
+            {
+                var db = scope2.ServiceProvider.GetRequiredService<BoxPhoneDbContext>();
+                var onlineSet = _supervisor.GetAllSnapshots()
+                    .Select(s => s.Serial)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var dup = await db.Devices.AsNoTracking()
+                    .FirstOrDefaultAsync(d => d.Serial != serial && d.LastKnownIp == meta.Ip, ct);
+                if (dup is not null && onlineSet.Contains(dup.Serial))
+                {
+                    throw new InvalidOperationException(
+                        $"IP mới ({meta.Ip}) đang trùng với thiết bị '{dup.DisplayName ?? dup.Serial}' trong dàn!");
+                }
+            }
+
+            newIp          = meta.Ip;
+            newIsp         = meta.Isp;
+            syncedTimezone = !string.IsNullOrWhiteSpace(meta.Timezone)
+                ? meta.Timezone
+                : (template?.DefaultTimezone ?? "Asia/Ho_Chi_Minh");
+
+            EnsureKillSwitchRemainsLocked(serial, 2);
+            RecordStepInvariant(serial, 2);
+            await PublishProgressAsync(
+                serial, 2, "Fake sang IP sạch mới (Giữ khóa Kill-Switch)", "Running",
+                oldIp, newIp, newIsp, false,
+                $"Bước 2/6: Đã đổi sang IP sạch {newIp} ({newIsp}) — vẫn giữ khóa HardKillSwitch.", ct);
+
+            // =================================================================
+            // STEP 3/6 — Apply ApprovedProfileTemplateEntity (Uninstall, Wipe, SSAID/GAID, Radio/TZ/Locale)
+            //            (HardKillSwitch MUST stay Active!)
+            // =================================================================
+            currentStep = 3;
+            EnsureKillSwitchRemainsLocked(serial, 3);
+
+            if (template is null || !template.IsApproved)
+            {
+                throw new InvalidOperationException(
+                    $"Cấu hình '{template?.Name ?? templateId}' chưa được phê duyệt (IsApproved=false) — chặn Bước 3!");
+            }
+
+            foreach (string pkg in targetPackages)
+            {
+                string uninstallAndWipeCmd =
+                    $"pm uninstall {pkg} 2>/dev/null || cmd package uninstall {pkg} 2>/dev/null || true; " +
+                    $"rm -rf /sdcard/Android/data/{pkg} /sdcard/Android/obb/{pkg} " +
+                    $"/data/media/0/Android/data/{pkg} /data/media/0/Android/obb/{pkg}";
+                await _hw.ExecuteShellAsync(serial, uninstallAndWipeCmd, ct);
+            }
+
+            if (template.ClearWebViewAndClipboard)
+            {
+                const string clearCacheAndClipCmd =
+                    "service call clipboard 1 2>/dev/null || cmd clipboard clear 2>/dev/null || true; " +
+                    "pm clear com.google.android.webview 2>/dev/null || true; " +
+                    "rm -rf /data/local/tmp/webview* 2>/dev/null || true";
+                await _hw.ExecuteShellAsync(serial, clearCacheAndClipCmd, ct);
+            }
+
+            if (template.RotateSsaidAndGaid)
+            {
+                string newSsaid = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8));
+                string newGaid  = Guid.NewGuid().ToString("D");
+                string rotateIdsCmd =
+                    $"su -c \"settings put secure android_id {newSsaid}; " +
+                    "rm -f /data/data/com.google.android.gms/shared_prefs/adid_settings.xml 2>/dev/null || true; " +
+                    $"settings put secure advertising_id {newGaid} 2>/dev/null || true\"";
+                await _hw.ExecuteShellAsync(serial, rotateIdsCmd, ct);
+            }
+
+            string safeTz     = SanitizeTimezone(syncedTimezone);
+            string safeLocale = SanitizeLocale(template.Locale);
+            string lockSystemCmd =
+                "cmd wifi set-wifi-enabled disabled 2>/dev/null; svc wifi disable; svc data disable; " +
+                "settings put global wifi_scan_always_enabled 0; settings put global ble_scan_always_enabled 0; " +
+                "settings put secure location_mode 0; settings put global http_proxy :0; " +
+                "settings delete global http_proxy 2>/dev/null; " +
+                $"cmd alarm set-timezone {safeTz}; setprop persist.sys.timezone {safeTz}; " +
+                $"su -c \"setprop persist.sys.locale {safeLocale}\" 2>/dev/null || true";
+            await _hw.ExecuteShellAsync(serial, lockSystemCmd, ct);
+
+            EnsureKillSwitchRemainsLocked(serial, 3);
+            RecordStepInvariant(serial, 3);
+            await PublishProgressAsync(
+                serial, 3, "Gỡ sạch phiên cũ & Áp cấu hình phê duyệt", "Running",
+                oldIp, newIp, newIsp, false,
+                $"Bước 3/6: Đã gỡ sạch dữ liệu cũ, xoay SSAID/GAID, khóa Wi-Fi/4G/GPS và đồng bộ múi giờ {safeTz}.", ct);
+
+            // =================================================================
+            // STEP 4/6 — Push APKs over USB & Install with Play Store attribution (-i "com.android.vending")
+            //            (HardKillSwitch MUST stay Active!)
+            // =================================================================
+            currentStep = 4;
+            EnsureKillSwitchRemainsLocked(serial, 4);
+
+            foreach (string pkg in targetPackages)
+            {
+                var apkFiles = _hw.ResolvePackageApks(pkg);
+                if (apkFiles.Count == 0)
+                {
+                    throw new FileNotFoundException(
+                        $"Không tìm thấy bộ cài APK cho gói '{pkg}' trong thư mục tools/apks/{pkg}/ trên PC.");
+                }
+
+                string remoteDir = $"/data/local/tmp/bp_install/{pkg}";
+                await _hw.ExecuteShellAsync(serial, $"rm -rf {remoteDir} && mkdir -p {remoteDir}", ct);
+
+                for (int i = 0; i < apkFiles.Count; i++)
+                {
+                    var (fileName, bytes) = apkFiles[i];
+                    string safeFileName = SanitizeApkFileName(fileName, i);
+                    await _hw.PushFileAsync(serial, $"{remoteDir}/{safeFileName}", bytes, "0644", ct);
+                }
+
+                string createOut = await _hw.ExecuteShellAsync(
+                    serial, "pm install-create -r -i \"com.android.vending\"", ct);
+                string sessionId = ExtractInstallSessionId(createOut);
+
+                for (int i = 0; i < apkFiles.Count; i++)
+                {
+                    var (fileName, bytes) = apkFiles[i];
+                    string safeFileName = SanitizeApkFileName(fileName, i);
+                    string writeOut = await _hw.ExecuteShellAsync(
+                        serial,
+                        $"pm install-write -S {bytes.Length} {sessionId} {i}_{safeFileName} {remoteDir}/{safeFileName}",
+                        ct);
+                    if (!writeOut.Contains("Success", StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException(
+                            $"pm install-write thất bại cho {pkg}/{safeFileName}: {writeOut.Trim()}");
+                    }
+                }
+
+                string commitOut = await _hw.ExecuteShellAsync(serial, $"pm install-commit {sessionId}", ct);
+                if (!commitOut.Contains("Success", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException(
+                        $"pm install-commit thất bại cho {pkg}: {commitOut.Trim()}");
+                }
+
+                string verifyInstallerOut = await _hw.ExecuteShellAsync(serial, $"pm list packages -i {pkg}", ct);
+                if (!verifyInstallerOut.Contains("installer=com.android.vending", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException(
+                        $"Xác minh nguồn cài đặt thất bại cho {pkg} (không phải installer=com.android.vending): {verifyInstallerOut.Trim()}");
+                }
+
+                await _hw.ExecuteShellAsync(serial, $"rm -rf {remoteDir}", ct);
+                reinstalledPackages.Add(pkg);
+            }
+
+            installerVerified = true;
+            EnsureKillSwitchRemainsLocked(serial, 4);
+            RecordStepInvariant(serial, 4);
+            await PublishProgressAsync(
+                serial, 4, "Cài lại APK chuẩn CH Play qua cáp USB", "Running",
+                oldIp, newIp, newIsp, false,
+                $"Bước 4/6: Đã cài đặt sạch {string.Join(", ", reinstalledPackages)} (installer=com.android.vending).", ct);
+
+            // =================================================================
+            // STEP 5/6 — Release HardKillSwitch, Verify In-Device Egress IP, Launch Apps & Frame Variance
+            // =================================================================
+            currentStep = 5;
+            _killSwitch.Release(serial);
+            RecordStepInvariant(serial, 5);
+
+            bool tunnelOk = await _hw.EnsureUsbTunnelAsync(serial, ct);
+            if (!tunnelOk)
+                throw new InvalidOperationException("Đường hầm USB RootTProxyBootstrapper không thông suốt ở Bước 5.");
+
+            string inDeviceProbeOut = await _hw.ExecuteShellAsync(
+                serial,
+                "su -c \"curl -sS --max-time 8 http://ip-api.com/line/?fields=query 2>/dev/null || " +
+                "wget -qO- -T 8 http://ip-api.com/line/?fields=query 2>/dev/null || " +
+                "toybox wget -qO- http://ip-api.com/line/?fields=query 2>/dev/null\"",
+                ct);
+
+            string inDeviceIp = ExtractFirstIpv4OrTrimmed(inDeviceProbeOut);
+            if (!string.Equals(inDeviceIp, newIp, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    $"IP đi ra từ bên trong điện thoại ('{inDeviceIp}') KHÔNG khớp IP mới Bước 2 ('{newIp}')!");
+            }
+            inDeviceIpVerified = true;
+
+            foreach (string pkg in reinstalledPackages)
+            {
+                await _hw.ExecuteShellAsync(
+                    serial,
+                    $"input keyevent 224; wm dismiss-keyguard; monkey -p {pkg} -c android.intent.category.LAUNCHER 1",
+                    ct);
+
+                if (_appLaunchVerifyDelayMs > 0)
+                    await Task.Delay(_appLaunchVerifyDelayMs, ct);
+
+                string pidOut = (await _hw.ExecuteShellAsync(serial, $"pidof {pkg}", ct)).Trim();
+                if (string.IsNullOrWhiteSpace(pidOut) || !pidOut.Split(' ', StringSplitOptions.RemoveEmptyEntries).Any(t => long.TryParse(t, out long pid) && pid > 0))
+                {
+                    throw new InvalidOperationException(
+                        $"Ứng dụng '{pkg}' không chạy ổn định sau {_appLaunchVerifyDelayMs}ms (pidof trống).");
+                }
+
+                string winCheck = await _hw.ExecuteShellAsync(
+                    serial,
+                    "dumpsys window windows 2>/dev/null | grep -E 'Application Not Responding|mCurrentFocus' || true",
+                    ct);
+                if (winCheck.Contains("Application Not Responding", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException($"Ứng dụng '{pkg}' bị treo ANR ở Bước 5.");
+                }
+
+                double? colorStdDev = await _hw.MeasureFrameColorStdDevAsync(serial, ct);
+                if (!colorStdDev.HasValue || colorStdDev.Value < MinHealthyFrameColorStdDev)
+                {
+                    throw new InvalidOperationException(
+                        $"Khung hình '{pkg}' không hợp lệ (StdDev màu={colorStdDev?.ToString("F2") ?? "null"} < {MinHealthyFrameColorStdDev}) — nghi treo màn hình đen/trắng!");
+                }
+            }
+
+            appAndFrameVerified = true;
+            await PublishProgressAsync(
+                serial, 5, "Kiểm tra mạng trong máy & Mở thử ứng dụng", "Running",
+                oldIp, newIp, newIsp, false,
+                $"Bước 5/6: Egress IP trong máy khớp {newIp}, ứng dụng sống khỏe & khung hình ổn định.", ct);
+
+            // =================================================================
+            // STEP 6/6 — Ready Home Screen, Audit Log, Transition Actor -> Ready
+            // =================================================================
+            currentStep = 6;
+            await _hw.ExecuteShellAsync(serial, "input keyevent 3", ct);
+
+            sw.Stop();
+            var completedUtc = DateTimeOffset.UtcNow;
+
+            using (var scope6 = _scopeFactory.CreateScope())
+            {
+                var db = scope6.ServiceProvider.GetRequiredService<BoxPhoneDbContext>();
+                var dev = await db.Devices.FindAsync([serial], ct);
+                if (dev is not null)
+                {
+                    dev.LastKnownIp        = newIp;
+                    dev.LastKnownIsp       = newIsp;
+                    dev.LastKnownTimezone  = syncedTimezone;
+                    dev.ApprovedTemplateId = templateId;
+                    dev.LastSeenUtc        = completedUtc;
+                }
+
+                if (assignedProxy is not null)
+                {
+                    var p = await db.ProxyProfiles.FindAsync([assignedProxy.Id], ct);
+                    if (p is not null)
+                    {
+                        p.LastPublicIp   = newIp;
+                        p.LastIsp        = newIsp;
+                        p.LastTimezone   = syncedTimezone;
+                        p.IsHealthy      = true;
+                        p.LastRotatedUtc = completedUtc;
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(request.NextShopeeUsername))
+                {
+                    string nextUser = request.NextShopeeUsername.Trim();
+                    var acc = await db.ShopeeAccounts.FirstOrDefaultAsync(a => a.AssignedDeviceSerial == serial, ct);
+                    if (acc is null)
+                    {
+                        db.ShopeeAccounts.Add(new ShopeeAccountEntity
+                        {
+                            AssignedDeviceSerial = serial,
+                            Username             = nextUser,
+                            UpdatedUtc           = completedUtc
+                        });
+                    }
+                    else
+                    {
+                        acc.Username   = nextUser;
+                        acc.UpdatedUtc = completedUtc;
+                    }
+                }
+                else if (request.ClearPreviousAccount)
+                {
+                    var oldAcc = await db.ShopeeAccounts.FirstOrDefaultAsync(a => a.AssignedDeviceSerial == serial, ct);
+                    if (oldAcc is not null)
+                        db.ShopeeAccounts.Remove(oldAcc);
+                }
+
+                db.IpHistory.Add(new IpHistoryEntity
+                {
+                    DeviceSerial = serial,
+                    Ip           = newIp,
+                    Asn          = meta.Asn,
+                    Isp          = newIsp,
+                    LatencyMs    = meta.LatencyMs,
+                    WasVerified  = true,
+                    TimestampUtc = completedUtc
+                });
+
+                db.SessionResetAudits.Add(new SessionResetAuditEntity
+                {
+                    DeviceSerial               = serial,
+                    TemplateId                 = templateId,
+                    TemplateName               = templateName,
+                    TriggerSource              = request.TriggerSource ?? "Manual",
+                    FinalizedOrderSn           = finalizedSn,
+                    OldIp                      = oldIp,
+                    NewIp                      = newIp,
+                    NewIsp                     = newIsp,
+                    SyncedTimezone             = syncedTimezone,
+                    ReinstalledPackagesCsv     = string.Join(",", reinstalledPackages),
+                    PlayStoreInstallerVerified = installerVerified,
+                    InDeviceIpVerified         = inDeviceIpVerified,
+                    AppLaunchAndFrameVerified  = appAndFrameVerified,
+                    Success                    = true,
+                    FailedStep                 = 0,
+                    DurationMs                 = sw.ElapsedMilliseconds,
+                    StartedUtc                 = startedUtc,
+                    CompletedUtc               = completedUtc
+                });
+
+                await db.SaveChangesAsync(ct);
+            }
+
+            actor?.CompleteSessionReset(true, newIp, meta.LatencyMs);
+            RecordStepInvariant(serial, 6);
+
+            const string readyMsg = "READY FOR NEXT SESSION — Máy đã sạch 100%, IP mới & sẵn sàng cho phiên tiếp theo!";
+            await PublishProgressAsync(
+                serial, 6, "Hoàn tất — READY FOR NEXT SESSION", "Completed",
+                oldIp, newIp, newIsp, true, readyMsg, ct);
+
+            return new SessionResetOutcome(
+                Success:             true,
+                Serial:              serial,
+                CompletedSteps:      6,
+                FailedStep:          0,
+                OldIp:               oldIp,
+                NewIp:               newIp,
+                NewIsp:              newIsp,
+                SyncedTimezone:      syncedTimezone,
+                ReinstalledPackages: reinstalledPackages,
+                KillSwitchLocked:    _killSwitch.GetState(serial) == KillSwitchState.Active,
+                ReadyForNextSession: true,
+                DurationMs:          sw.ElapsedMilliseconds,
+                Message:             readyMsg);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            sw.Stop();
+            _log.LogError(ex, "[{S}] Session reset failed at Step {Step}/6 — engaging HardKillSwitch and marking Faulted.",
+                serial, currentStep);
+
+            // Strict Fail-Closed Invariant: Immediately re-engage HardKillSwitch & mark Actor Faulted!
+            _killSwitch.Engage(serial, KillReason.ProxyDisconnected);
+            actor?.CompleteSessionReset(false, string.Empty, 0);
+
+            try
+            {
+                using var errScope = _scopeFactory.CreateScope();
+                var db = errScope.ServiceProvider.GetRequiredService<BoxPhoneDbContext>();
+                db.SessionResetAudits.Add(new SessionResetAuditEntity
+                {
+                    DeviceSerial               = serial,
+                    TemplateId                 = templateId,
+                    TemplateName               = templateName,
+                    TriggerSource              = request.TriggerSource ?? "Manual",
+                    FinalizedOrderSn           = finalizedSn,
+                    OldIp                      = oldIp,
+                    NewIp                      = newIp,
+                    NewIsp                     = newIsp,
+                    SyncedTimezone             = syncedTimezone,
+                    ReinstalledPackagesCsv     = string.Join(",", reinstalledPackages),
+                    PlayStoreInstallerVerified = installerVerified,
+                    InDeviceIpVerified         = inDeviceIpVerified,
+                    AppLaunchAndFrameVerified  = appAndFrameVerified,
+                    Success                    = false,
+                    FailedStep                 = currentStep,
+                    FailureReason              = ex.Message,
+                    DurationMs                 = sw.ElapsedMilliseconds,
+                    StartedUtc                 = startedUtc,
+                    CompletedUtc               = DateTimeOffset.UtcNow
+                });
+                await db.SaveChangesAsync(CancellationToken.None);
+            }
+            catch { }
+
+            string failMsg = $"Lỗi tại Bước {currentStep}/6: {ex.Message} — Đã khóa cứng HardKillSwitch!";
+            await PublishProgressAsync(
+                serial, currentStep, $"Lỗi tại Bước {currentStep}/6", "Failed",
+                oldIp, newIp, newIsp, false, failMsg, CancellationToken.None);
+
+            return new SessionResetOutcome(
+                Success:             false,
+                Serial:              serial,
+                CompletedSteps:      Math.Max(0, currentStep - 1),
+                FailedStep:          currentStep,
+                OldIp:               oldIp,
+                NewIp:               newIp,
+                NewIsp:              newIsp,
+                SyncedTimezone:      syncedTimezone,
+                ReinstalledPackages: reinstalledPackages,
+                KillSwitchLocked:    true,
+                ReadyForNextSession: false,
+                DurationMs:          sw.ElapsedMilliseconds,
+                Message:             failMsg);
+        }
+    }
+
+    private void EnsureKillSwitchRemainsLocked(string serial, int step)
+    {
+        if (_killSwitch.GetState(serial) != KillSwitchState.Active)
+        {
+            _killSwitch.Engage(serial, KillReason.IpRotationInProgress);
+            throw new InvalidOperationException(
+                $"Vi phạm bất biến an toàn: HardKillSwitch không ở trạng thái khóa tại Bước {step}!");
+        }
+    }
+
+    private void RecordStepInvariant(string serial, int step)
+        => _stepInvariantObserver?.Invoke(step, _killSwitch.GetState(serial));
+
+    private async Task PublishProgressAsync(
+        string serial,
+        int    step,
+        string stepTitle,
+        string status,
+        string oldIp,
+        string newIp,
+        string newIsp,
+        bool   readyForNextSession,
+        string message,
+        CancellationToken ct)
+    {
+        bool locked = _killSwitch.GetState(serial) == KillSwitchState.Active;
+        _stepInvariantObserver?.Invoke(step, locked ? KillSwitchState.Active : KillSwitchState.Released);
+
+        var dto = new SessionResetProgressDto(
+            Serial:              serial,
+            Step:                step,
+            TotalSteps:          6,
+            StepTitle:           stepTitle,
+            Status:              status,
+            KillSwitchLocked:    locked,
+            OldIp:               oldIp,
+            NewIp:               newIp,
+            NewIsp:              newIsp,
+            ReadyForNextSession: readyForNextSession,
+            Message:             message,
+            UpdatedUtc:          DateTimeOffset.UtcNow);
+
+        _latestProgress[serial] = dto;
+
+        if (_hub is not null)
+        {
+            try
+            {
+                await _hub.Clients.All.SendAsync(
+                    TelemetryHub.ServerMethods.OnSessionResetProgress, dto, ct);
+            }
+            catch { }
+        }
+    }
+
+    private static List<string> ParsePackagesCsv(string? csv, string? customDevicePkg)
+    {
+        var list = new List<string>();
+        if (!string.IsNullOrWhiteSpace(csv))
+        {
+            foreach (string part in csv.Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries))
+            {
+                string safe = AdbSessionResetHardwareOperations.SanitizePackageName(part);
+                if (!string.IsNullOrWhiteSpace(safe) && !list.Contains(safe, StringComparer.OrdinalIgnoreCase))
+                    list.Add(safe);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(customDevicePkg))
+        {
+            string safe = AdbSessionResetHardwareOperations.SanitizePackageName(customDevicePkg);
+            if (!string.IsNullOrWhiteSpace(safe) && !list.Contains(safe, StringComparer.OrdinalIgnoreCase))
+                list.Add(safe);
+        }
+
+        if (list.Count == 0)
+            list.Add("com.shopee.vn");
+
+        return list;
+    }
+
+    private static string ExtractInstallSessionId(string output)
+    {
+        var m = SessionIdRegex().Match(output ?? string.Empty);
+        if (!m.Success)
+            throw new InvalidOperationException($"Không lấy được mã phiên pm install-create: '{output?.Trim()}'");
+        return !string.IsNullOrEmpty(m.Groups[1].Value) ? m.Groups[1].Value : m.Groups[2].Value;
+    }
+
+    private static string ExtractFirstIpv4OrTrimmed(string output)
+    {
+        if (string.IsNullOrWhiteSpace(output)) return string.Empty;
+        var m = Ipv4Regex().Match(output);
+        if (m.Success) return m.Value;
+        return output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? string.Empty;
+    }
+
+    private static string SanitizeTimezone(string tz)
+    {
+        string s = new(tz.Where(c => char.IsLetterOrDigit(c) || c is '/' or '_' or '-' or '+').ToArray());
+        return string.IsNullOrWhiteSpace(s) ? "Asia/Ho_Chi_Minh" : s;
+    }
+
+    private static string SanitizeLocale(string? locale)
+    {
+        string s = new((locale ?? "vi-VN").Where(c => char.IsLetterOrDigit(c) || c is '-' or '_').ToArray());
+        return string.IsNullOrWhiteSpace(s) ? "vi-VN" : s;
+    }
+
+    private static string SanitizeApkFileName(string fileName, int index)
+    {
+        string clean = new(Path.GetFileName(fileName).Where(c => char.IsLetterOrDigit(c) || c is '.' or '_' or '-').ToArray());
+        if (string.IsNullOrWhiteSpace(clean) || !clean.EndsWith(".apk", StringComparison.OrdinalIgnoreCase))
+            return $"split_{index}.apk";
+        return clean;
+    }
+}

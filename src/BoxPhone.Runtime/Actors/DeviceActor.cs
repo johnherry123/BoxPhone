@@ -36,6 +36,7 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
     private string         _currentProxyIp     = string.Empty;
     private int            _currentLatencyMs   = 0;
     private string         _activeWorkflowId   = string.Empty;
+    private string         _pausedWorkflowId   = string.Empty;
     private int            _workflowStepIndex  = 0;
     private DateTimeOffset _lastActivity       = DateTimeOffset.UtcNow;
 
@@ -127,6 +128,107 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
         {
             _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.Connected);
             _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.BootstrapCompleted);
+        }
+    }
+
+    /// <summary>
+    /// Pauses any active workflow and transitions the Actor into <see cref="DeviceLifecycleState.WaitingForIpRotation"/>
+    /// before external IP rotation / force-stop begins.
+    /// </summary>
+    public ValueTask PauseWorkflowAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        _pausedWorkflowId = _fsm.State == DeviceLifecycleState.RunningWorkflow
+            ? _activeWorkflowId
+            : string.Empty;
+
+        if (_fsm.CanFire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationTriggered))
+        {
+            _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationTriggered);
+        }
+
+        _log.LogInformation("[{S}] Actor paused for IP rotation (state={State}, pausedWorkflow='{Wf}').",
+            Serial, _fsm.State, _pausedWorkflowId);
+        return ValueTask.CompletedTask;
+    }
+
+    /// <summary>
+    /// Completes or fails an external IP rotation orchestrated by <c>PcUsbNetworkCoordinator</c>,
+    /// restoring the Actor to <see cref="DeviceLifecycleState.Idle"/> (and resuming <see cref="DeviceLifecycleState.RunningWorkflow"/>
+    /// if a workflow was paused) or transitioning to <see cref="DeviceLifecycleState.Faulted"/> on failure.
+    /// </summary>
+    public void CompleteExternalIpRotation(bool success, string newIp, int latencyMs)
+    {
+        if (success)
+        {
+            _currentProxyIp   = newIp ?? string.Empty;
+            _currentLatencyMs = latencyMs;
+
+            if (_fsm.State == DeviceLifecycleState.WaitingForIpRotation)
+                _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationCompleted);
+
+            if (!string.IsNullOrEmpty(_pausedWorkflowId) && _circuitBreaker.CanExecute())
+            {
+                _activeWorkflowId = _pausedWorkflowId;
+                _pausedWorkflowId = string.Empty;
+                if (_fsm.State == DeviceLifecycleState.Idle)
+                    _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.WorkflowStarted);
+            }
+        }
+        else
+        {
+            _currentProxyIp   = string.Empty;
+            _currentLatencyMs = 0;
+            _pausedWorkflowId = string.Empty;
+
+            if (_fsm.State == DeviceLifecycleState.WaitingForIpRotation)
+                _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationFailed);
+        }
+    }
+
+    /// <summary>
+    /// Stops any active workflow and transitions the Actor into <see cref="DeviceLifecycleState.ResettingSession"/>
+    /// at Step 1 of the 6-step session reset pipeline.
+    /// </summary>
+    public ValueTask BeginSessionResetAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        _activeWorkflowId  = string.Empty;
+        _pausedWorkflowId  = string.Empty;
+        _workflowStepIndex = 0;
+
+        if (_fsm.State == DeviceLifecycleState.Offline)
+            MarkBootstrapped();
+
+        if (_fsm.CanFire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.SessionResetStarted))
+            _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.SessionResetStarted);
+
+        _log.LogInformation("[{S}] Session reset started (state={State}).", Serial, _fsm.State);
+        return ValueTask.CompletedTask;
+    }
+
+    /// <summary>
+    /// Finalizes the 6-step session reset pipeline: transitions to <see cref="DeviceLifecycleState.Ready"/>
+    /// (<c>READY FOR NEXT SESSION</c>) on success, or <see cref="DeviceLifecycleState.Faulted"/> on any failure.
+    /// </summary>
+    public void CompleteSessionReset(bool success, string verifiedNewIp, int latencyMs)
+    {
+        if (success)
+        {
+            _currentProxyIp   = verifiedNewIp ?? string.Empty;
+            _currentLatencyMs = latencyMs;
+            _circuitBreaker.Reset();
+            if (_fsm.CanFire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.SessionResetCompleted))
+                _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.SessionResetCompleted);
+        }
+        else
+        {
+            _currentProxyIp   = string.Empty;
+            _currentLatencyMs = 0;
+            if (_fsm.CanFire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.SessionResetFailed))
+                _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.SessionResetFailed);
+            else if (_fsm.CanFire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.FaultDetected))
+                _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.FaultDetected);
         }
     }
 

@@ -14,8 +14,16 @@ public sealed class ExternalSocks5Proxy : IUpstreamProxy, IAsyncDisposable
     private readonly ILogger<ExternalSocks5Proxy> _log;
     private readonly ExternalSocks5Options        _opts;
 
-    // HttpClient dành riêng cho gọi Rotation API (không qua proxy)
-    private readonly HttpClient _rotationHttp;
+    // Shared static SocketsHttpHandler cho Rotation API (tránh cấp phát lại HttpClient mỗi chu kỳ)
+    private static readonly SocketsHttpHandler SharedRotationHandler = new()
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        MaxConnectionsPerServer  = 64
+    };
+    private static readonly HttpClient SharedRotationHttp = new(SharedRotationHandler, disposeHandler: false)
+    {
+        Timeout = TimeSpan.FromSeconds(30)
+    };
 
     public ProxyType Type          => ProxyType.ExternalSocks5;
     public string    LocalBindIp   => string.Empty; // Không bind NIC cụ thể — dùng default route
@@ -27,10 +35,6 @@ public sealed class ExternalSocks5Proxy : IUpstreamProxy, IAsyncDisposable
     {
         _log  = log;
         _opts = opts;
-        _rotationHttp = new HttpClient
-        {
-            Timeout = TimeSpan.FromSeconds(30)
-        };
     }
 
     // -------------------------------------------------------------------------
@@ -46,8 +50,10 @@ public sealed class ExternalSocks5Proxy : IUpstreamProxy, IAsyncDisposable
     {
         var socket = new Socket(SocketType.Stream, ProtocolType.Tcp)
         {
-            NoDelay  = true,
-            DualMode = true
+            NoDelay           = true,
+            DualMode          = true,
+            ReceiveBufferSize = 262_144,
+            SendBufferSize    = 262_144
         };
 
         try
@@ -102,7 +108,7 @@ public sealed class ExternalSocks5Proxy : IUpstreamProxy, IAsyncDisposable
             try
             {
                 // ── 1. Gọi link reset ─────────────────────────────────────────
-                HttpResponseMessage resp = await _rotationHttp.GetAsync(
+                using HttpResponseMessage resp = await SharedRotationHttp.GetAsync(
                     _opts.ResetLinkUrl, ct);
                 resp.EnsureSuccessStatusCode();
 
@@ -210,11 +216,7 @@ public sealed class ExternalSocks5Proxy : IUpstreamProxy, IAsyncDisposable
         return end > start ? json[start..end] : string.Empty;
     }
 
-    public ValueTask DisposeAsync()
-    {
-        _rotationHttp.Dispose();
-        return ValueTask.CompletedTask;
-    }
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }
 
 // =============================================================================

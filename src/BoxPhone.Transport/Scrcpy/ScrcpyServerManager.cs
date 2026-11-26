@@ -147,23 +147,14 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
         ControlSocket = new ScrcpyControlSocket(
             GetSocketFromSession(_controlSession),
             controlStream,
-            _log);
+            _log,
+            _serial);
 
-        // Drain device->PC messages (clipboard acks) on control socket in background
+        // Read reverse device->PC messages (SC_DEVICE_MSG_TYPE_CLIPBOARD, ACK_CLIPBOARD, UHID_OUTPUT)
         var drainToken = _shellCts.Token;
-        _controlDrainTask = Task.Run(async () =>
-        {
-            byte[] discard = new byte[1024];
-            try
-            {
-                while (!drainToken.IsCancellationRequested)
-                {
-                    int n = await controlStream.ReadAsync(discard, drainToken);
-                    if (n == 0) break;
-                }
-            }
-            catch { /* expected on shutdown */ }
-        }, CancellationToken.None);
+        _controlDrainTask = Task.Run(
+            () => ControlSocket.ReceiveDeviceMessagesLoopAsync(_serial, drainToken),
+            CancellationToken.None);
 
         _log.LogInformation("[{S}] scrcpy READY. Video={W}×{H}@60fps.", _serial, w, h);
     }

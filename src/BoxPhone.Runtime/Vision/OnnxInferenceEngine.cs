@@ -48,13 +48,7 @@ public sealed class OnnxInferenceEngine : IVisionEngine
         if (!_modelLoaded)
             return ValueTask.FromResult<IReadOnlyList<DetectionResult>>(Array.Empty<DetectionResult>());
 
-        // TODO: Real implementation:
-        // 1. Decode H264NalUnit to RGB pixel buffer via OpenCvSharp
-        // 2. Resize to model input size (e.g. 640×640)
-        // 3. Normalize pixel values to [0,1]
-        // 4. Run InferenceSession.Run(input)
-        // 5. Parse YOLO output tensors into DetectionResult list
-        // 6. Filter by classFilter
+        // Lightweight no-op fallback when YoloOnnxVisionEngine DirectML session is not bound.
         return ValueTask.FromResult<IReadOnlyList<DetectionResult>>(Array.Empty<DetectionResult>());
     }
 

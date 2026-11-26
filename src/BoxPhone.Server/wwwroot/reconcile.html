@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="vi" class="dark">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cổng Đối Soát Đơn Hàng T3 — BoxPhone</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap"
+    rel="stylesheet" />
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg: #09090b;
+      --surface: #141419;
+      --elevated: #1d1d25;
+      --border: rgba(255,255,255,0.085);
+      --text: #f4f4f5;
+      --muted: #a1a1aa;
+      --indigo: #6366f1;
+      --emerald: #10b981;
+      --amber: #f59e0b;
+      --danger: #ef4444;
+      --mono: 'JetBrains Mono', monospace;
+    }
+    body {
+      font-family: 'Inter', -apple-system, sans-serif;
+      background: radial-gradient(circle at 50% 0%, #171728 0%, var(--bg) 55%);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 24px 20px 48px;
+      font-size: 13.5px;
+    }
+    .container { max-width: 1280px; margin: 0 auto; }
+    .topbar {
+      display: flex; flex-wrap: wrap; gap: 14px; justify-content: space-between; align-items: center;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+      padding: 18px 22px; margin-bottom: 18px;
+    }
+    .title { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
+    .sub { color: var(--muted); font-size: 12.5px; margin-top: 3px; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .inp, .btn {
+      height: 36px; border-radius: 8px; font: inherit; font-size: 13px; padding: 0 12px;
+      border: 1px solid var(--border); background: var(--elevated); color: var(--text);
+    }
+    .btn { cursor: pointer; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+    .btn-primary { background: var(--indigo); border-color: var(--indigo); color: #fff; }
+    .btn-xs { height: 28px; padding: 0 9px; font-size: 11.5px; border-radius: 6px; }
+    .btn-ok { background: rgba(16,185,129,0.16); border-color: rgba(16,185,129,0.35); color: #34d399; }
+    .btn-warn { background: rgba(239,68,68,0.14); border-color: rgba(239,68,68,0.35); color: #f87171; }
+    .kpi-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 14px; margin-bottom: 18px;
+    }
+    .kpi-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px;
+    }
+    .kpi-label { color: var(--muted); font-size: 12px; font-weight: 500; }
+    .kpi-val { font-size: 28px; font-weight: 700; font-family: var(--mono); margin-top: 6px; }
+    .card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 14px; overflow: hidden;
+    }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 11px 14px; text-align: left; border-bottom: 1px solid var(--border); }
+    th { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); background: rgba(255,255,255,0.02); }
+    .badge {
+      display: inline-block; padding: 3px 9px; border-radius: 99px; font-size: 11.5px; font-weight: 600;
+    }
+    .st-completed { background: rgba(16,185,129,0.16); color: #34d399; }
+    .st-transit { background: rgba(245,158,11,0.16); color: #fbbf24; }
+    .st-cancelled { background: rgba(239,68,68,0.16); color: #f87171; }
+    .err-box {
+      background: rgba(239,68,68,0.12); border: 1px solid rgba(239,68,68,0.35); color: #fca5a5;
+      padding: 18px; border-radius: 12px; margin-bottom: 16px;
+    }
+    a.proof-link { color: #818cf8; text-decoration: none; font-size: 12px; }
+    a.proof-link:hover { text-decoration: underline; }
+  </style>
+</head>
+
+<body>
+  <div class="container">
+    <header class="topbar">
+      <div>
+        <div class="title">Cổng Đối Soát Đơn Hàng T3 (Read-Only)</div>
+        <div id="partner-meta" class="sub">Đang xác thực phiên đối soát…</div>
+      </div>
+      <div class="toolbar">
+        <input id="date-input" type="date" class="inp" />
+        <input id="search-input" type="text" class="inp" placeholder="Tìm Mã đơn / Vận đơn / TK…" />
+        <button id="btn-reload" class="btn">↻ Làm mới</button>
+        <button id="btn-excel" class="btn btn-primary">📥 Tải File Excel (.xlsx)</button>
+      </div>
+    </header>
+
+    <div id="error-banner" class="err-box" hidden></div>
+
+    <section class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Tổng đơn trong ngày</div>
+        <div id="kpi-total" class="kpi-val">0</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Hoàn thành (Giao thành công)</div>
+        <div id="kpi-completed" class="kpi-val" style="color:var(--emerald)">0</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Đang vận chuyển / Chờ xử lý</div>
+        <div id="kpi-transit" class="kpi-val" style="color:var(--amber)">0</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Đã hủy / Giao thất bại</div>
+        <div id="kpi-cancelled" class="kpi-val" style="color:var(--danger)">0</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Mã Đơn Hàng</th>
+              <th>Mã Vận Đơn &amp; ĐVVC</th>
+              <th>Tài Khoản Shopee</th>
+              <th>Thiết Bị</th>
+              <th>Trạng Thái Đơn</th>
+              <th>Đối Soát T3</th>
+              <th>Cập Nhật (GMT+7)</th>
+              <th style="text-align:right">Xác Nhận T3</th>
+            </tr>
+          </thead>
+          <tbody id="orders-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const params = new URLSearchParams(location.search);
+    const rawComposite = params.get('token') || '';
+    const legacyId = params.get('id') || '';
+    const legacySecret = params.get('t') || '';
+    const compositeToken = rawComposite || (legacyId && legacySecret ? `${legacyId}.${legacySecret}` : '');
+    const initialDate = params.get('date') || '';
+
+    const dateInput = document.getElementById('date-input');
+    const searchInput = document.getElementById('search-input');
+    const errBanner = document.getElementById('error-banner');
+    let allItems = [];
+
+    if (initialDate) dateInput.value = initialDate;
+
+    function esc(s) {
+      return s ? String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;') : '';
+    }
+
+    function statusBadge(st, label) {
+      const cls = st === 'ConfirmedCompleted' ? 'st-completed'
+        : (st === 'CancelledOrFailed' ? 'st-cancelled' : 'st-transit');
+      return `<span class="badge ${cls}">${esc(label)}</span>`;
+    }
+
+    async function loadReconcile() {
+      errBanner.hidden = true;
+      const dateParam = dateInput.value ? `&date=${encodeURIComponent(dateInput.value)}` : '';
+      try {
+        const res = await fetch(`/api/t3/reconcile?token=${encodeURIComponent(compositeToken)}${dateParam}`);
+        if (!res.ok) {
+          const errJson = await res.json().catch(() => ({}));
+          throw new Error(errJson.error || `Không thể truy cập cổng đối soát (HTTP ${res.status})`);
+        }
+        const data = await res.json();
+        dateInput.value = data.date || '';
+        if (data.lockedDate) dateInput.disabled = true;
+
+        const expStr = data.expiresUtc ? new Date(data.expiresUtc).toLocaleString('vi-VN') : '—';
+        document.getElementById('partner-meta').textContent =
+          `Đối tác: ${data.partnerName} · Ngày đối soát: ${data.date} · Hiệu lực đến: ${expStr}`;
+
+        document.getElementById('kpi-total').textContent = String(data.kpi?.total || 0);
+        document.getElementById('kpi-completed').textContent = String(data.kpi?.completed || 0);
+        document.getElementById('kpi-transit').textContent = String(data.kpi?.inTransit || 0);
+        document.getElementById('kpi-cancelled').textContent = String(data.kpi?.cancelledOrFailed || 0);
+
+        allItems = Array.isArray(data.items) ? data.items : [];
+        renderRows();
+      } catch (err) {
+        errBanner.textContent = err.message;
+        errBanner.hidden = false;
+      }
+    }
+
+    function renderRows() {
+      const q = searchInput.value.trim().toLowerCase();
+      const tbody = document.getElementById('orders-tbody');
+      const filtered = allItems.filter(o =>
+        !q ||
+        (o.orderSn || '').toLowerCase().includes(q) ||
+        (o.trackingNumber || '').toLowerCase().includes(q) ||
+        (o.accountUsername || '').toLowerCase().includes(q) ||
+        (o.deviceSerial || '').toLowerCase().includes(q)
+      );
+
+      if (!filtered.length) {
+        tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:26px">Không có đơn hàng nào trong ngày này.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = filtered.map((o, idx) => {
+        const trk = o.trackingNumber
+          ? `<span style="font-family:var(--mono)">${esc(o.trackingNumber)}</span> <small style="color:#818cf8">[${esc(o.carrierCode || 'SPX')}]</small>`
+          : '<span style="color:var(--muted)">Chưa có MVĐ</span>';
+        const proof = o.proofImagePath
+          ? `<div><a class="proof-link" href="${esc(o.proofImagePath)}" target="_blank" rel="noopener">📷 Ảnh đơn</a></div>`
+          : '';
+        return `
+          <tr>
+            <td style="font-family:var(--mono);color:var(--muted)">${idx + 1}</td>
+            <td><strong style="font-family:var(--mono)">${esc(o.orderSn)}</strong>${proof}</td>
+            <td>${trk}</td>
+            <td>${esc(o.accountUsername || '—')}</td>
+            <td style="font-family:var(--mono);color:var(--muted)">${esc(o.deviceSerial || '—')}</td>
+            <td>${statusBadge(o.status, o.statusLabel)}<div style="font-size:11px;color:var(--muted);margin-top:2px">${esc(o.rawStatusText || '')}</div></td>
+            <td style="font-size:12px">${esc(o.t3ReconcileNote || o.t3ReconcileStatus || 'Pending')}</td>
+            <td style="font-size:12px;color:var(--muted)">${esc(o.lastCheckedVn || '')}</td>
+            <td style="text-align:right;white-space:nowrap">
+              <button class="btn btn-xs btn-ok" data-act="Approved" data-sn="${esc(o.orderSn)}">✓ Khớp</button>
+              <button class="btn btn-xs btn-warn" data-act="Disputed" data-sn="${esc(o.orderSn)}">⚠ Báo lệch</button>
+            </td>
+          </tr>`;
+      }).join('');
+
+      tbody.querySelectorAll('button[data-act]').forEach(btn => {
+        btn.addEventListener('click', () => submitFeedback(btn.dataset.sn, btn.dataset.act));
+      });
+    }
+
+    async function submitFeedback(orderSn, decision) {
+      let note = '';
+      if (decision === 'Disputed') {
+        const ask = prompt(`Nhập ghi chú báo lệch cho đơn ${orderSn}:`, 'Chưa thấy cập nhật / lệch trạng thái');
+        if (ask === null) return;
+        note = ask;
+      }
+      try {
+        const res = await fetch(`/api/t3/reconcile/${encodeURIComponent(orderSn)}/feedback?token=${encodeURIComponent(compositeToken)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ decision, note })
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        await loadReconcile();
+      } catch (err) {
+        alert(`Lỗi gửi phản hồi đối soát: ${err.message}`);
+      }
+    }
+
+    document.getElementById('btn-reload').addEventListener('click', loadReconcile);
+    dateInput.addEventListener('change', loadReconcile);
+    searchInput.addEventListener('input', renderRows);
+    document.getElementById('btn-excel').addEventListener('click', () => {
+      const dateParam = dateInput.value ? `&date=${encodeURIComponent(dateInput.value)}` : '';
+      window.location.href = `/api/t3/reconcile/export-excel?token=${encodeURIComponent(compositeToken)}${dateParam}`;
+    });
+
+    loadReconcile();
+  </script>
+</body>
+
+</html>

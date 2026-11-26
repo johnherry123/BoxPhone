@@ -123,6 +123,72 @@ public sealed class H264FrameDecoder : IAsyncDisposable
     }
 
     /// <summary>
+    /// Encodes the latest decoded BGR frame into a JPEG byte array in memory (thread-safe).
+    /// Returns <c>null</c> if no decoded frame is currently available.
+    /// </summary>
+    public byte[]? TryEncodeLatestJpeg(int quality = 85)
+    {
+        using var mat = GetLatestFrameMat();
+        if (mat is null || mat.Empty()) return null;
+
+        int clampedQuality = Math.Clamp(quality, 30, 100);
+        Cv2.ImEncode(".jpg", mat, out byte[] jpgBytes, new ImageEncodingParam(ImwriteFlags.JpegQuality, clampedQuality));
+        return jpgBytes is { Length: > 0 } ? jpgBytes : null;
+    }
+
+    /// <summary>
+    /// Converts raw PNG screenshot bytes (e.g. from <c>screencap -p</c>) into compact JPEG bytes.
+    /// </summary>
+    public static byte[]? ConvertPngToJpeg(byte[] pngBytes, int quality = 85)
+    {
+        if (pngBytes is not { Length: > 8 }) return null;
+        try
+        {
+            using var mat = Cv2.ImDecode(pngBytes, ImreadModes.Color);
+            if (mat.Empty()) return null;
+            int clampedQuality = Math.Clamp(quality, 30, 100);
+            Cv2.ImEncode(".jpg", mat, out byte[] jpg, new ImageEncodingParam(ImwriteFlags.JpegQuality, clampedQuality));
+            return jpg is { Length: > 0 } ? jpg : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Computes the average BGR channel color standard deviation of the latest decoded frame.
+    /// Used in Step 5 of session reset to detect hung solid black/white screens (StdDev ≈ 0).
+    /// Returns <c>null</c> if no decoded frame is currently buffered.
+    /// </summary>
+    public double? TryComputeLatestFrameColorStdDev()
+    {
+        using var mat = GetLatestFrameMat();
+        if (mat is null || mat.Empty()) return null;
+        Cv2.MeanStdDev(mat, out _, out Scalar stdDev);
+        return (stdDev.Val0 + stdDev.Val1 + stdDev.Val2) / 3.0;
+    }
+
+    /// <summary>
+    /// Computes the average BGR channel color standard deviation from encoded PNG/JPEG image bytes.
+    /// </summary>
+    public static double? ComputeImageColorStdDev(byte[] imageBytes)
+    {
+        if (imageBytes is not { Length: > 8 }) return null;
+        try
+        {
+            using var mat = Cv2.ImDecode(imageBytes, ImreadModes.Color);
+            if (mat.Empty()) return null;
+            Cv2.MeanStdDev(mat, out _, out Scalar stdDev);
+            return (stdDev.Val0 + stdDev.Val1 + stdDev.Val2) / 3.0;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Trả về SPS/PPS + IDR buffer để phát lại qua WebSocket.
     /// Caller KHÔNG cần dispose — buffer là managed byte[].
     /// </summary>

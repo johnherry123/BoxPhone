@@ -243,10 +243,13 @@ export class H264Player {
   }
 
   _onVideoFrame(frame) {
-    const { displayWidth: w, displayHeight: h } = frame;
-    this._syncCanvasSize(w, h);
-    this.ctx2d.drawImage(frame, 0, 0, w, h);
-    frame.close();
+    try {
+      const { displayWidth: w, displayHeight: h } = frame;
+      this._syncCanvasSize(w, h);
+      this.ctx2d.drawImage(frame, 0, 0, w, h);
+    } finally {
+      frame.close();
+    }
 
     this._frameCount++;
     if (this._frameCount === 1) {

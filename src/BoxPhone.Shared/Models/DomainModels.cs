@@ -71,8 +71,10 @@ public enum DeviceLifecycleState
     Offline,
     Bootstrapping,
     Idle,
+    Ready,
     RunningWorkflow,
     WaitingForIpRotation,
+    ResettingSession,
     CaptchaDetected,
     Faulted,
     ShuttingDown
