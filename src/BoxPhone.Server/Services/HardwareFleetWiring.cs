@@ -21,10 +21,13 @@ using BoxPhone.Runtime.Actors;
 using BoxPhone.Runtime.Vision;
 using BoxPhone.Server.Persistence;
 using BoxPhone.Server.Persistence.Entities;
+using BoxPhone.Shared.Abstractions;
 using BoxPhone.Transport;
 using BoxPhone.Transport.Adb;
+using BoxPhone.Transport.Bootstrapping;
 using BoxPhone.Transport.Port;
 using BoxPhone.Transport.Scrcpy;
+using Microsoft.Extensions.Hosting;
 
 namespace BoxPhone.Server.Services;
 
@@ -557,158 +560,32 @@ public sealed class PcUsbNetworkCoordinator
     }
 
     /// <summary>
-    /// Ensures USB-only internet tunnel (WiFi=OFF, 4G=OFF, global http_proxy=:0, tun0 UP via 127.0.0.1:1080)
-    /// so Chrome, Shopee, TikTok &amp; all Android apps see a VALIDATED network without WiFi, SIM, or OTG-LAN.
-    /// If tun0 is already up, completes in ~15ms without touching the screen!
+    /// Ensures USB-only internet tunnel via the pluggable <see cref="IDeviceNetworkBootstrapper"/> strategy.
+    /// Tries RootTProxy first (production, no VPN flag); falls back to VpnApk on unrooted devices.
     /// </summary>
     private async Task EnsureUsbCableTunnelAsync(AdbSmartSocketClient adb, string serial, CancellationToken ct)
     {
-        const string ReadyMarker = "/data/local/tmp/.bp_usb_tun_v3";
+        // Strategy cascade: TProxy (production) → VpnApk (legacy fallback)
+        IDeviceNetworkBootstrapper[] strategies =
+        [
+            new RootTProxyBootstrapper(adb, _log),
+#pragma warning disable CS0618 // Obsolete — intentional legacy fallback
+            new VpnApkBootstrapper(adb, _log),
+#pragma warning restore CS0618
+        ];
 
-        await adb.ShellCommandAsync(
-            serial,
-            "cmd wifi set-wifi-enabled disabled 2>/dev/null; svc wifi disable; svc data disable; settings put global http_proxy :0",
-            ct);
-
-        string checkOut = await adb.ShellCommandAsync(
-            serial,
-            $"ip addr show tun0 2>/dev/null; [ -f {ReadyMarker} ] && echo BP_TUN_V3_READY",
-            ct);
-        if (checkOut.Contains("inet ", StringComparison.Ordinal) &&
-            !checkOut.Contains("fc00::", StringComparison.Ordinal) &&
-            checkOut.Contains("BP_TUN_V3_READY", StringComparison.Ordinal))
+        foreach (var strategy in strategies)
         {
-            return; // IPv4-only tun0 + UDP-in-TCP DNS mode active — zero UI touch!
-        }
-
-        // Ensure helper APK is installed if missing
-        string pmOut = await adb.ShellCommandAsync(serial, "pm path hev.sockstun 2>/dev/null", ct);
-        if (!pmOut.Contains("package:", StringComparison.Ordinal))
-        {
-            string[] apkCandidates =
-            [
-                Path.Combine(AppContext.BaseDirectory, "tools", "sockstun.apk"),
-                Path.Combine(Directory.GetCurrentDirectory(), "tools", "sockstun.apk"),
-                Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "tools", "sockstun.apk"))
-            ];
-            string? apkPath = apkCandidates.FirstOrDefault(File.Exists);
-            if (apkPath is not null)
+            _log.LogDebug("[{S}] Trying network bootstrapper: {Strategy}", serial, strategy.StrategyName);
+            bool ok = await strategy.EnsureTunnelAsync(serial, ct);
+            if (ok)
             {
-                byte[] apkBytes = await File.ReadAllBytesAsync(apkPath, ct);
-                string remoteApk = $"/data/local/tmp/bp_st_{Guid.NewGuid():N}.apk";
-                await adb.PushFileAsync(serial, apkBytes, remoteApk, 0x1A4, ct);
-                await adb.ShellCommandAsync(serial, $"pm install -r -g {remoteApk}; rm -f {remoteApk}", ct);
+                _log.LogInformation("[{S}] Network tunnel active via {Strategy}.", serial, strategy.StrategyName);
+                return;
             }
         }
 
-        // Wake screen, grant ACTIVATE_VPN, and inspect SocksTun settings
-        await adb.ShellCommandAsync(
-            serial,
-            "input keyevent 224; wm dismiss-keyguard; " +
-            "appops set hev.sockstun ACTIVATE_VPN allow 2>/dev/null; " +
-            "cmd appops set hev.sockstun ACTIVATE_VPN allow 2>/dev/null; " +
-            "am start -n hev.sockstun/.MainActivity",
-            ct);
-        await Task.Delay(900, ct);
-
-        string xml = await adb.ShellCommandAsync(
-            serial,
-            "uiautomator dump /data/local/tmp/bp_st.xml >/dev/null 2>&1 && cat /data/local/tmp/bp_st.xml",
-            ct);
-
-        bool udpInTcpChecked = System.Text.RegularExpressions.Regex.IsMatch(
-            xml, @"resource-id=""hev\.sockstun:id/udp_in_tcp""[^>]*checked=""true""");
-        bool ipv6Checked = System.Text.RegularExpressions.Regex.IsMatch(
-            xml, @"resource-id=""hev\.sockstun:id/ipv6""[^>]*checked=""true""");
-
-        // Enforce BOTH: udp_in_tcp = TRUE and ipv6 = FALSE (so apps never hang on dead IPv6 routes!)
-        if (!udpInTcpChecked || ipv6Checked)
-        {
-            var disableMatch = System.Text.RegularExpressions.Regex.Match(
-                xml,
-                @"text=""Disable""[^>]*resource-id=""hev\.sockstun:id/control""[^>]*bounds=""\[(\d+),(\d+)\]\[(\d+),(\d+)\]""");
-            if (disableMatch.Success)
-            {
-                int dx = (int.Parse(disableMatch.Groups[1].Value) + int.Parse(disableMatch.Groups[3].Value)) / 2;
-                int dy = (int.Parse(disableMatch.Groups[2].Value) + int.Parse(disableMatch.Groups[4].Value)) / 2;
-                await adb.ShellCommandAsync(serial, $"input tap {dx} {dy}", ct);
-                await Task.Delay(600, ct);
-                xml = await adb.ShellCommandAsync(
-                    serial,
-                    "uiautomator dump /data/local/tmp/bp_st.xml >/dev/null 2>&1 && cat /data/local/tmp/bp_st.xml",
-                    ct);
-            }
-
-            var udpBoxMatch = System.Text.RegularExpressions.Regex.Match(
-                xml, @"resource-id=""hev\.sockstun:id/udp_in_tcp""[^>]*checked=""false""[^>]*bounds=""\[(\d+),(\d+)\]\[(\d+),(\d+)\]""");
-            if (udpBoxMatch.Success)
-            {
-                int ux = (int.Parse(udpBoxMatch.Groups[1].Value) + int.Parse(udpBoxMatch.Groups[3].Value)) / 2;
-                int uy = (int.Parse(udpBoxMatch.Groups[2].Value) + int.Parse(udpBoxMatch.Groups[4].Value)) / 2;
-                await adb.ShellCommandAsync(serial, $"input tap {ux} {uy}", ct);
-                await Task.Delay(250, ct);
-                udpInTcpChecked = true;
-            }
-
-            var ipv6BoxMatch = System.Text.RegularExpressions.Regex.Match(
-                xml, @"resource-id=""hev\.sockstun:id/ipv6""[^>]*checked=""true""[^>]*bounds=""\[(\d+),(\d+)\]\[(\d+),(\d+)\]""");
-            if (ipv6BoxMatch.Success)
-            {
-                int v6x = (int.Parse(ipv6BoxMatch.Groups[1].Value) + int.Parse(ipv6BoxMatch.Groups[3].Value)) / 2;
-                int v6y = (int.Parse(ipv6BoxMatch.Groups[2].Value) + int.Parse(ipv6BoxMatch.Groups[4].Value)) / 2;
-                await adb.ShellCommandAsync(serial, $"input tap {v6x} {v6y}", ct);
-                await Task.Delay(250, ct);
-                ipv6Checked = false;
-            }
-
-            var saveMatch = System.Text.RegularExpressions.Regex.Match(
-                xml, @"resource-id=""hev\.sockstun:id/save""[^>]*bounds=""\[(\d+),(\d+)\]\[(\d+),(\d+)\]""");
-            if (saveMatch.Success)
-            {
-                int sx = (int.Parse(saveMatch.Groups[1].Value) + int.Parse(saveMatch.Groups[3].Value)) / 2;
-                int sy = (int.Parse(saveMatch.Groups[2].Value) + int.Parse(saveMatch.Groups[4].Value)) / 2;
-                await adb.ShellCommandAsync(serial, $"input tap {sx} {sy}", ct);
-                await Task.Delay(250, ct);
-            }
-        }
-
-        // Tap Enable if tunnel is not yet enabled
-        var enableMatch = System.Text.RegularExpressions.Regex.Match(
-            xml,
-            @"text=""Enable""[^>]*resource-id=""hev\.sockstun:id/control""[^>]*bounds=""\[(\d+),(\d+)\]\[(\d+),(\d+)\]""");
-        if (enableMatch.Success)
-        {
-            int cx = (int.Parse(enableMatch.Groups[1].Value) + int.Parse(enableMatch.Groups[3].Value)) / 2;
-            int cy = (int.Parse(enableMatch.Groups[2].Value) + int.Parse(enableMatch.Groups[4].Value)) / 2;
-            await adb.ShellCommandAsync(serial, $"input tap {cx} {cy}", ct);
-            await Task.Delay(700, ct);
-
-            string dlgXml = await adb.ShellCommandAsync(
-                serial,
-                "uiautomator dump /data/local/tmp/bp_vpn.xml >/dev/null 2>&1 && cat /data/local/tmp/bp_vpn.xml",
-                ct);
-            var okMatch = System.Text.RegularExpressions.Regex.Match(
-                dlgXml,
-                @"resource-id=""android:id/button1""[^>]*bounds=""\[(\d+),(\d+)\]\[(\d+),(\d+)\]""");
-            if (okMatch.Success)
-            {
-                int ox = (int.Parse(okMatch.Groups[1].Value) + int.Parse(okMatch.Groups[3].Value)) / 2;
-                int oy = (int.Parse(okMatch.Groups[2].Value) + int.Parse(okMatch.Groups[4].Value)) / 2;
-                await adb.ShellCommandAsync(serial, $"input tap {ox} {oy}", ct);
-                await Task.Delay(600, ct);
-            }
-        }
-
-        string verifyTun = await adb.ShellCommandAsync(serial, "ip addr show tun0 2>/dev/null", ct);
-        if (verifyTun.Contains("inet ", StringComparison.Ordinal) &&
-            !verifyTun.Contains("fc00::", StringComparison.Ordinal) &&
-            udpInTcpChecked)
-        {
-            await adb.ShellCommandAsync(serial, $"touch {ReadyMarker}", ct);
-        }
-
-        await adb.ShellCommandAsync(serial, "input keyevent 4", ct);
-        _log.LogInformation("[{S}] USB cable tunnel (IPv4-only tun0 + CMD=0x05 UDP-in-TCP → 127.0.0.1:1080) active.", serial);
+        _log.LogWarning("[{S}] All network bootstrapper strategies exhausted — tunnel may not be active.", serial);
     }
 }
 
@@ -808,6 +685,7 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
     private readonly IUpstreamProxyFactory               _proxyFactory;
     private readonly IServiceScopeFactory                _scopeFactory;
     private readonly PcUsbNetworkCoordinator             _netCoordinator;
+    private readonly IHostEnvironment                    _env;
     private readonly Lazy<byte[]>                        _serverJar;
     private DateTimeOffset                               _lastAdbAutoStartAttempt = DateTimeOffset.MinValue;
 
@@ -820,6 +698,7 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
         IUpstreamProxyFactory               proxyFactory,
         IServiceScopeFactory                scopeFactory,
         PcUsbNetworkCoordinator             netCoordinator,
+        IHostEnvironment                    env,
         IConfiguration                      config)
     {
         _log            = log;
@@ -828,6 +707,7 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
         _proxyFactory   = proxyFactory;
         _scopeFactory   = scopeFactory;
         _netCoordinator = netCoordinator;
+        _env            = env;
         _disableNetworkIsolation = config.GetValue<bool>("BoxPhone:DisableNetworkIsolation", false);
 
         string adbHost = config["BoxPhone:AdbHost"] ?? "127.0.0.1";
@@ -954,9 +834,19 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
         await _adb.SetupReversePortAsync(serial, 1080, assignedPcPort, ct);
 
         // 5. Start local Dual-Protocol (HTTP + SOCKS5 + DNS-over-TCP) Bridge on 127.0.0.1:<assignedPcPort>
-        var upstreamProxy = _disableNetworkIsolation
-            ? (IUpstreamProxy)new DirectPcUpstreamProxy()   // bypass Zero-Leak: use PC internet directly
-            : _proxyFactory.Create(serial);
+        IUpstreamProxy upstreamProxy;
+        if (_disableNetworkIsolation)
+        {
+            if (_env.IsProduction())
+                throw new InvalidOperationException(
+                    "DirectPcUpstreamProxy is FORBIDDEN in Production. " +
+                    "Set BoxPhone:AllowUnsafePcDirectNetwork=true in appsettings to override.");
+            upstreamProxy = new DirectPcUpstreamProxy();
+        }
+        else
+        {
+            upstreamProxy = _proxyFactory.Create(serial);
+        }
         var tunnelBridge  = new Socks5TunnelBridge(
             _loggerFactory.CreateLogger<Socks5TunnelBridge>(),
             upstreamProxy,

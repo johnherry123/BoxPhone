@@ -109,10 +109,64 @@ public sealed class ScrcpyControlSocket : IDisposable
     /// either UHID (if available) or /dev/input/eventX directly.
     /// Latency ≤ 2 ms on a local USB connection.
     /// </summary>
+    /// <summary>
+    /// Injects a touch event using UHID_INPUT (type=13) HID report.
+    /// Produces real /dev/input/eventX hardware events indistinguishable from physical touch.
+    /// Falls back to INJECT_TOUCH_EVENT if UHID device was not created.
+    /// </summary>
+    public async ValueTask InjectTouchViaUhidAsync(HardwareTouch touch,
+                                                    int screenWidth, int screenHeight,
+                                                    CancellationToken ct = default)
+    {
+        // SC_CONTROL_MSG_TYPE_UHID_INPUT (type=13):
+        // [1]  type = 13
+        // [2]  id (ushort BE) = 0 (matches UHID_CREATE id)
+        // [2]  size (ushort BE) = report length
+        // [N]  HID report bytes
+        //
+        // HID Touch Report (matches the descriptor in AdbConstants):
+        // [1]  Tip Switch (1=pressed, 0=released)
+        // [2]  Contact ID (LE)
+        // [2]  X (LE, 0..32767)
+        // [2]  Y (LE, 0..32767)
+        // [2]  Pressure (LE, 0..1023)
+
+        byte tipSwitch = touch.Phase == TouchPhase.End ? (byte)0 : (byte)1;
+        ushort contactId = (ushort)touch.SlotId;
+        ushort absX = (ushort)Math.Clamp((int)(touch.NormX * 32767), 0, 32767);
+        ushort absY = (ushort)Math.Clamp((int)(touch.NormY * 32767), 0, 32767);
+        ushort pressure = touch.Phase == TouchPhase.End
+            ? (ushort)0
+            : (ushort)Math.Clamp((int)(touch.PressureRaw / 255.0f * 1023f), 1, 1023);
+
+        const int reportSize = 9;
+        byte[] report = new byte[reportSize];
+        report[0] = tipSwitch;
+        report[1] = (byte)(contactId & 0xFF); report[2] = (byte)(contactId >> 8);
+        report[3] = (byte)(absX & 0xFF);      report[4] = (byte)(absX >> 8);
+        report[5] = (byte)(absY & 0xFF);      report[6] = (byte)(absY >> 8);
+        report[7] = (byte)(pressure & 0xFF);  report[8] = (byte)(pressure >> 8);
+
+        // UHID_INPUT message: [type=13][id=0 BE][size BE][report...]
+        byte[] msg = new byte[1 + 2 + 2 + reportSize];
+        msg[0] = AdbConstants.MsgUhidInput;
+        WriteUInt16Be(msg, 1, 0);  // device id
+        WriteUInt16Be(msg, 3, (ushort)reportSize);
+        report.CopyTo(msg, 5);
+
+        await SendRawAsync(msg, ct);
+    }
+
     public async ValueTask InjectTouchAsync(HardwareTouch touch,
                                              int screenWidth, int screenHeight,
                                              CancellationToken ct = default)
     {
+        if (_uhidCreated)
+        {
+            await InjectTouchViaUhidAsync(touch, screenWidth, screenHeight, ct);
+            return;
+        }
+
         // SC_CONTROL_MSG_TYPE_INJECT_TOUCH_EVENT (type=2) — 32 bytes total:
         // [1]  type = 2
         // [1]  action (MotionEvent constant)

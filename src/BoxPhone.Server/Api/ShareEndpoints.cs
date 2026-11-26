@@ -16,6 +16,7 @@
 //   GET    /api/customer/{id}/frame/{serial}.png – live PNG fallback for iOS/Zalo WebViews
 //   POST   /api/customer/{id}/action/{serial}    – key/wake/paste (ONLY when AllowControl=true)
 // ===========================================================================
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -94,6 +95,7 @@ public static class ShareEndpoints
             {
                 Id                = id,
                 SecretKey         = secret,
+                SecretKeyHash     = HashToken(secret),
                 CustomerName      = name,
                 AllowedSerialsCsv = string.Join(',', serials),
                 AllowControl      = req.AllowControl,
@@ -202,6 +204,7 @@ public static class ShareEndpoints
 
         // Customer Manifest — returns ONLY assigned devices & permission (0% Proxy/Admin info!)
         app.MapGet("/api/customer/{id}/manifest", async (
+            HttpContext ctx,
             string id,
             [FromQuery] string? k,
             BoxPhoneDbContext db,
@@ -209,6 +212,12 @@ public static class ShareEndpoints
             PublicShareTunnelService tunnel,
             CancellationToken ct) =>
         {
+            if (CustomerRateLimiter.IsRateLimited(ctx))
+            {
+                ctx.Response.StatusCode = 429;
+                return Results.StatusCode(429);
+            }
+
             var (ok, err, share, serials) = await ValidateCustomerAccessAsync(db, id, k, ct);
             if (!ok || share is null)
                 return Results.Json(new { error = err }, statusCode: 403);
@@ -263,6 +272,12 @@ public static class ShareEndpoints
             PublicShareTunnelService tunnel,
             CancellationToken ct) =>
         {
+            if (CustomerRateLimiter.IsRateLimited(ctx))
+            {
+                ctx.Response.StatusCode = 429;
+                return;
+            }
+
             var (ok, _, share, serials) = await ValidateCustomerAccessAsync(db, id, k, ct);
             if (!ok || share is null || !serials.Contains(serial, StringComparer.OrdinalIgnoreCase))
             {
@@ -315,6 +330,7 @@ public static class ShareEndpoints
 
         // Customer Hardware Keys / Wake / Vietnamese Text Input (ONLY when AllowControl == true!)
         app.MapPost("/api/customer/{id}/action/{serial}", async (
+            HttpContext ctx,
             string id,
             string serial,
             [FromQuery] string? k,
@@ -323,6 +339,12 @@ public static class ShareEndpoints
             DeviceActorSupervisor supervisor,
             CancellationToken ct) =>
         {
+            if (CustomerRateLimiter.IsRateLimited(ctx))
+            {
+                ctx.Response.StatusCode = 429;
+                return Results.StatusCode(429);
+            }
+
             var (ok, err, share, serials) = await ValidateCustomerAccessAsync(db, id, k, ct);
             if (!ok || share is null || !serials.Contains(serial, StringComparer.OrdinalIgnoreCase))
                 return Results.Json(new { error = err ?? "Không có quyền truy cập thiết bị này." }, statusCode: 403);
@@ -385,7 +407,13 @@ public static class ShareEndpoints
             return (false, "Thiếu mã truy cập phòng xem.", null, []);
 
         var share = await db.ShareLinks.AsNoTracking().FirstOrDefaultAsync(s => s.Id == id, ct);
-        if (share is null || !FixedEquals(share.SecretKey, secretKey.Trim()))
+        // If SecretKeyHash is populated, validate against hash; otherwise fall back to plaintext comparison
+        string providedHash = HashToken(secretKey.Trim());
+        bool keyMatch = share is not null
+            && (!string.IsNullOrEmpty(share.SecretKeyHash)
+                ? FixedEquals(share.SecretKeyHash, providedHash)
+                : FixedEquals(share.SecretKey, secretKey.Trim()));
+        if (share is null || !keyMatch)
             return (false, "Đường dẫn xem không tồn tại hoặc đã bị thu hồi.", null, []);
 
         if (!share.IsActive)
@@ -444,6 +472,12 @@ public static class ShareEndpoints
         return new string(chars);
     }
 
+    private static string HashToken(string token)
+    {
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(token));
+        return Convert.ToHexStringLower(hash);
+    }
+
     private static string ReadViewerBaseUrl(string rootPath)
     {
         try
@@ -478,3 +512,21 @@ public sealed record CustomerActionRequest(
     string? Type,
     int?    KeyCode,
     string? Text);
+
+internal static class CustomerRateLimiter
+{
+    private static readonly ConcurrentDictionary<string, (int Count, DateTime WindowStart)> _counters = new();
+    private const int MaxRequestsPerMinute = 60;
+
+    public static bool IsRateLimited(HttpContext ctx)
+    {
+        string key = ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        var now = DateTime.UtcNow;
+        var entry = _counters.AddOrUpdate(key,
+            _ => (1, now),
+            (_, prev) => now - prev.WindowStart > TimeSpan.FromMinutes(1)
+                ? (1, now)
+                : (prev.Count + 1, prev.WindowStart));
+        return entry.Count > MaxRequestsPerMinute;
+    }
+}

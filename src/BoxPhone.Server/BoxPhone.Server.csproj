@@ -23,4 +23,7 @@
     <ProjectReference Include="..\BoxPhone.Networking\BoxPhone.Networking.csproj" />
     <ProjectReference Include="..\BoxPhone.Transport\BoxPhone.Transport.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Content Include="..\..\tools\scrcpy-server.jar" Link="tools\scrcpy-server.jar" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

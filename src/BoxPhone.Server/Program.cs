@@ -223,7 +223,8 @@ try
             "ALTER TABLE ProxyProfiles ADD COLUMN LastIsp TEXT;",
             "ALTER TABLE ProxyProfiles ADD COLUMN LastTimezone TEXT;",
             "ALTER TABLE ProxyProfiles ADD COLUMN IsHealthy INTEGER NOT NULL DEFAULT 1;",
-            "ALTER TABLE ProxyProfiles ADD COLUMN LastRotatedUtc TEXT;"
+            "ALTER TABLE ProxyProfiles ADD COLUMN LastRotatedUtc TEXT;",
+            "ALTER TABLE ShareLinks ADD COLUMN SecretKeyHash TEXT NOT NULL DEFAULT '';"
         ];
         foreach (string sql in migrations)
         {

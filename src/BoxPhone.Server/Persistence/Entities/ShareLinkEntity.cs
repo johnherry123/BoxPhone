@@ -9,6 +9,7 @@ public sealed class ShareLinkEntity
 {
     public string          Id                { get; set; } = string.Empty;
     public string          SecretKey         { get; set; } = string.Empty;
+    public string          SecretKeyHash     { get; set; } = string.Empty;
     public string          CustomerName      { get; set; } = string.Empty;
     public string          AllowedSerialsCsv { get; set; } = string.Empty;
     public bool            AllowControl      { get; set; }

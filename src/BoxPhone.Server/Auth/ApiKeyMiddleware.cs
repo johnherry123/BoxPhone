@@ -7,6 +7,7 @@
 // JWT Bearer is left untouched — both auth paths work in parallel.
 // ===========================================================================
 using System.Security.Claims;
+using System.Security.Cryptography;
 using Microsoft.Extensions.Primitives;
 
 namespace BoxPhone.Server.Auth;
@@ -72,15 +73,14 @@ public sealed class ApiKeyMiddleware
     }
 
     /// <summary>
-    /// Constant-time string comparison to prevent timing attacks.
+    /// Constant-time string comparison using CryptographicOperations.FixedTimeEquals.
+    /// Converts to UTF-8 bytes to avoid length leak from string comparison.
     /// </summary>
     private static bool CryptographicEquals(string a, string b)
     {
-        if (a.Length != b.Length) return false;
-        int diff = 0;
-        for (int i = 0; i < a.Length; i++)
-            diff |= a[i] ^ b[i];
-        return diff == 0;
+        byte[] ba = System.Text.Encoding.UTF8.GetBytes(a);
+        byte[] bb = System.Text.Encoding.UTF8.GetBytes(b);
+        return CryptographicOperations.FixedTimeEquals(ba, bb);
     }
 }
 
