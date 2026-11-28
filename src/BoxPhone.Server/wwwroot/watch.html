@@ -3,7 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>BoxPhone Live — Xem Điện Thoại Trực Tiếp</title>
+  <title>BoxPhone Live — Điều Khiển &amp; Xem Điện Thoại Trực Tiếp</title>
+  <script>
+    if (localStorage.getItem('bp_ant_theme') === 'dark') {
+      document.documentElement.classList.add('dark');
+    }
+  </script>
   <style>
     :root {
       --bg: #f5f7fa;
@@ -14,6 +19,7 @@
       --text: rgba(0, 0, 0, 0.88);
       --muted: rgba(0, 0, 0, 0.55);
       --primary: #1677ff;
+      --primary-hi: #4096ff;
       --primary-soft: #e6f4ff;
       --primary-border: #91caff;
       --emerald: #52c41a;
@@ -29,7 +35,7 @@
       --danger-soft: #fff2f0;
       --danger-border: #ffccc7;
       --shadow: 0 2px 8px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
-      --card-w: 295px;
+      --card-w: 325px;
     }
     html.dark {
       --bg: #0a0c10;
@@ -40,6 +46,7 @@
       --text: rgba(255, 255, 255, 0.88);
       --muted: rgba(255, 255, 255, 0.55);
       --primary: #1668dc;
+      --primary-hi: #3c89e8;
       --primary-soft: rgba(22, 104, 220, 0.18);
       --primary-border: #15417e;
       --emerald-text: #73d13d;
@@ -50,7 +57,7 @@
       --amber-border: #594214;
       --danger-text: #ff7875;
       --danger-soft: rgba(220, 68, 70, 0.16);
-      --danger-border: #58181c;
+      --danger-border: #594214;
       --shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -59,15 +66,17 @@
       background: var(--bg);
       color: var(--text);
       min-height: 100vh;
+      min-height: 100dvh;
       display: flex;
       flex-direction: column;
       user-select: none;
+      -webkit-tap-highlight-color: transparent;
     }
     .topbar {
       background: var(--surface);
       border-bottom: 1px solid var(--border);
       box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
-      padding: 10px 20px;
+      padding: 10px 18px;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -77,11 +86,11 @@
       top: 0;
       z-index: 50;
     }
-    .brand { display: flex; align-items: center; gap: 11px; }
+    .brand { display: flex; align-items: center; gap: 10px; }
     .brand-icon {
-      width: 34px; height: 34px; border-radius: 8px;
+      width: 32px; height: 32px; border-radius: 8px;
       background: var(--primary);
-      display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 13px;
+      display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 12.5px;
       box-shadow: 0 2px 6px rgba(22, 119, 255, 0.25);
     }
     .room-title { font-size: 15px; font-weight: 600; }
@@ -89,7 +98,7 @@
     .controls-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .badge {
       display: inline-flex; align-items: center; gap: 6px;
-      padding: 4px 11px; border-radius: 6px; font-size: 12.5px; font-weight: 500;
+      padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 500;
       border: 1px solid var(--border-hi); background: var(--elevated);
     }
     .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--amber); }
@@ -113,29 +122,29 @@
     .theme-btn:hover { border-color: var(--primary); color: var(--primary); }
     .stage {
       flex: 1;
-      padding: 20px;
+      padding: 16px;
       display: flex;
       flex-wrap: wrap;
       justify-content: center;
       align-items: flex-start;
-      gap: 20px;
+      gap: 18px;
     }
     .status-box {
-      margin: 56px auto;
+      margin: 48px auto;
       max-width: 440px;
       text-align: center;
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 12px;
-      padding: 32px 26px;
+      padding: 30px 24px;
       box-shadow: var(--shadow);
     }
     .spinner {
-      width: 32px; height: 32px; border-radius: 50%;
+      width: 30px; height: 30px; border-radius: 50%;
       border: 3px solid var(--primary-soft);
       border-top-color: var(--primary);
-      animation: spin 0.85s linear infinite;
-      margin: 0 auto 14px;
+      animation: spin 0.8s linear infinite;
+      margin: 0 auto 12px;
     }
     @keyframes spin { to { transform: rotate(360deg); } }
     .status-box h2 { font-size: 16px; font-weight: 600; margin-bottom: 8px; }
@@ -151,7 +160,7 @@
       flex-direction: column;
     }
     .phone-head {
-      padding: 9px 12px;
+      padding: 8px 12px;
       background: var(--surface);
       border-bottom: 1px solid var(--border);
       display: flex;
@@ -159,6 +168,7 @@
       justify-content: space-between;
       font-size: 13px;
       font-weight: 600;
+      gap: 6px;
     }
     .phone-idx {
       color: var(--primary);
@@ -168,8 +178,24 @@
       border-radius: 4px;
       font-family: monospace;
       font-size: 11.5px;
-      margin-right: 7px;
+      margin-right: 6px;
     }
+    .head-actions {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .mini-head-btn {
+      border: 1px solid var(--border-hi);
+      background: var(--elevated);
+      color: var(--text);
+      font-size: 11px;
+      font-weight: 500;
+      padding: 2px 7px;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    .mini-head-btn:hover { border-color: var(--primary); color: var(--primary); }
     .live-pill {
       font-size: 11px; font-weight: 600; color: var(--emerald-text);
       background: var(--emerald-soft); border: 1px solid var(--emerald-border);
@@ -180,10 +206,45 @@
       background: var(--danger-soft); border: 1px solid var(--danger-border);
       padding: 1px 7px; border-radius: 4px;
     }
+    /* Quick App Strip */
+    .quick-strip {
+      display: flex;
+      gap: 5px;
+      padding: 6px 8px;
+      background: var(--elevated);
+      border-bottom: 1px solid var(--border);
+      overflow-x: auto;
+      scrollbar-width: none;
+      -webkit-overflow-scrolling: touch;
+    }
+    .quick-strip::-webkit-scrollbar { display: none; }
+    .quick-chip {
+      flex-shrink: 0;
+      border: 1px solid var(--border-hi);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 4px 9px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+    .quick-chip:hover, .quick-chip:active {
+      border-color: var(--primary);
+      color: var(--primary);
+      background: var(--primary-soft);
+    }
+    .quick-chip-primary {
+      background: var(--primary-soft);
+      border-color: var(--primary-border);
+      color: var(--primary);
+      font-weight: 600;
+    }
     .canvas-wrap {
       position: relative;
       width: 100%;
-      aspect-ratio: 442 / 960;
+      aspect-ratio: 360 / 800;
       background: #0b0f17;
       overflow: hidden;
       touch-action: none;
@@ -194,6 +255,23 @@
       height: 100%;
       display: block;
       object-fit: contain;
+    }
+    .touch-ripple {
+      position: absolute;
+      width: 26px;
+      height: 26px;
+      margin-left: -13px;
+      margin-top: -13px;
+      border-radius: 50%;
+      background: rgba(22, 119, 255, 0.3);
+      border: 2px solid rgba(255, 255, 255, 0.88);
+      pointer-events: none;
+      animation: touchPop 260ms ease-out forwards;
+      z-index: 15;
+    }
+    @keyframes touchPop {
+      0% { transform: scale(0.45); opacity: 0.95; }
+      100% { transform: scale(1.35); opacity: 0; }
     }
     .stream-loader {
       position: absolute;
@@ -209,17 +287,53 @@
       pointer-events: none;
     }
     .type-bar {
-      display: flex; gap: 6px; padding: 8px 10px;
-      background: var(--elevated); border-top: 1px solid var(--border);
+      display: flex;
+      gap: 5px;
+      padding: 7px 8px;
+      background: var(--elevated);
+      border-top: 1px solid var(--border);
+      align-items: center;
     }
     .type-bar input {
-      flex: 1; background: var(--surface); border: 1px solid var(--border-hi);
-      border-radius: 6px; padding: 6px 9px; color: var(--text); font-size: 12.5px; outline: none;
+      flex: 1;
+      min-width: 0;
+      background: var(--surface);
+      border: 1px solid var(--border-hi);
+      border-radius: 6px;
+      padding: 6px 9px;
+      color: var(--text);
+      font-size: 13px;
+      outline: none;
     }
     .type-bar input:focus { border-color: var(--primary); }
-    .type-bar button {
-      background: var(--primary); color: #fff; border: none;
-      border-radius: 6px; padding: 0 12px; font-size: 12.5px; font-weight: 500; cursor: pointer;
+    .type-btn-send {
+      background: var(--primary);
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      height: 31px;
+      padding: 0 11px;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .type-btn-key {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border-hi);
+      border-radius: 6px;
+      height: 31px;
+      padding: 0 8px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .type-btn-key:active, .type-btn-key:hover {
+      border-color: var(--primary);
+      color: var(--primary);
+      background: var(--primary-soft);
     }
     .phone-chin {
       display: grid;
@@ -228,11 +342,16 @@
       border-top: 1px solid var(--border);
     }
     .chin-btn {
-      background: transparent; border: none; color: var(--muted);
-      padding: 9px 0; font-size: 12px; font-weight: 500; cursor: pointer;
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      padding: 10px 0;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
       transition: background 120ms, color 120ms;
     }
-    .chin-btn:hover { background: var(--elevated); color: var(--primary); }
+    .chin-btn:hover, .chin-btn:active { background: var(--primary-soft); color: var(--primary); }
     .toast {
       position: fixed; top: 18px; left: 50%; transform: translateX(-50%);
       background: var(--surface); border: 1px solid var(--border-hi); color: var(--text);
@@ -242,22 +361,20 @@
       text-align: center;
     }
     @media (max-width: 640px) {
-      body { min-height: 100dvh; }
       .topbar { padding: 8px 12px; gap: 8px; }
       .brand { gap: 8px; }
-      .brand-icon { width: 30px; height: 30px; font-size: 12px; }
+      .brand-icon { width: 28px; height: 28px; font-size: 11.5px; }
       .room-title { font-size: 14px; }
       .room-sub { display: none; }
       .controls-right { gap: 6px; width: 100%; justify-content: space-between; }
       .zoom-wrap { display: none; }
       .badge { padding: 3px 8px; font-size: 11.5px; }
-      .stage { padding: 10px 10px calc(18px + env(safe-area-inset-bottom, 0px)); gap: 14px; }
-      .phone-card { width: min(100%, 344px) !important; border-radius: 12px; }
-      .canvas-wrap { max-height: 64dvh; }
-      .type-bar input { font-size: 16px; padding: 7px 10px; }
-      .type-bar button { padding: 0 14px; font-size: 13px; }
+      .stage { padding: 8px 8px calc(16px + env(safe-area-inset-bottom, 0px)); gap: 12px; }
+      .phone-card { width: min(100%, 358px) !important; border-radius: 12px; }
+      .canvas-wrap { max-height: 60dvh; }
+      .type-bar input { font-size: 16px; padding: 6px 9px; }
       .chin-btn { padding: 11px 0; font-size: 12.5px; }
-      .status-box { margin: 28px 8px; padding: 24px 18px; }
+      .status-box { margin: 24px 8px; padding: 24px 18px; }
     }
     [hidden] { display: none !important; }
   </style>
@@ -267,8 +384,8 @@
     <div class="brand">
       <div class="brand-icon">BP</div>
       <div>
-        <div id="room-title" class="room-title">Phòng Xem Điện Thoại Trực Tiếp</div>
-        <div class="room-sub">Hình ảnh trực tiếp 60 FPS · Mở ngay trên trình duyệt</div>
+        <div id="room-title" class="room-title">Phòng Điều Khiển Điện Thoại Trực Tiếp</div>
+        <div class="room-sub">Độ trễ thấp · Tối ưu cảm ứng &amp; gõ tiếng Việt trực tiếp</div>
       </div>
     </div>
     <div class="controls-right">
@@ -276,7 +393,7 @@
       <span id="conn-badge" class="badge"><span class="dot"></span><span id="conn-text">Đang mở màn hình…</span></span>
       <div class="zoom-wrap" title="Phóng to / Thu nhỏ kích thước màn hình">
         <span>Cỡ màn:</span>
-        <input id="zoom-slider" type="range" min="200" max="460" step="10" value="295" />
+        <input id="zoom-slider" type="range" min="220" max="480" step="10" value="325" />
       </div>
       <button type="button" id="btn-viewer-theme" class="theme-btn" title="Đổi giao diện Sáng / Tối">🌙 Tối</button>
     </div>
@@ -286,9 +403,9 @@
     <div id="status-box" class="status-box">
       <div id="status-spinner" class="spinner"></div>
       <h2 id="status-title">Đang kết nối tới điện thoại…</h2>
-      <p id="status-desc">Màn hình trực tiếp sẽ hiển thị sau giây lát.</p>
+      <p id="status-desc">Màn hình trực tiếp sẽ hiển thị ngay sau giây lát.</p>
     </div>
-    <div id="phones-wrap" style="display:flex;flex-wrap:wrap;justify-content:center;gap:20px;width:100%" hidden></div>
+    <div id="phones-wrap" style="display:flex;flex-wrap:wrap;justify-content:center;gap:18px;width:100%" hidden></div>
   </main>
 
   <div id="viewer-toast" class="toast" hidden></div>
@@ -340,6 +457,16 @@
       };
     }
 
+    function spawnRipple(wrap, e) {
+      const r = wrap.getBoundingClientRect();
+      const dot = document.createElement('span');
+      dot.className = 'touch-ripple';
+      dot.style.left = `${e.clientX - r.left}px`;
+      dot.style.top = `${e.clientY - r.top}px`;
+      wrap.appendChild(dot);
+      setTimeout(() => dot.remove(), 280);
+    }
+
     const creds = parseCredentials();
     const wsProto = location.protocol === 'https:' ? 'wss' : 'ws';
     const wsBase = `${wsProto}://${location.host}`;
@@ -386,7 +513,9 @@
       connText.textContent = 'Thiếu mã khóa';
     } else {
       syncManifest();
-      setInterval(syncManifest, 6000);
+      setInterval(() => {
+        if (!document.hidden) syncManifest();
+      }, 10000);
     }
 
     async function syncManifest() {
@@ -411,14 +540,14 @@
         }
 
         connBadge.className = 'badge badge-live';
-        connText.textContent = 'Trực tiếp 60 FPS';
+        connText.textContent = 'Trực tiếp · Mượt';
         if (data.customerName) roomTitle.textContent = data.customerName;
 
         allowControl = Boolean(data.allowControl);
         permBadge.hidden = false;
         if (allowControl) {
           permBadge.className = 'badge perm-ctrl';
-          permBadge.textContent = '👆 Được phép Điều khiển';
+          permBadge.textContent = '👆 Được Điều khiển';
         } else {
           permBadge.className = 'badge perm-view';
           permBadge.textContent = '👁️ Chỉ xem trực tiếp';
@@ -455,9 +584,11 @@
         entry.titleEl.textContent = d.name || `Máy #${idx + 1}`;
         entry.idxEl.textContent = `#${String(d.index || (idx + 1)).padStart(2, '0')}`;
         entry.setOnline(d.online !== false);
-        entry.wrap.classList.toggle('interactive', allowControl && d.online !== false);
-        entry.chin.hidden = !allowControl || d.online === false;
-        entry.typeBar.hidden = !allowControl || d.online === false;
+        const canAct = allowControl && d.online !== false;
+        entry.wrap.classList.toggle('interactive', canAct);
+        entry.quickStrip.hidden = !canAct;
+        entry.chin.hidden = !canAct;
+        entry.typeBar.hidden = !canAct;
       });
 
       for (const [s, entry] of cards.entries()) {
@@ -470,7 +601,6 @@
     }
 
     async function sendAction(serial, payload) {
-      if (!allowControl) return;
       try {
         await fetch(
           `${apiBase}/api/customer/${encodeURIComponent(creds.id)}/action/${encodeURIComponent(serial)}?k=${encodeURIComponent(creds.key)}`,
@@ -488,19 +618,32 @@
       el.className = 'phone-card';
       el.innerHTML = `
         <div class="phone-head">
-          <div><span class="phone-idx">#${String(num).padStart(2, '0')}</span><span class="phone-name"></span></div>
-          <span class="live-pill">TRỰC TIẾP</span>
+          <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+            <span class="phone-idx">#${String(num).padStart(2, '0')}</span><span class="phone-name"></span>
+          </div>
+          <div class="head-actions">
+            <button type="button" class="mini-head-btn btn-refresh-vid" title="Làm nét lại hình ảnh ngay">↻ Làm nét</button>
+            <span class="live-pill">LIVE</span>
+          </div>
+        </div>
+        <div class="quick-strip" hidden>
+          <button type="button" class="quick-chip quick-chip-primary" data-app="shopee">🛍 Mở Shopee</button>
+          <button type="button" class="quick-chip" data-app="browser">🌐 Chrome</button>
+          <button type="button" class="quick-chip" data-app="playstore">▶ CH Play</button>
+          <button type="button" class="quick-chip" data-app="clear-apps">🧹 Dọn App</button>
         </div>
         <div class="canvas-wrap" tabindex="0">
-          <canvas class="device-canvas" width="${dev.width || 442}" height="${dev.height || 960}"></canvas>
+          <canvas class="device-canvas" width="${dev.width || 360}" height="${dev.height || 800}"></canvas>
           <div class="stream-loader">
             <div class="spinner" style="width:24px;height:24px;margin:0"></div>
             <span class="loader-text">Đang tải hình ảnh trực tiếp…</span>
           </div>
         </div>
         <form class="type-bar" hidden autocomplete="off">
-          <input type="text" placeholder="Nhập tiếng Việt rồi nhấn Enter…" />
-          <button type="submit">Gửi</button>
+          <input type="text" placeholder="Gõ tiếng Việt / từ khóa…" />
+          <button type="submit" class="type-btn-send">Gửi</button>
+          <button type="button" class="type-btn-key" data-key="66" title="Nhấn Enter / Tìm kiếm">↵</button>
+          <button type="button" class="type-btn-key" data-key="67" title="Xóa lùi 1 ký tự">⌫</button>
         </form>
         <div class="phone-chin" hidden>
           <button type="button" class="chin-btn" data-key="4">◀ Quay lại</button>
@@ -515,6 +658,7 @@
       const loaderText = el.querySelector('.loader-text');
       const loaderSpin = loader.querySelector('.spinner');
       const pill = el.querySelector('.live-pill');
+      const quickStrip = el.querySelector('.quick-strip');
       const chin = el.querySelector('.phone-chin');
       const typeBar = el.querySelector('.type-bar');
       const textInp = typeBar.querySelector('input');
@@ -540,7 +684,7 @@
           return;
         }
         pill.className = 'live-pill';
-        pill.textContent = 'TRỰC TIẾP';
+        pill.textContent = 'LIVE';
         loaderSpin.hidden = false;
         loaderText.textContent = 'Đang tải hình ảnh trực tiếp…';
         const wsUrl = `${wsBase}/ws/customer/${encodeURIComponent(creds.id)}/${encodeURIComponent(dev.serial)}?k=${encodeURIComponent(creds.key)}`;
@@ -558,6 +702,20 @@
 
       setOnline(dev.online !== false);
 
+      el.querySelector('.btn-refresh-vid').addEventListener('click', () => {
+        player?.requestKeyframe();
+        sendAction(dev.serial, { type: 'refresh-video' });
+        showToast('Đã làm mới luồng hình ảnh HD');
+      });
+
+      quickStrip.querySelectorAll('[data-app]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          if (!allowControl) return;
+          sendAction(dev.serial, { type: 'open-app', text: btn.dataset.app });
+          showToast(`Đang thực hiện: ${btn.textContent.trim()}`);
+        });
+      });
+
       let dragging = false;
       let lastMoveTs = 0;
       canvas.addEventListener('pointerdown', (e) => {
@@ -567,9 +725,10 @@
         }
         if (!player) return;
         wrap.focus({ preventScroll: true });
-        canvas.setPointerCapture(e.pointerId);
+        try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
         dragging = true;
         lastMoveTs = 0;
+        spawnRipple(wrap, e);
         const p = normalizeCanvasPoint(canvas, e);
         player.sendControl(buildControlPacket(OP_TOUCH_BEGIN, p.x, p.y));
         e.preventDefault();
@@ -577,8 +736,9 @@
 
       canvas.addEventListener('pointermove', (e) => {
         if (!dragging || !allowControl || !player) return;
+        if (e.pointerType === 'mouse' && e.buttons === 0) return;
         const now = performance.now();
-        if (now - lastMoveTs < 14) return;
+        if (now - lastMoveTs < 16) return;
         lastMoveTs = now;
         const p = normalizeCanvasPoint(canvas, e);
         player.sendControl(buildControlPacket(OP_TOUCH_MOVE, p.x, p.y));
@@ -594,6 +754,27 @@
       canvas.addEventListener('pointerup', endTouch);
       canvas.addEventListener('pointercancel', endTouch);
 
+      // Mouse wheel scroll for desktop customers
+      let wheelBusy = false;
+      canvas.addEventListener('wheel', (e) => {
+        if (!allowControl || !player) return;
+        e.preventDefault();
+        if (wheelBusy) return;
+        wheelBusy = true;
+        const p = normalizeCanvasPoint(canvas, e);
+        const sy = Math.max(0.24, Math.min(0.76, p.y));
+        const dy = e.deltaY > 0 ? -0.25 : 0.25;
+        const steps = 5;
+        player.sendControl(buildControlPacket(OP_TOUCH_BEGIN, p.x, sy));
+        for (let i = 1; i <= steps; i++) {
+          setTimeout(() => player?.sendControl(buildControlPacket(OP_TOUCH_MOVE, p.x, Math.max(0.06, Math.min(0.94, sy + (dy * i / steps))))), i * 16);
+        }
+        setTimeout(() => {
+          player?.sendControl(buildControlPacket(OP_TOUCH_END, p.x, Math.max(0.06, Math.min(0.94, sy + dy))));
+          wheelBusy = false;
+        }, steps * 16 + 20);
+      }, { passive: false });
+
       typeBar.addEventListener('submit', async (e) => {
         e.preventDefault();
         const txt = textInp.value;
@@ -602,23 +783,32 @@
         await sendAction(dev.serial, { type: 'paste', text: txt });
       });
 
+      const pressHardwareKey = (k) => {
+        if (!allowControl) return;
+        if (player?.isConnected) player.sendControl(buildControlPacket(OP_KEY_PRESS, k, 0));
+        else sendAction(dev.serial, { type: 'key', keyCode: k });
+      };
+
+      typeBar.querySelectorAll('[data-key]').forEach((btn) => {
+        btn.addEventListener('click', () => pressHardwareKey(parseInt(btn.dataset.key, 10)));
+      });
+
       chin.querySelectorAll('button').forEach((btn) => {
         btn.addEventListener('click', () => {
           if (!allowControl) return;
           if (btn.dataset.wake) {
             sendAction(dev.serial, { type: 'wake' });
           } else if (btn.dataset.key) {
-            const k = parseInt(btn.dataset.key, 10);
-            if (player?.isConnected) player.sendControl(buildControlPacket(OP_KEY_PRESS, k, 0));
-            else sendAction(dev.serial, { type: 'key', keyCode: k });
+            pressHardwareKey(parseInt(btn.dataset.key, 10));
           }
         });
       });
 
       wrap.addEventListener('keydown', (e) => {
         if (!allowControl) return;
-        if (e.key === 'Backspace') { e.preventDefault(); sendAction(dev.serial, { type: 'key', keyCode: 67 }); }
-        else if (e.key === 'Enter') { e.preventDefault(); sendAction(dev.serial, { type: 'key', keyCode: 66 }); }
+        if (e.key === 'Backspace') { e.preventDefault(); pressHardwareKey(67); }
+        else if (e.key === 'Enter') { e.preventDefault(); pressHardwareKey(66); }
+        else if (e.key === 'Escape') { e.preventDefault(); pressHardwareKey(4); }
         else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
           e.preventDefault();
           sendAction(dev.serial, { type: 'paste', text: e.key });
@@ -631,6 +821,7 @@
         setOnline,
         wrap,
         loader,
+        quickStrip,
         chin,
         typeBar,
         titleEl: el.querySelector('.phone-name'),

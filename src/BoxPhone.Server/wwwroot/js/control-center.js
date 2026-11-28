@@ -167,11 +167,11 @@ async function launchApp() {
     pollPendingAndProfiles()
   ]);
 
-  // Continuous background auto-discovery check every 3s (complements 500ms server USB hotplug)
+  // Light background check every 10s (SignalR already pushes real-time updates; pause when tab hidden)
   clearInterval(STATE.scanIntervalId);
   STATE.scanIntervalId = setInterval(() => {
-    pollPendingAndProfiles();
-  }, 3000);
+    if (!document.hidden) pollPendingAndProfiles();
+  }, 10000);
 
   startShareStatusPolling();
 }
@@ -619,6 +619,17 @@ function shouldSyncFrom(serial) {
   return STATE.syncEnabled && STATE.selectedSerials.has(serial) && STATE.selectedSerials.size > 1;
 }
 
+function spawnTouchRipple(wrap, e) {
+  if (!wrap) return;
+  const r = wrap.getBoundingClientRect();
+  const dot = document.createElement('span');
+  dot.className = 'touch-ripple';
+  dot.style.left = `${e.clientX - r.left}px`;
+  dot.style.top = `${e.clientY - r.top}px`;
+  wrap.appendChild(dot);
+  setTimeout(() => dot.remove(), 300);
+}
+
 function wireCanvasInteractive(canvas, serial) {
   canvas.addEventListener('contextmenu', e => e.preventDefault());
 
@@ -663,18 +674,24 @@ function wireCanvasInteractive(canvas, serial) {
   };
 
   let dragging = false;
+  let lastMoveTs = 0;
 
   canvas.addEventListener('pointerdown', (e) => {
     canvas.focus({ preventScroll: true });
-    canvas.setPointerCapture(e.pointerId);
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) { }
     dragging = true;
+    lastMoveTs = 0;
+    spawnTouchRipple(canvas.parentElement, e);
     const { x, y } = toNorm(e);
     send(OP_TOUCH_BEGIN, x, y);
     e.preventDefault();
   }, { passive: false });
 
   canvas.addEventListener('pointermove', (e) => {
-    if (!dragging || e.buttons === 0) return;
+    if (!dragging || (e.pointerType === 'mouse' && e.buttons === 0)) return;
+    const now = performance.now();
+    if (now - lastMoveTs < 16) return;
+    lastMoveTs = now;
     const { x, y } = toNorm(e);
     send(OP_TOUCH_MOVE, x, y);
   });
@@ -1418,8 +1435,8 @@ function wireNavigation() {
 function startShareStatusPolling() {
   clearInterval(STATE.shareIntervalId);
   STATE.shareIntervalId = setInterval(() => {
-    if (STATE.token) loadShares(true);
-  }, 4000);
+    if (STATE.token && !document.hidden) loadShares(true);
+  }, 12000);
 }
 
 async function loadShares(silent = false) {

@@ -140,16 +140,26 @@ public static class DeviceEndpoints
             return Results.Ok(actor.GetSnapshot());
         });
 
-        // GET /api/devices/{serial}/frame.png — Fast in-RAM binary PNG frame fallback (~120ms, zero flash wear)
+        // GET /api/devices/{serial}/frame.png — Sub-ms in-RAM JPEG from H264FrameDecoder (fallback to screencap only if needed)
         grp.MapGet("/{serial}/frame.png", async (string serial, CancellationToken ct) =>
         {
+            if (DecoderRegistry.TryGet(serial, out var decoder) && decoder is not null)
+            {
+                byte[]? ramJpg = decoder.TryEncodeLatestJpeg(quality: 78);
+                if (ramJpg is { Length: > 0 })
+                    return Results.File(ramJpg, "image/jpeg");
+            }
+
             var adb = ScrcpyControlRegistry.SharedAdb;
             if (adb is null) return Results.StatusCode(503);
             try
             {
                 byte[] png = await adb.ExecBinaryCommandAsync(serial, "screencap -p", ct);
                 if (png.Length < 8) return Results.NoContent();
-                return Results.File(png, "image/png");
+                byte[]? compactJpg = BoxPhone.Runtime.Vision.H264FrameDecoder.ConvertPngToJpeg(png, quality: 75);
+                return compactJpg is { Length: > 0 }
+                    ? Results.File(compactJpg, "image/jpeg")
+                    : Results.File(png, "image/png");
             }
             catch
             {

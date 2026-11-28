@@ -1094,6 +1094,31 @@ html.dark .switch-slider {
   opacity: 0;
 }
 
+.touch-ripple {
+  position: absolute;
+  width: 26px;
+  height: 26px;
+  margin-left: -13px;
+  margin-top: -13px;
+  border-radius: 50%;
+  background: rgba(22, 119, 255, 0.28);
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  pointer-events: none;
+  animation: bpTouchRipple 280ms ease-out forwards;
+  z-index: 15;
+}
+
+@keyframes bpTouchRipple {
+  0% {
+    transform: scale(0.45);
+    opacity: 0.95;
+  }
+  100% {
+    transform: scale(1.35);
+    opacity: 0;
+  }
+}
+
 .overlay-spinner {
   width: 22px;
   height: 22px;

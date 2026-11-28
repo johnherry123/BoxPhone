@@ -68,6 +68,25 @@ public sealed class VideoRelayService
     // Main WebSocket handler
     // -------------------------------------------------------------------------
 
+    private readonly ConcurrentDictionary<string, long> _lastResetVideoTick = new(StringComparer.OrdinalIgnoreCase);
+
+    private void RequestFreshIdrThrottled(string serial, int minIntervalMs = 400)
+    {
+        long now = Environment.TickCount64;
+        long prev = _lastResetVideoTick.GetOrAdd(serial, 0L);
+        if (now - prev < minIntervalMs) return;
+        _lastResetVideoTick[serial] = now;
+
+        if (ScrcpyControlRegistry.TryGet(serial, out var ctrl) && ctrl is not null)
+        {
+            _ = Task.Run(async () =>
+            {
+                try { await ctrl.ResetVideoAsync(CancellationToken.None); }
+                catch { }
+            });
+        }
+    }
+
     public async Task HandleAsync(
         HttpContext ctx,
         string serial,
@@ -94,14 +113,18 @@ public sealed class VideoRelayService
 
         try
         {
-            // 0. Replay cached keyframe if available (<5ms)
+            // 0. Replay cached keyframe immediately (<5ms), then nudge scrcpy to emit a fresh live IDR
             await SendKeyframeReplayAsync(ws, serial, linked.Token);
 
             if (ScrcpyControlRegistry.TryGet(serial, out var ctrl) && ctrl is not null)
             {
                 _ = Task.Run(async () =>
                 {
-                    try { await ctrl.WakeScreenAsync(CancellationToken.None); }
+                    try
+                    {
+                        await ctrl.WakeScreenAsync(CancellationToken.None);
+                        await ctrl.ResetVideoAsync(CancellationToken.None);
+                    }
                     catch { }
                 });
             }
@@ -206,10 +229,11 @@ public sealed class VideoRelayService
                 startIdx = lastKeyIdx;
                 pendingBackpressure = false;
             }
-            else if (pendingBatch.Count > 2)
+            else if (pendingBatch.Count > 12)
             {
-                // Client network fell >2 frames behind without a keyframe — engage backpressure until next IDR for zero-lag!
+                // Client network fell >12 frames (~350ms) behind without a keyframe — request fresh IDR immediately!
                 pendingBackpressure = true;
+                RequestFreshIdrThrottled(serial);
                 continue;
             }
 
@@ -229,10 +253,11 @@ public sealed class VideoRelayService
                                              nal.IsKeyFrame, ct);
                     sendSw.Stop();
 
-                    // If TCP send buffer stalled >30ms on a delta frame while more frames are waiting, drop to next IDR
-                    if (sendSw.ElapsedMilliseconds > 30 && !nal.IsKeyFrame && reader.Count > 0)
+                    // Only drop to next IDR if TCP send genuinely stalled >120ms while backlog is building
+                    if (sendSw.ElapsedMilliseconds > 120 && !nal.IsKeyFrame && reader.Count > 4)
                     {
                         pendingBackpressure = true;
+                        RequestFreshIdrThrottled(serial);
                         break;
                     }
                 }
@@ -282,11 +307,18 @@ public sealed class VideoRelayService
 
             if (bytesRead < ControlPacketSize) continue;
 
+            byte  opCode = buf[0];
+            if (opCode == 0x05)
+            {
+                // Viewer requested an immediate fresh IDR keyframe (safe even in View-Only mode)
+                RequestFreshIdrThrottled(serial, minIntervalMs: 200);
+                continue;
+            }
+
             // Server-enforced View-Only gate for Customer Share Links
             if (canControl is not null && !canControl())
                 continue;
 
-            byte  opCode = buf[0];
             float normX  = MemoryMarshal.Read<float>(buf.AsSpan(1, 4));
             float normY  = MemoryMarshal.Read<float>(buf.AsSpan(5, 4));
 
@@ -450,7 +482,7 @@ public sealed class VideoNalBroadcaster
     public IDisposable Subscribe(out ChannelReader<H264NalUnit> reader)
     {
         var id = Guid.NewGuid();
-        var ch = Channel.CreateBounded<H264NalUnit>(new BoundedChannelOptions(8)
+        var ch = Channel.CreateBounded<H264NalUnit>(new BoundedChannelOptions(24)
         {
             FullMode     = BoundedChannelFullMode.DropOldest,
             SingleReader = true,

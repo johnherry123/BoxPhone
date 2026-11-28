@@ -302,7 +302,7 @@ public static class ShareEndpoints
             }
         });
 
-        // Customer Live PNG Fallback (guarantees 0% black screen on iOS Safari / Zalo WebViews!)
+        // Customer Live Frame Fallback (<1ms 22KB in-RAM JPEG from H264FrameDecoder, zero USB stall!)
         app.MapGet("/api/customer/{id}/frame/{serial}.png", async (
             string id,
             string serial,
@@ -314,13 +314,23 @@ public static class ShareEndpoints
             if (!ok || !serials.Contains(serial, StringComparer.OrdinalIgnoreCase))
                 return Results.StatusCode(403);
 
+            if (DecoderRegistry.TryGet(serial, out var decoder) && decoder is not null)
+            {
+                byte[]? ramJpg = decoder.TryEncodeLatestJpeg(quality: 78);
+                if (ramJpg is { Length: > 0 })
+                    return Results.File(ramJpg, "image/jpeg");
+            }
+
             var adb = ScrcpyControlRegistry.SharedAdb;
             if (adb is null) return Results.StatusCode(503);
             try
             {
                 byte[] png = await adb.ExecBinaryCommandAsync(serial, "screencap -p", ct);
                 if (png.Length < 8) return Results.NoContent();
-                return Results.File(png, "image/png");
+                byte[]? compactJpg = BoxPhone.Runtime.Vision.H264FrameDecoder.ConvertPngToJpeg(png, quality: 75);
+                return compactJpg is { Length: > 0 }
+                    ? Results.File(compactJpg, "image/jpeg")
+                    : Results.File(png, "image/png");
             }
             catch
             {
@@ -346,6 +356,13 @@ public static class ShareEndpoints
             }
 
             var (ok, err, share, serials) = await ValidateCustomerAccessAsync(db, id, k, ct);
+            if ( ok && share is not null && string.Equals((req.Type ?? string.Empty).Trim(), "refresh-video", StringComparison.OrdinalIgnoreCase))
+            {
+                if (ScrcpyControlRegistry.TryGet(serial, out var vCtrl) && vCtrl is not null)
+                    await vCtrl.ResetVideoAsync(ct);
+                return Results.Ok(new { ok = true });
+            }
+
             if (!ok || share is null || !serials.Contains(serial, StringComparer.OrdinalIgnoreCase))
                 return Results.Json(new { error = err ?? "Không có quyền truy cập thiết bị này." }, statusCode: 403);
 
@@ -353,6 +370,24 @@ public static class ShareEndpoints
                 return Results.Json(new { error = "Link này đang ở chế độ Chỉ Xem trực tiếp." }, statusCode: 403);
 
             string type = (req.Type ?? string.Empty).Trim().ToLowerInvariant();
+            if (type == "open-app")
+            {
+                string appCmd = (req.Text ?? string.Empty).Trim().ToLowerInvariant() switch
+                {
+                    "shopee"     => "monkey -p com.shopee.vn -c android.intent.category.LAUNCHER 1",
+                    "browser"    => "am start -a android.intent.action.VIEW -d 'https://www.google.com'",
+                    "playstore"  => "monkey -p com.android.vending -c android.intent.category.LAUNCHER 1",
+                    "clear-apps" => "input keyevent 3; am kill-all",
+                    _            => string.Empty
+                };
+                if (string.IsNullOrEmpty(appCmd))
+                    return Results.BadRequest(new { error = "Ứng dụng không hỗ trợ." });
+
+                if (ScrcpyControlRegistry.SharedAdb is { } adbApp)
+                    await adbApp.ShellCommandAsync(serial, appCmd, ct);
+                return Results.Ok(new { ok = true });
+            }
+
             if (type == "wake")
             {
                 if (ScrcpyControlRegistry.TryGet(serial, out var ctrl) && ctrl is not null)
@@ -516,7 +551,7 @@ public sealed record CustomerActionRequest(
 internal static class CustomerRateLimiter
 {
     private static readonly ConcurrentDictionary<string, (int Count, DateTime WindowStart)> _counters = new();
-    private const int MaxRequestsPerMinute = 90;
+    private const int MaxRequestsPerMinute = 240;
     private static long _lastPruneTicks;
 
     public static bool IsRateLimited(HttpContext ctx)

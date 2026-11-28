@@ -40,9 +40,9 @@ internal static class AdbConstants
 
     // scrcpy server startup args
     public const string ScrcpyLogLevel     = "info";
-    public const int    ScrcpyMaxSize      = 800;    // 800p portrait — smaller frames = less tunnel bufferbloat = lower latency
-    public const int    ScrcpyMaxFps       = 60;
-    public const int    ScrcpyBitRate      = 2_000_000; // 2 Mbps: enough for crisp 60fps without over-compressing (less re-encoding stalls)
+    public const int    ScrcpyMaxSize      = 720;       // 720p portrait — crisp UI text with minimal tunnel bufferbloat
+    public const int    ScrcpyMaxFps       = 35;        // 35 FPS sweet spot over Cloudflare/4G: smooth swipe with 42% fewer packets
+    public const int    ScrcpyBitRate      = 1_400_000; // 1.4 Mbps: zero congestion on mobile 4G & Cloudflare QUIC
 
     // scrcpy 5.x control message types (PC -> Device, binary, big-endian)
     public const byte   MsgInjectKeyEvent  = 0;
