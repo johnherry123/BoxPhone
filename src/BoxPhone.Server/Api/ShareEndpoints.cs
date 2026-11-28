@@ -377,7 +377,7 @@ public static class ShareEndpoints
                     "shopee"     => "monkey -p com.shopee.vn -c android.intent.category.LAUNCHER 1",
                     "browser"    => "am start -a android.intent.action.VIEW -d 'https://www.google.com'",
                     "playstore"  => "monkey -p com.android.vending -c android.intent.category.LAUNCHER 1",
-                    "clear-apps" => "input keyevent 3; am kill-all",
+                    "clear-apps" => PcUsbNetworkCoordinator.SafeClearUserAppsCommand,
                     _            => string.Empty
                 };
                 if (string.IsNullOrEmpty(appCmd))

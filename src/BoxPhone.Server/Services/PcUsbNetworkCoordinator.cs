@@ -137,6 +137,15 @@ public sealed class PcUsbNetworkCoordinator
         return ValueTask.FromResult(string.Empty);
     }
 
+    /// <summary>
+    /// Force-stops third-party user apps while strictly preserving <c>hev.sockstun</c>,
+    /// Google Play Services / Gmail (<c>com.google.*</c>), and Play Store (<c>com.android.*</c>).
+    /// Replaces <c>am kill-all</c> which tore down the VPN tunnel and GMS auth services.
+    /// </summary>
+    public const string SafeClearUserAppsCommand =
+        "input keyevent 3; for p in $(pm list packages -3 2>/dev/null | cut -d: -f2); do " +
+        "case \"$p\" in hev.sockstun|com.google.*|com.android.*) ;; *) am force-stop \"$p\" 2>/dev/null ;; esac; done";
+
     internal static string BuildForceStopCommand(string? customTargetPackage)
     {
         var packages = new List<string> { "com.shopee.vn", "com.ss.android.ugc.trill" };

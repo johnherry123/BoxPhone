@@ -31,12 +31,53 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
         _log = log;
     }
 
+    public const string ReadyMarker = "/data/local/tmp/.bp_usb_tun_v6";
+
+    public const string HealthProbeCommand =
+        "[ -f /data/local/tmp/.bp_usb_tun_v6 ] && echo BP_TUN_V6_READY; " +
+        "echo CFG:$(settings get global bp_test_net_id 2>/dev/null); " +
+        "ip addr show tun0 2>/dev/null; " +
+        "ip rule list 2>/dev/null | grep -m1 tun0 | sed 's/^/RULE:/'; " +
+        "dumpsys connectivity 2>/dev/null | grep -E 'type: (VPN|TEST_NETWORK)' -A 4";
+
+    public static bool IsVpnTunnelHealthy(string? probeOutput)
+    {
+        if (string.IsNullOrWhiteSpace(probeOutput))
+            return false;
+
+        if (!probeOutput.Contains("BP_TUN_V6_READY", StringComparison.Ordinal))
+            return false;
+
+        if (!probeOutput.Contains("inet ", StringComparison.Ordinal) ||
+            probeOutput.Contains("fc00::", StringComparison.Ordinal) ||
+            !probeOutput.Contains("RULE:", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        bool vpnConnected = Regex.IsMatch(
+            probeOutput,
+            @"type:\s*VPN[^\r\n]*state:\s*CONNECTED/CONNECTED",
+            RegexOptions.CultureInvariant);
+        if (!vpnConnected || !probeOutput.Contains("NOT_METERED", StringComparison.Ordinal))
+            return false;
+
+        var cfgMatch = Regex.Match(probeOutput, @"CFG:(\d+)", RegexOptions.CultureInvariant);
+        var netMatch = Regex.Match(
+            probeOutput,
+            @"(?:network\{(\d+)\}[^\r\n]*type:\s*TEST_NETWORK[^\r\n]*state:\s*CONNECTED/CONNECTED|type:\s*TEST_NETWORK[^\r\n]*state:\s*CONNECTED/CONNECTED[^\r\n]*network\{(\d+)\})",
+            RegexOptions.CultureInvariant);
+        if (!cfgMatch.Success || !netMatch.Success)
+            return false;
+
+        string activeTestNetId = netMatch.Groups[1].Success ? netMatch.Groups[1].Value : netMatch.Groups[2].Value;
+        return string.Equals(cfgMatch.Groups[1].Value, activeTestNetId, StringComparison.Ordinal);
+    }
+
     public async ValueTask<bool> EnsureTunnelAsync(string serial, CancellationToken ct = default)
     {
-        const string ReadyMarker = "/data/local/tmp/.bp_usb_tun_v5";
-
         // Disable WiFi/4G, clear http_proxy, mark network immediately validated (captive_portal_mode=0),
-        // allow background network & remove DownloadManager mobile size caps so Google Play Store downloads APKs at full speed!
+        // whitelist SocksTun from MIUI/Doze killers, and ensure Google Play Services / Gmail / Play Store can use background network.
         await _adb.ShellCommandAsync(
             serial,
             "cmd wifi set-wifi-enabled disabled 2>/dev/null; svc wifi disable; svc data disable; " +
@@ -46,30 +87,28 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
             "settings put global download_manager_max_bytes_over_mobile 5368709120; " +
             "settings put global download_manager_recommended_max_bytes_over_mobile 5368709120; " +
             "cmd netpolicy set restrict-background false 2>/dev/null || true; " +
-            "for pkg in com.android.vending com.google.android.gms com.android.providers.downloads; do " +
+            "dumpsys deviceidle whitelist +hev.sockstun >/dev/null 2>&1 || true; " +
+            "cmd appops set hev.sockstun RUN_IN_BACKGROUND allow 2>/dev/null || true; " +
+            "cmd appops set hev.sockstun RUN_ANY_IN_BACKGROUND allow 2>/dev/null || true; " +
+            "for pkg in com.android.vending com.google.android.gms com.google.android.gsf com.google.android.gm com.android.providers.downloads; do " +
+            "pm enable $pkg >/dev/null 2>&1 || true; " +
             "uid=$(pm list packages -U $pkg 2>/dev/null | sed -n 's/.*uid:\\([0-9]*\\).*/\\1/p' | head -n1); " +
             "[ -n \"$uid\" ] && cmd netpolicy add restrict-background-whitelist $uid >/dev/null 2>&1; done",
             ct);
 
-        string checkOut = await _adb.ShellCommandAsync(
-            serial,
-            $"[ -f {ReadyMarker} ] && echo BP_TUN_V5_READY; ip addr show tun0 2>/dev/null; ps -A 2>/dev/null | grep hev.sockstun:native; dumpsys connectivity 2>/dev/null | grep -A 6 'type: VPN'",
-            ct);
-        bool alreadyNotMetered = checkOut.Contains("NOT_METERED", StringComparison.Ordinal);
-        if (checkOut.Contains("BP_TUN_V5_READY", StringComparison.Ordinal) &&
-            !checkOut.Contains("fc00::", StringComparison.Ordinal) &&
-            alreadyNotMetered &&
-            (checkOut.Contains("inet ", StringComparison.Ordinal) ||
-             checkOut.Contains("hev.sockstun:native", StringComparison.Ordinal)))
+        string checkOut = await _adb.ShellCommandAsync(serial, HealthProbeCommand, ct);
+        bool vpnHealthyBefore = IsVpnTunnelHealthy(checkOut);
+        if (vpnHealthyBefore)
         {
-            return true; // IPv4-only NOT_METERED Global tun0 + UDP-in-TCP DNS mode active — zero UI touch!
+            return true; // IPv4-only NOT_METERED Global tun0 + underlying TEST_NETWORK + UDP-in-TCP DNS mode active — zero UI touch!
         }
 
         // Register persistent unmetered TEST_NETWORK via UID 2000 (MANAGE_TEST_NETWORKS + NOT_VPN)
-        // so Android 10/11+ Vpn.applyUnderlyingCapabilities grants NOT_METERED to tun0 even without Wi-Fi/SIM!
+        // so TProxyService calls VpnService.setUnderlyingNetworks([net]) AFTER builder.establish(),
+        // granting NOT_METERED + non-null getActiveNetworkInfo() for Gmail/GMS without triggering restrictCapabilitesForTestNetwork!
         await EnsureUnmeteredTestNetworkAsync(serial, ct);
 
-        // Install/upgrade patched sockstun.apk (with setMetered(false) + setUnderlyingNetworks) whenever v5 marker is missing
+        // Install/upgrade patched sockstun.apk (v6: post-establish VpnService.setUnderlyingNetworks) whenever v6 marker is missing
         string[] apkCandidates =
         [
             Path.Combine(AppContext.BaseDirectory, "tools", "sockstun.apk"),
@@ -78,7 +117,7 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
         ];
         string? apkPath = apkCandidates.FirstOrDefault(File.Exists);
         string pmOut = await _adb.ShellCommandAsync(serial, "pm path hev.sockstun 2>/dev/null", ct);
-        if (apkPath is not null && !checkOut.Contains("BP_TUN_V5_READY", StringComparison.Ordinal))
+        if (apkPath is not null && !checkOut.Contains("BP_TUN_V6_READY", StringComparison.Ordinal))
         {
             byte[] apkBytes = await File.ReadAllBytesAsync(apkPath, ct);
             string remoteApk = $"/data/local/tmp/bp_st_{Guid.NewGuid():N}.apk";
@@ -102,12 +141,15 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
             _log.LogWarning("[{S}] tools/sockstun.apk not found and hev.sockstun not installed.", serial);
         }
 
-        // Wake screen, grant ACTIVATE_VPN, and inspect SocksTun settings
+        // Wake screen, grant ACTIVATE_VPN + background exemptions, and inspect SocksTun settings
         await _adb.ShellCommandAsync(
             serial,
             "input keyevent 224; wm dismiss-keyguard; " +
+            "dumpsys deviceidle whitelist +hev.sockstun >/dev/null 2>&1 || true; " +
             "appops set hev.sockstun ACTIVATE_VPN allow 2>/dev/null; " +
             "cmd appops set hev.sockstun ACTIVATE_VPN allow 2>/dev/null; " +
+            "cmd appops set hev.sockstun RUN_IN_BACKGROUND allow 2>/dev/null; " +
+            "cmd appops set hev.sockstun RUN_ANY_IN_BACKGROUND allow 2>/dev/null; " +
             "am start -n hev.sockstun/.MainActivity",
             ct);
         await Task.Delay(900, ct);
@@ -124,8 +166,8 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
             xml, @"resource-id=""hev\.sockstun:id/global""[^>]*checked=""true""");
 
         // Enforce ALL FOUR: udp_in_tcp=TRUE, ipv4=TRUE, ipv6=FALSE, and global=TRUE,
-        // OR bounce VPN if tun0 did not yet carry NOT_METERED so TProxyService reads bp_test_net_id!
-        if (!udpInTcpChecked || !ipv4Checked || ipv6Checked || !globalChecked || !alreadyNotMetered)
+        // OR bounce VPN if tun0 did not yet carry healthy NOT_METERED + underlying TEST_NETWORK!
+        if (!udpInTcpChecked || !ipv4Checked || ipv6Checked || !globalChecked || !vpnHealthyBefore)
         {
             var disableMatch = Regex.Match(
                 xml,
@@ -220,20 +262,19 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
             }
         }
 
-        string verifyTun = await _adb.ShellCommandAsync(
-            serial,
-            "ip addr show tun0 2>/dev/null; ps -A 2>/dev/null | grep hev.sockstun:native",
-            ct);
-        bool tunnelRunning = (verifyTun.Contains("inet ", StringComparison.Ordinal) && !verifyTun.Contains("fc00::", StringComparison.Ordinal))
-                          || verifyTun.Contains("hev.sockstun:native", StringComparison.Ordinal);
-        bool success = tunnelRunning && udpInTcpChecked && ipv4Checked && !ipv6Checked && globalChecked;
+        await Task.Delay(500, ct);
+        await _adb.ShellCommandAsync(serial, $"touch {ReadyMarker}", ct);
 
-        if (success)
+        string verifyProbe = await _adb.ShellCommandAsync(serial, HealthProbeCommand, ct);
+        bool tunnelHealthy = IsVpnTunnelHealthy(verifyProbe);
+        bool success = tunnelHealthy && udpInTcpChecked && ipv4Checked && !ipv6Checked && globalChecked;
+
+        if (!success)
         {
-            await _adb.ShellCommandAsync(serial, $"touch {ReadyMarker}", ct);
+            await _adb.ShellCommandAsync(serial, $"rm -f {ReadyMarker}", ct);
         }
 
-        await _adb.ShellCommandAsync(serial, "input keyevent 4", ct);
+        await _adb.ShellCommandAsync(serial, "rm -f /data/local/tmp/bp_st.xml /data/local/tmp/bp_vpn.xml; input keyevent 4", ct);
         if (success)
         {
             _log.LogInformation("[{S}] USB cable tunnel (IPv4-only NOT_METERED tun0 + CMD=0x05 UDP-in-TCP → 127.0.0.1:1080) active.", serial);

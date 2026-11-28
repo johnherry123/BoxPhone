@@ -380,7 +380,7 @@ public static class DeviceEndpoints
                 "shopee"        => "monkey -p com.shopee.vn -c android.intent.category.LAUNCHER 1",
                 "tiktok"        => "monkey -p com.ss.android.ugc.trill -c android.intent.category.LAUNCHER 1",
                 "playstore"     => "monkey -p com.android.vending -c android.intent.category.LAUNCHER 1",
-                "clear-apps"    => "input keyevent 3; am kill-all",
+                "clear-apps"    => PcUsbNetworkCoordinator.SafeClearUserAppsCommand,
                 "reboot"        => "svc power reboot",
                 _               => string.Empty
             };

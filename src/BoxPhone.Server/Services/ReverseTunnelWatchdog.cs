@@ -15,6 +15,7 @@
 using System.Collections.Concurrent;
 using BoxPhone.Networking.KillSwitch;
 using BoxPhone.Shared.Models;
+using BoxPhone.Transport.Bootstrapping;
 using BoxPhone.Transport.Port;
 
 namespace BoxPhone.Server.Services;
@@ -39,6 +40,8 @@ public sealed class ReverseTunnelWatchdog : BackgroundService
     private readonly bool                             _unsafeDirect;
 
     private readonly ConcurrentDictionary<string, (int Failures, DateTimeOffset NextTry)> _backoff
+        = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, int> _probeTicks
         = new(StringComparer.OrdinalIgnoreCase);
 
     public ReverseTunnelWatchdog(
@@ -100,6 +103,49 @@ public sealed class ReverseTunnelWatchdog : BackgroundService
         var missing = ReverseTunnelHealth.FindMissing(actual, pcPort);
         if (missing.Count == 0)
         {
+            if (!_unsafeDirect)
+            {
+                int tick = _probeTicks.AddOrUpdate(serial, 1, static (_, prev) => prev + 1);
+                if (tick % 5 == 0)
+                {
+                    bool vpnNeedsRepair = false;
+                    try
+                    {
+#pragma warning disable CS0618
+                        string probe = await adb.ShellCommandAsync(
+                            serial,
+                            $"[ -f {VpnApkBootstrapper.ReadyMarker} ] && ({VpnApkBootstrapper.HealthProbeCommand}) || echo NO_VPN_MARKER",
+                            ct);
+                        if (!probe.Contains("NO_VPN_MARKER", StringComparison.Ordinal) &&
+                            !VpnApkBootstrapper.IsVpnTunnelHealthy(probe))
+                        {
+                            vpnNeedsRepair = true;
+                        }
+#pragma warning restore CS0618
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch { /* ignore transient shell hiccup */ }
+
+                    if (vpnNeedsRepair)
+                    {
+                        if (_backoff.TryGetValue(serial, out var vb) && DateTimeOffset.UtcNow < vb.NextTry)
+                            return false;
+
+                        _killSwitch.Engage(serial, KillReason.ProxyDisconnected);
+                        _log.LogWarning("[{S}] VPN tun0 or underlying network inactive — re-applying tunnel.", serial);
+                        var healRes = await _net.ApplyAndVerifyDeviceNetworkAsync(
+                            serial, forceRotate: false, ct: ct, isBackgroundPoll: false);
+                        if (!healRes.Success)
+                        {
+                            int fails = _backoff.TryGetValue(serial, out var prev) ? prev.Failures + 1 : 1;
+                            var wait  = TimeSpan.FromSeconds(Math.Min(15, 1 << Math.Min(fails, 4)));
+                            _backoff[serial] = (fails, DateTimeOffset.UtcNow + wait);
+                            return false;
+                        }
+                    }
+                }
+            }
+
             _backoff.TryRemove(serial, out _);
             return true;
         }
@@ -135,7 +181,7 @@ public sealed class ReverseTunnelWatchdog : BackgroundService
         else
         {
             var res = await _net.ApplyAndVerifyDeviceNetworkAsync(
-                serial, forceRotate: false, ct: ct, isBackgroundPoll: true);
+                serial, forceRotate: false, ct: ct, isBackgroundPoll: false);
             if (!res.Success)
             {
                 _log.LogWarning("[{S}] Reverse mapping restored but network re-verification failed: {Msg}", serial, res.Message);

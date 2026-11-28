@@ -260,4 +260,33 @@ public sealed class StealthAndProductionHardeningTests
         string expired = WsTicketStore.IssueTicket(TimeSpan.FromSeconds(30), t0);
         WsTicketStore.TryConsumeTicket(expired, t0.AddSeconds(31)).Should().BeFalse("expired ticket must be rejected");
     }
+
+    [Fact]
+    public void VpnApkBootstrapper_IsVpnTunnelHealthy_ValidatesAllCapabilitiesAndUnderlyingNet()
+    {
+        const string healthy = """
+            BP_TUN_V6_READY
+            CFG:106
+            25: tun0: <POINTOPOINT,UP,LOWER_UP> mtu 8500
+                inet 198.18.0.1/32 scope global tun0
+            RULE:13000: from all uidrange 0-10288 lookup tun0
+            NetworkAgentInfo [VPN () - 129]
+              type: VPN[], state: CONNECTED/CONNECTED, reason: (unspecified)
+              Capabilities: [ Transports: VPN Capabilities: NOT_METERED&INTERNET&NOT_RESTRICTED&TRUSTED&VALIDATED ]
+            NetworkAgentInfo [TEST_NETWORK () - 106]
+              type: TEST_NETWORK[], state: CONNECTED/CONNECTED, network{106}
+            """;
+
+#pragma warning disable CS0618
+        VpnApkBootstrapper.IsVpnTunnelHealthy(healthy).Should().BeTrue();
+        VpnApkBootstrapper.IsVpnTunnelHealthy(healthy.Replace("NOT_METERED&", "")).Should().BeFalse();
+        VpnApkBootstrapper.IsVpnTunnelHealthy(healthy.Replace("RULE:13000:", "")).Should().BeFalse();
+        VpnApkBootstrapper.IsVpnTunnelHealthy(healthy.Replace("CFG:106", "CFG:999")).Should().BeFalse();
+        VpnApkBootstrapper.IsVpnTunnelHealthy(healthy + "\ninet6 fc00::1/128").Should().BeFalse();
+#pragma warning restore CS0618
+
+        PcUsbNetworkCoordinator.SafeClearUserAppsCommand.Should().NotContain("am kill-all");
+        PcUsbNetworkCoordinator.SafeClearUserAppsCommand.Should().Contain("hev.sockstun");
+        PcUsbNetworkCoordinator.SafeClearUserAppsCommand.Should().Contain("com.google.*");
+    }
 }
