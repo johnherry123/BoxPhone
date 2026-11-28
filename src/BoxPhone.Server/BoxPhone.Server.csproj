@@ -27,4 +27,8 @@
   <ItemGroup>
     <Content Include="..\..\tools\scrcpy-server.jar" Link="tools\scrcpy-server.jar" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <!-- FFmpeg 7.x shared DLLs (not in git, see tools/README.md) → ./ffmpeg next to the server exe -->
+  <ItemGroup Condition="Exists('..\..\tools\ffmpeg')">
+    <Content Include="..\..\tools\ffmpeg\*.dll" Link="ffmpeg\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

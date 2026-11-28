@@ -1,0 +1,150 @@
+// ===========================================================================
+// BoxPhone.Server.Services — Reverse-tunnel heartbeat
+//
+// A short USB glitch makes adbd on the phone silently drop every `adb reverse`
+// mapping (phone:10800/1080 → PC bridge). The phone then has NO route to the
+// per-device SOCKS5 bridge, and apps either hang or — on a rooted phone with a
+// real underlying network — could fall back to a direct connection.
+//
+// Every N seconds (default 2) we compare `reverse:list-forward` with the
+// mappings the bridge needs. On a miss:
+//   1. HardKillSwitch ENGAGED immediately (all PC-side sockets RST),
+//   2. mappings are re-created,
+//   3. the kill-switch is only released again after the proxy/IP is re-verified.
+// ===========================================================================
+using System.Collections.Concurrent;
+using BoxPhone.Networking.KillSwitch;
+using BoxPhone.Shared.Models;
+using BoxPhone.Transport.Port;
+
+namespace BoxPhone.Server.Services;
+
+/// <summary>serial → PC bridge port, registered by <see cref="RealDeviceTransportFactory"/>.</summary>
+public static class ReverseTunnelRegistry
+{
+    private static readonly ConcurrentDictionary<string, int> Ports = new(StringComparer.OrdinalIgnoreCase);
+
+    public static void Register(string serial, int pcPort)   => Ports[serial] = pcPort;
+    public static void Unregister(string serial)             => Ports.TryRemove(serial, out _);
+    public static bool TryGetPort(string serial, out int p)  => Ports.TryGetValue(serial, out p);
+}
+
+public sealed class ReverseTunnelWatchdog : BackgroundService
+{
+    private readonly DeviceActorSupervisor            _supervisor;
+    private readonly PcUsbNetworkCoordinator          _net;
+    private readonly HardKillSwitch                   _killSwitch;
+    private readonly ILogger<ReverseTunnelWatchdog>   _log;
+    private readonly TimeSpan                         _interval;
+    private readonly bool                             _unsafeDirect;
+
+    private readonly ConcurrentDictionary<string, (int Failures, DateTimeOffset NextTry)> _backoff
+        = new(StringComparer.OrdinalIgnoreCase);
+
+    public ReverseTunnelWatchdog(
+        DeviceActorSupervisor          supervisor,
+        PcUsbNetworkCoordinator        net,
+        HardKillSwitch                 killSwitch,
+        IConfiguration                 config,
+        ILogger<ReverseTunnelWatchdog> log)
+    {
+        _supervisor   = supervisor;
+        _net          = net;
+        _killSwitch   = killSwitch;
+        _log          = log;
+        _interval     = TimeSpan.FromSeconds(Math.Clamp(config.GetValue("BoxPhone:ReverseHeartbeatSeconds", 2), 1, 30));
+        _unsafeDirect = config.GetValue("BoxPhone:AllowUnsafePcDirectNetwork", false);
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        // let the fleet manager bring devices up first
+        try { await Task.Delay(TimeSpan.FromSeconds(8), stoppingToken); } catch (OperationCanceledException) { return; }
+
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                foreach (var snap in _supervisor.GetAllSnapshots())
+                {
+                    if (snap.State is DeviceLifecycleState.Offline or DeviceLifecycleState.Bootstrapping
+                        or DeviceLifecycleState.ResettingSession or DeviceLifecycleState.ShuttingDown)
+                        continue;
+                    if (!ReverseTunnelRegistry.TryGetPort(snap.Serial, out int pcPort)) continue;
+
+                    await CheckDeviceAsync(snap.Serial, pcPort, stoppingToken);
+                }
+            }
+            catch (OperationCanceledException) { break; }
+            catch (Exception ex) { _log.LogDebug(ex, "[ReverseHeartbeat] tick warning."); }
+
+            try { await Task.Delay(_interval, stoppingToken); } catch (OperationCanceledException) { break; }
+        }
+    }
+
+    /// <summary>Returns true when the tunnel was healthy (or successfully repaired).</summary>
+    internal async Task<bool> CheckDeviceAsync(string serial, int pcPort, CancellationToken ct)
+    {
+        var adb = ScrcpyControlRegistry.SharedAdb;
+        if (adb is null) return true;
+
+        IReadOnlyList<(int PhonePort, int PcPort)> actual;
+        try { actual = await adb.ListReversePortsAsync(serial, ct); }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _log.LogDebug("[{S}] Reverse heartbeat: device unreachable ({Msg}).", serial, ex.Message);
+            return false; // detach handling belongs to DeviceFleetManager
+        }
+
+        var missing = ReverseTunnelHealth.FindMissing(actual, pcPort);
+        if (missing.Count == 0)
+        {
+            _backoff.TryRemove(serial, out _);
+            return true;
+        }
+
+        // 1. lock first, repair second
+        _killSwitch.Engage(serial, KillReason.ProxyDisconnected);
+        _log.LogWarning("[{S}] adb reverse mapping LOST for phone port(s) {Ports} — Kill-Switch ENGAGED, repairing.",
+            serial, string.Join(",", missing));
+
+        if (_backoff.TryGetValue(serial, out var b) && DateTimeOffset.UtcNow < b.NextTry)
+            return false;
+
+        // 2. re-create mappings
+        bool allOk = true;
+        foreach (int phonePort in missing)
+            allOk &= await adb.SetupReversePortAsync(serial, phonePort, pcPort, ct);
+
+        var after = allOk ? await adb.ListReversePortsAsync(serial, ct) : actual;
+        if (!allOk || ReverseTunnelHealth.FindMissing(after, pcPort).Count > 0)
+        {
+            int fails = _backoff.TryGetValue(serial, out var prev) ? prev.Failures + 1 : 1;
+            var wait  = TimeSpan.FromSeconds(Math.Min(15, 1 << Math.Min(fails, 4)));
+            _backoff[serial] = (fails, DateTimeOffset.UtcNow + wait);
+            _log.LogError("[{S}] Reverse mapping repair failed (#{N}) — staying locked, retry in {W}s.", serial, fails, wait.TotalSeconds);
+            return false;
+        }
+
+        // 3. release only after the network is verified again
+        if (_unsafeDirect)
+        {
+            _killSwitch.Release(serial);
+        }
+        else
+        {
+            var res = await _net.ApplyAndVerifyDeviceNetworkAsync(
+                serial, forceRotate: false, ct: ct, isBackgroundPoll: true);
+            if (!res.Success)
+            {
+                _log.LogWarning("[{S}] Reverse mapping restored but network re-verification failed: {Msg}", serial, res.Message);
+                return false;
+            }
+        }
+
+        _backoff.TryRemove(serial, out _);
+        _log.LogInformation("[{S}] Reverse tunnel repaired and network re-verified.", serial);
+        return true;
+    }
+}

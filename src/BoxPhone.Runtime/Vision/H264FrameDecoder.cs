@@ -249,17 +249,70 @@ public sealed class H264FrameDecoder : IAsyncDisposable
     // FFmpeg pipeline — these methods are NOT async (C# disallows await+unsafe)
     // -------------------------------------------------------------------------
 
+    // -------------------------------------------------------------------------
+    // Native library resolution (FFmpeg.AutoGen ships bindings only, NOT the DLLs)
+    // -------------------------------------------------------------------------
+    private static readonly object FfmpegInitLock = new();
+    private static bool           _ffmpegLibsLoaded;
+
+    internal static string? ResolveFfmpegDirectory(string? baseDir = null, string? envOverride = null)
+    {
+        baseDir     ??= AppContext.BaseDirectory;
+        envOverride ??= Environment.GetEnvironmentVariable("BOXPHONE_FFMPEG_DIR");
+
+        static bool HasLibs(string? dir) =>
+            !string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir) &&
+            (Directory.GetFiles(dir, "avcodec-*.dll").Length > 0 ||
+             Directory.GetFiles(dir, "libavcodec.so*").Length > 0 ||
+             Directory.GetFiles(dir, "libavcodec*.dylib").Length > 0);
+
+        var candidates = new List<string?>
+        {
+            envOverride,
+            Path.Combine(baseDir, "ffmpeg"),
+            Path.Combine(baseDir, "runtimes", "win-x64", "native"),
+            baseDir,
+        };
+
+        // Walk up from the executable looking for <repo>/tools/ffmpeg
+        var probe = new DirectoryInfo(baseDir);
+        for (int i = 0; i < 8 && probe is not null; i++, probe = probe.Parent)
+            candidates.Add(Path.Combine(probe.FullName, "tools", "ffmpeg"));
+
+        foreach (string dir in (Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
+                     .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            candidates.Add(dir);
+
+        return candidates.FirstOrDefault(HasLibs);
+    }
+
+    internal static void EnsureFfmpegLibrariesLoaded(ILogger log, string serial)
+    {
+        lock (FfmpegInitLock)
+        {
+            if (_ffmpegLibsLoaded) return;
+
+            string? dir = ResolveFfmpegDirectory();
+            if (dir is null)
+                throw new DllNotFoundException(
+                    "FFmpeg 7.x shared libraries (avcodec-61.dll, avutil-59.dll, swscale-8.dll, ...) not found. " +
+                    "Put them in <repo>/tools/ffmpeg, next to the server in ./ffmpeg, or set BOXPHONE_FFMPEG_DIR.");
+
+            ffmpeg.RootPath = dir;
+            DynamicallyLoadedBindings.Initialize();
+            _ffmpegLibsLoaded = true;
+            log.LogInformation("[{S}] FFmpeg native libraries loaded from {Dir}.", serial, dir);
+        }
+    }
+
     private unsafe void InitializeFfmpeg()
     {
         // Set FFmpeg binary directory (binaries shipped by FFmpeg.AutoGen NuGet
         // expect ffmpeg DLLs in the same folder as the executable on Windows)
-        string ffmpegBin = Path.Combine(
-            AppContext.BaseDirectory, "runtimes", "win-x64", "native");
-        if (Directory.Exists(ffmpegBin))
-            ffmpeg.RootPath = ffmpegBin;
-
         try
         {
+            EnsureFfmpegLibrariesLoaded(_log, _deviceSerial);
+
             AVCodec* codec = ffmpeg.avcodec_find_decoder(AVCodecID.AV_CODEC_ID_H264);
             if (codec == null)
             {

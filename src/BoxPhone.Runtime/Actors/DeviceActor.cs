@@ -5,6 +5,7 @@ using BoxPhone.Networking.IpVerification;
 using BoxPhone.Runtime.CircuitBreaker;
 using BoxPhone.Runtime.StateMachine;
 using BoxPhone.Runtime.Humanizer;
+using BoxPhone.Runtime.Workflow;
 using System.Reactive.Subjects;
 
 namespace BoxPhone.Runtime.Actors;
@@ -39,6 +40,16 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
     private string         _pausedWorkflowId   = string.Empty;
     private int            _workflowStepIndex  = 0;
     private DateTimeOffset _lastActivity       = DateTimeOffset.UtcNow;
+
+    // Workflow execution (optional runner attached by DeviceFleetManager)
+    private IWorkflowRunner?        _workflowRunner;
+    private CancellationTokenSource? _wfCts;
+    private string                  _activeWorkflowJson = string.Empty;
+    private string                  _pausedWorkflowJson = string.Empty;
+    private int                     _pausedStep         = 0;
+
+    /// <summary>Attaches the engine that actually executes workflow steps for this phone.</summary>
+    public void AttachWorkflowRunner(IWorkflowRunner? runner) => _workflowRunner = runner;
 
     // Events → Server layer subscribes
     public event Func<DeviceAlert, ValueTask>? OnAlert;
@@ -142,6 +153,14 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
             ? _activeWorkflowId
             : string.Empty;
 
+        if (!string.IsNullOrEmpty(_pausedWorkflowId))
+        {
+            // Remember where we were; the runner is cancelled and resumed after the new IP is verified.
+            _pausedWorkflowJson = _activeWorkflowJson;
+            _pausedStep         = _workflowStepIndex;
+        }
+        CancelRunner();
+
         if (_fsm.CanFire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationTriggered))
         {
             _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationTriggered);
@@ -172,7 +191,11 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
                 _activeWorkflowId = _pausedWorkflowId;
                 _pausedWorkflowId = string.Empty;
                 if (_fsm.State == DeviceLifecycleState.Idle)
+                {
                     _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.WorkflowStarted);
+                    _activeWorkflowJson = _pausedWorkflowJson;
+                    StartRunner(_pausedStep, resumed: true);
+                }
             }
         }
         else
@@ -180,6 +203,7 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
             _currentProxyIp   = string.Empty;
             _currentLatencyMs = 0;
             _pausedWorkflowId = string.Empty;
+            _pausedWorkflowJson = string.Empty;
 
             if (_fsm.State == DeviceLifecycleState.WaitingForIpRotation)
                 _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationFailed);
@@ -193,8 +217,11 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
     public ValueTask BeginSessionResetAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
+        CancelRunner();
         _activeWorkflowId  = string.Empty;
         _pausedWorkflowId  = string.Empty;
+        _activeWorkflowJson = string.Empty;
+        _pausedWorkflowJson = string.Empty;
         _workflowStepIndex = 0;
 
         if (_fsm.State == DeviceLifecycleState.Offline)
@@ -298,7 +325,12 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
                 break;
 
             case ActorMessage.StopWorkflow:
+                CancelRunner();
                 _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.WorkflowStopped);
+                break;
+
+            case ActorMessage.WorkflowFinished finished:
+                await HandleWorkflowFinishedAsync(finished, ct);
                 break;
 
             case ActorMessage.Shutdown:
@@ -438,12 +470,73 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
         }
 
         _activeWorkflowId  = msg.WorkflowId;
+        _activeWorkflowJson = msg.WorkflowJson;
         _workflowStepIndex = 0;
         _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.WorkflowStarted);
 
         _log.LogInformation("[{S}] Workflow '{W}' started.", Serial, msg.WorkflowId);
-        // WorkflowEngine is injected at Layer 4/5 and drives PostAsync back into the mailbox.
+        if (_workflowRunner is null)
+            _log.LogWarning("[{S}] No workflow runner attached — workflow '{W}' is only marked as running.", Serial, msg.WorkflowId);
+        else
+            StartRunner(0, resumed: false);
         await ValueTask.CompletedTask;
+    }
+
+    private void StartRunner(int startAt, bool resumed)
+    {
+        var runner = _workflowRunner;
+        if (runner is null) return;
+
+        CancelRunner();
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(_cts?.Token ?? CancellationToken.None);
+        _wfCts = cts;
+        string json = _activeWorkflowJson;
+        string id   = _activeWorkflowId;
+
+        _ = Task.Run(async () =>
+        {
+            WorkflowRunResult res;
+            try
+            {
+                res = await runner.RunAsync(Serial, json, startAt, resumed, i => _workflowStepIndex = i, cts.Token);
+            }
+            catch (OperationCanceledException) { return; }
+            catch (Exception ex)
+            {
+                res = WorkflowRunResult.Fail(_workflowStepIndex, ex.Message, _workflowStepIndex);
+            }
+
+            if (cts.IsCancellationRequested) return;   // paused / stopped / replaced — the new owner decides
+            try { await PostAsync(new ActorMessage.WorkflowFinished(id, res.Success, res.Error, res.FailedStep)); }
+            catch { /* mailbox closed */ }
+        });
+    }
+
+    private void CancelRunner()
+    {
+        var c = Interlocked.Exchange(ref _wfCts, null);
+        if (c is null) return;
+        try { c.Cancel(); } catch { }
+    }
+
+    private async ValueTask HandleWorkflowFinishedAsync(ActorMessage.WorkflowFinished msg, CancellationToken ct)
+    {
+        if (msg.WorkflowId != _activeWorkflowId || _fsm.State != DeviceLifecycleState.RunningWorkflow)
+            return; // stale result of a run that was replaced / stopped
+
+        _activeWorkflowJson = string.Empty;
+        _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.WorkflowStopped);
+
+        if (msg.Success)
+        {
+            _circuitBreaker.RecordSuccess();
+            _log.LogInformation("[{S}] Workflow '{W}' finished OK.", Serial, msg.WorkflowId);
+            return;
+        }
+
+        _log.LogWarning("[{S}] Workflow '{W}' stopped at step {I}: {E}", Serial, msg.WorkflowId, msg.FailedStep, msg.Error);
+        await FireAlertAsync(AlertType.ManualInterventionRequired,
+            $"Kịch bản '{msg.WorkflowId}' dừng ở bước {msg.FailedStep}: {msg.Error}", null, ct);
     }
 
     // -----------------------------------------------------------------------
@@ -490,6 +583,7 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
             return;
 
         _mailbox.Writer.TryComplete();
+        CancelRunner();
         if (_cts is not null)
         {
             await _cts.CancelAsync();

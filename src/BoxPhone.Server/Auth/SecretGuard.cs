@@ -1,0 +1,60 @@
+// ===========================================================================
+// BoxPhone.Server.Auth — SecretGuard
+// Refuses to boot outside Development with placeholder, too-short or REVOKED secrets.
+// The revoked values were committed to a public repository once (commit a0cfc7e);
+// only their SHA-256 fingerprints are kept here.
+// ===========================================================================
+using System.Security.Cryptography;
+using System.Text;
+
+namespace BoxPhone.Server.Auth;
+
+public static class SecretGuard
+{
+    private static readonly HashSet<string> RevokedSha256 = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "877e021f046a1f572430fe51fcef043eb654e520d34fcf1f0ae1d38ab9906f16", // leaked JWT key
+        "843c71393cf99f5a4e39c457479180ff2a2818bd344def3dc673f778749ed535", // leaked API key
+    };
+
+    private static readonly string[] PlaceholderMarkers =
+    [
+        "CHANGE_THIS", "SET_VIA_ENV", "DEV_SECRET", "dev-api-key"
+    ];
+
+    /// <summary>Returns a human readable problem, or null when both secrets are acceptable.</summary>
+    public static string? Validate(string? jwtKey, string? apiKey)
+    {
+        if (string.IsNullOrWhiteSpace(jwtKey) || jwtKey.Length < 32)
+            return "Jwt:Key must be at least 32 characters.";
+        if (IsPlaceholderOrRevoked(jwtKey))
+            return "Jwt:Key is a placeholder or a revoked (previously leaked) value.";
+
+        if (string.IsNullOrWhiteSpace(apiKey) || apiKey.Length < 16)
+            return "Auth:ApiKey must be at least 16 characters (default 'admin' is not allowed).";
+        if (IsPlaceholderOrRevoked(apiKey))
+            return "Auth:ApiKey is a placeholder or a revoked (previously leaked) value.";
+
+        return null;
+    }
+
+    public static void EnsureSafe(string? jwtKey, string? apiKey)
+    {
+        string? problem = Validate(jwtKey, apiKey);
+        if (problem is not null)
+            throw new InvalidOperationException(
+                $"Refusing to start with unsafe secrets: {problem} " +
+                "Set them via environment variables (Jwt__Key, Auth__ApiKey) or the untracked " +
+                "appsettings.Production.json (see appsettings.Production.example.json).");
+    }
+
+    private static bool IsPlaceholderOrRevoked(string value)
+    {
+        foreach (string marker in PlaceholderMarkers)
+            if (value.Contains(marker, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+        string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+        return RevokedSha256.Contains(hash);
+    }
+}

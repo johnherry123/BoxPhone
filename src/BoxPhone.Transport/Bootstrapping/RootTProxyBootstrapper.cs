@@ -44,10 +44,13 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
 
     public string StrategyName => "RootTProxy";
 
-    public RootTProxyBootstrapper(AdbSmartSocketClient adb, ILogger log)
+    private readonly bool _keepUnderlyingNetwork;
+
+    public RootTProxyBootstrapper(AdbSmartSocketClient adb, ILogger log, bool keepUnderlyingNetwork = false)
     {
         _adb = adb;
         _log = log;
+        _keepUnderlyingNetwork = keepUnderlyingNetwork;
     }
 
     public async ValueTask<bool> EnsureTunnelAsync(string serial, CancellationToken ct = default)
@@ -55,7 +58,7 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         // 1. Force disable Wi-Fi + Mobile Data and clear any leftover Android global http_proxy
         await _adb.ShellCommandAsync(
             serial,
-            "cmd wifi set-wifi-enabled disabled 2>/dev/null; svc wifi disable; svc data disable; " +
+            NetworkLinkPolicy.RadioCommand(_keepUnderlyingNetwork) + "; " +
             "settings put global http_proxy :0; settings delete global http_proxy 2>/dev/null; " +
             "settings delete global global_http_proxy_host 2>/dev/null; settings delete global global_http_proxy_port 2>/dev/null",
             ct);

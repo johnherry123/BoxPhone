@@ -158,6 +158,20 @@ public sealed class AdbSmartSocketClient : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Lists the device's active reverse mappings (<c>adb reverse --list</c>) as (phonePort, pcPort) pairs.
+    /// Used by the reverse-tunnel heartbeat: a cable glitch silently wipes every mapping on adbd.
+    /// </summary>
+    public async ValueTask<IReadOnlyList<(int PhonePort, int PcPort)>> ListReversePortsAsync(
+        string serial, CancellationToken ct)
+    {
+        await using var s = await OpenSessionAsync(ct);
+        await s.SwitchTransportAsync(serial, ct);
+        string payload = await s.ExecuteDeviceCommandAsync(
+            "reverse:list-forward", expectData: true, ct, requirePayload: true);
+        return BoxPhone.Transport.Port.ReverseTunnelHealth.ParseReverseList(payload);
+    }
+
     /// <summary>Removes ALL reverse port mappings for a device.</summary>
     public async ValueTask RemoveAllReversePortsAsync(string serial, CancellationToken ct)
     {
@@ -366,7 +380,8 @@ public sealed class AdbSession : IAsyncDisposable
     /// </summary>
     internal async ValueTask<string> ExecuteDeviceCommandAsync(string command,
                                                                 bool expectData,
-                                                                CancellationToken ct)
+                                                                CancellationToken ct,
+                                                                bool requirePayload = false)
     {
         await WriteHostMessageAsync(command, ct);
 
@@ -379,7 +394,7 @@ public sealed class AdbSession : IAsyncDisposable
         if (status != "OKAY")
             throw new AdbException($"Unexpected status '{status}' for device command '{command}'.");
 
-        if (!expectData || !_stream.DataAvailable)
+        if (!expectData || (!requirePayload && !_stream.DataAvailable))
             return string.Empty;
 
         return await ReadLengthPrefixedStringAsync(ct);

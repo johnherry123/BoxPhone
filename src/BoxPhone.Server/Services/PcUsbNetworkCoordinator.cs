@@ -43,6 +43,9 @@ public sealed class PcUsbNetworkCoordinator
     private readonly bool                             _allowUnrootedVpnFallback;
     private readonly IUpstreamProxyFactory            _proxyFactory;
 
+    /// <summary>Config <c>BoxPhone:KeepUnderlyingNetwork</c> — keep WiFi/OTG-LAN alive so Play Store sees a NOT_VPN network.</summary>
+    public bool KeepUnderlyingNetwork { get; }
+
     private readonly Func<string, string, CancellationToken, ValueTask<string>>? _shellExecutorOverride;
     private readonly Func<string, CancellationToken, ValueTask<bool>>?           _tunnelBootstrapperOverride;
     private readonly Func<CancellationToken, Task<string>>?                      _pcWanIpOverride;
@@ -68,6 +71,7 @@ public sealed class PcUsbNetworkCoordinator
         _supervisor               = supervisor;
         _log                      = log;
         _allowUnrootedVpnFallback = config?.GetValue<bool>("BoxPhone:AllowUnrootedVpnFallback", false) ?? false;
+        KeepUnderlyingNetwork     = config?.GetValue<bool>(NetworkLinkPolicy.ConfigKey, false) ?? false;
         _proxyFactory             = new DatabaseUpstreamProxyFactory(scopeFactory, loggerFactory);
     }
 
@@ -220,7 +224,7 @@ public sealed class PcUsbNetworkCoordinator
             {
                 await ExecuteShellIfAvailableAsync(
                     serial,
-                    "cmd wifi set-wifi-enabled disabled 2>/dev/null; svc wifi disable; svc data disable; " +
+                    NetworkLinkPolicy.RadioCommand(KeepUnderlyingNetwork) + "; " +
                     "settings put global http_proxy :0; settings delete global http_proxy 2>/dev/null; " +
                     "settings put global captive_portal_mode 0; " +
                     "settings put global download_manager_max_bytes_over_mobile 5368709120; " +
@@ -498,7 +502,7 @@ public sealed class PcUsbNetworkCoordinator
     {
         var strategies = new List<IDeviceNetworkBootstrapper>(2)
         {
-            new RootTProxyBootstrapper(adb, _log)
+            new RootTProxyBootstrapper(adb, _log, KeepUnderlyingNetwork)
         };
 
         if (_allowUnrootedVpnFallback)

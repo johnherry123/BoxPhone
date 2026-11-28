@@ -36,6 +36,7 @@ public sealed class DeviceFleetManager : IHostedService, IAsyncDisposable
 
     private CancellationTokenSource? _cts;
     private Task?                    _watchTask;
+    private readonly BoxPhone.Runtime.Workflow.IWorkflowRunner? _workflowRunner;
 
     public DeviceFleetManager(
         ILogger<DeviceFleetManager>  log,
@@ -44,8 +45,10 @@ public sealed class DeviceFleetManager : IHostedService, IAsyncDisposable
         IUpstreamProxyFactory        proxyFactory,
         HardKillSwitch               killSwitch,
         IpAuditorService             auditor,
-        DeviceActorSupervisor        supervisor)
+        DeviceActorSupervisor        supervisor,
+        BoxPhone.Runtime.Workflow.IWorkflowRunner? workflowRunner = null)
     {
+        _workflowRunner   = workflowRunner;
         _log              = log;
         _loggerFactory    = loggerFactory;
         _transportFactory = transportFactory;
@@ -152,6 +155,7 @@ public sealed class DeviceFleetManager : IHostedService, IAsyncDisposable
 
             if (_actors.TryAdd(serial, actor))
             {
+                actor.AttachWorkflowRunner(_workflowRunner);
                 _supervisor.Register(actor);
                 actor.Start(ct);
                 actor.MarkBootstrapped();

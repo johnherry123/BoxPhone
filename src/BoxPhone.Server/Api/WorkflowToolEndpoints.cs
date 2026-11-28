@@ -1,0 +1,127 @@
+// ===========================================================================
+// BoxPhone.Server.Api — Workflow tools (validate / template / multi-device run)
+//   GET  /api/workflow-tools/ops
+//   GET  /api/workflow-tools/templates/shopee-buy
+//   POST /api/workflow-tools/validate        { "workflowJson": "..." }
+//   POST /api/workflow-tools/run             { "workflowId": "...", "serials": [...], "startAtGmt7": "20:00:00", "leadMs": 150 }
+//   POST /api/workflow-tools/stop-all        { "serials": [...] }   (empty = every phone)
+// ===========================================================================
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using BoxPhone.Runtime.Workflow;
+using BoxPhone.Server.Persistence;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace BoxPhone.Server.Api;
+
+public static class WorkflowToolEndpoints
+{
+    private static readonly JsonSerializerOptions OutJson = new()
+    {
+        PropertyNamingPolicy   = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        WriteIndented          = true,
+    };
+
+    public const string ShopeeBuyTemplate = """
+    {
+      "name": "shopee-buy-example",
+      "targetApp": "shopee",
+      "autoThink": true,
+      "lockWaitMs": 30000,
+      "vars": { "keyword": "tai nghe bluetooth" },
+      "steps": [
+        { "op": "force_stop", "package": "com.shopee.vn", "label": "start clean" },
+        { "op": "open_app",   "package": "com.shopee.vn" },
+        { "op": "wait",       "ms": 6000 },
+        { "op": "tap_text",   "text": "Tìm kiếm", "contains": true, "optional": true, "label": "focus search" },
+        { "op": "input_text", "text": "{{keyword}}" },
+        { "op": "key",        "code": 66, "label": "Enter" },
+        { "op": "wait_text",  "text": "Đã bán", "timeoutMs": 15000, "label": "results loaded" },
+        { "op": "swipe",      "from": [0.5, 0.78], "to": [0.5, 0.40] },
+        { "op": "tap",        "x": 0.27, "y": 0.45, "label": "first product" },
+        { "op": "wait_until", "time": "20:00:00", "leadMs": 150, "label": "flash-sale start (GMT+7)" },
+        { "op": "tap_repeat", "x": 0.70, "y": 0.93, "intervalMs": 90, "maxMs": 6000, "untilText": "Đặt hàng", "label": "Mua ngay" },
+        { "op": "tap_text",   "text": "Đặt hàng", "idempotent": false, "label": "place order" }
+      ]
+    }
+    """;
+
+    public static void MapWorkflowToolEndpoints(this IEndpointRouteBuilder app)
+    {
+        var grp = app.MapGroup("/api/workflow-tools").RequireAuthorization();
+
+        grp.MapGet("/ops", () => Results.Ok(WorkflowOps.All));
+
+        grp.MapGet("/templates/shopee-buy", () => Results.Content(ShopeeBuyTemplate, "application/json"));
+
+        grp.MapPost("/validate", ([FromBody] ValidateWorkflowRequest req) =>
+        {
+            var (def, errors) = WorkflowParser.Parse(req.WorkflowJson);
+            return Results.Ok(new
+            {
+                valid  = def is not null,
+                steps  = def?.Steps.Count ?? 0,
+                errors
+            });
+        });
+
+        grp.MapPost("/run", async (
+            [FromBody] RunWorkflowRequest req,
+            BoxPhoneDbContext db,
+            DeviceActorSupervisor supervisor,
+            CancellationToken ct) =>
+        {
+            var entity = await db.Workflows.AsNoTracking()
+                .FirstOrDefaultAsync(w => w.Id == req.WorkflowId || w.Name == req.WorkflowId, ct);
+            if (entity is null) return Results.NotFound(new { error = $"Workflow '{req.WorkflowId}' không tồn tại." });
+
+            var (def, errors) = WorkflowParser.Parse(entity.JsonContent);
+            if (def is null) return Results.BadRequest(new { error = "Workflow không hợp lệ.", errors });
+
+            // Optional synchronized start for flash sales: every phone waits for the same GMT+7 instant.
+            if (!string.IsNullOrWhiteSpace(req.StartAtGmt7))
+            {
+                if (!WorkflowTime.TryParseGmt7(req.StartAtGmt7, DateTimeOffset.UtcNow, out _))
+                    return Results.BadRequest(new { error = "startAtGmt7 không hợp lệ (yyyy-MM-ddTHH:mm:ss hoặc HH:mm:ss, GMT+7)." });
+
+                def.Steps.Insert(0, new WorkflowStep
+                {
+                    Op = WorkflowOps.WaitUntil, Time = req.StartAtGmt7, LeadMs = req.LeadMs ?? 150,
+                    Label = "synchronized start"
+                });
+            }
+
+            string json = JsonSerializer.Serialize(def, OutJson);
+
+            var serials = req.Serials is { Count: > 0 }
+                ? req.Serials
+                : supervisor.GetAllSnapshots().Select(s => s.Serial).ToList();
+
+            var started = new List<string>();
+            var missing = new List<string>();
+            foreach (string serial in serials)
+            {
+                bool ok = await supervisor.SendAsync(serial, new ActorMessage.StartWorkflow(entity.Id, json), ct);
+                (ok ? started : missing).Add(serial);
+            }
+            return Results.Accepted(value: new { workflowId = entity.Id, started, notFound = missing });
+        });
+
+        grp.MapPost("/stop-all", async ([FromBody] StopWorkflowsRequest? req, DeviceActorSupervisor supervisor, CancellationToken ct) =>
+        {
+            var serials = req?.Serials is { Count: > 0 }
+                ? req.Serials
+                : supervisor.GetAllSnapshots().Select(s => s.Serial).ToList();
+
+            foreach (string serial in serials)
+                await supervisor.SendAsync(serial, new ActorMessage.StopWorkflow(), ct);
+            return Results.Accepted(value: new { stopped = serials });
+        });
+    }
+
+    public sealed record ValidateWorkflowRequest(string WorkflowJson);
+    public sealed record RunWorkflowRequest(string WorkflowId, List<string>? Serials, string? StartAtGmt7, int? LeadMs);
+    public sealed record StopWorkflowsRequest(List<string>? Serials);
+}

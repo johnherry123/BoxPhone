@@ -550,7 +550,7 @@ public sealed partial class DeviceSessionResetOrchestrator
             string safeTz     = SanitizeTimezone(syncedTimezone);
             string safeLocale = SanitizeLocale(template.Locale);
             string lockSystemCmd =
-                "cmd wifi set-wifi-enabled disabled 2>/dev/null; svc wifi disable; svc data disable; " +
+                NetworkLinkPolicy.RadioCommand(_netCoordinator.KeepUnderlyingNetwork) + "; " +
                 "settings put global wifi_scan_always_enabled 0; settings put global ble_scan_always_enabled 0; " +
                 "settings put secure location_mode 0; settings put global http_proxy :0; " +
                 "settings delete global http_proxy 2>/dev/null; " +

@@ -168,7 +168,7 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
         {
             string wakeCmd = "input keyevent 224; wm dismiss-keyguard; settings put system screen_off_timeout 1800000; svc power stayon usb";
             if (!_allowUnsafePcDirectNetwork)
-                wakeCmd += "; cmd wifi set-wifi-enabled disabled 2>/dev/null; svc wifi disable; svc data disable; settings put global http_proxy :0";
+                wakeCmd += "; " + NetworkLinkPolicy.RadioCommand(_netCoordinator.KeepUnderlyingNetwork) + "; settings put global http_proxy :0";
             await _adb.ShellCommandAsync(serial, wakeCmd, ct);
         }
         catch (Exception ex)
@@ -204,6 +204,7 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
 
         // Also map phone:1080 → PC:assignedPcPort alongside phone:10800 → PC:assignedPcPort
         await _adb.SetupReversePortAsync(serial, 1080, assignedPcPort, ct);
+        ReverseTunnelRegistry.Register(serial, assignedPcPort);
 
         // 5. Start local Dual-Protocol (HTTP + SOCKS5 + DNS-over-TCP) Bridge on 127.0.0.1:<assignedPcPort>
         //    Default (_allowUnsafePcDirectNetwork == false): strictly uses DatabaseUpstreamProxyFactory + HardKillSwitch Lock!

@@ -21,3 +21,20 @@ logs/
 # Runtime generated config & keys
 src/BoxPhone.Server/viewer-config.json
 src/BoxPhone.Server/boxphone_tunnel_ed25519*
+
+# Secrets & local-only config (NEVER commit)
+src/BoxPhone.Server/appsettings.Production.json
+src/BoxPhone.Server/appsettings.*.local.json
+.env
+.env.*
+*.pfx
+*.pem
+*.key
+
+# Large native binaries (download separately, see tools/README.md)
+tools/ffmpeg/
+tools/sing-box*
+
+# Publish / IDE
+publish/
+.idea/

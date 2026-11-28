@@ -17,6 +17,7 @@ using BoxPhone.Server.Services;
 using BoxPhone.Server.SessionReset;
 using BoxPhone.Runtime.Actors;
 using BoxPhone.Runtime.Humanizer;
+using BoxPhone.Runtime.Workflow;
 using BoxPhone.Networking.KillSwitch;
 using BoxPhone.Networking.IpVerification;
 
@@ -62,6 +63,8 @@ try
 
     // JWT Auth + ApiKey
     var jwtKey = builder.Configuration["Jwt:Key"] ?? "CHANGE_THIS_SECRET_KEY_MIN_32_CHARS!!";
+    if (!builder.Environment.IsDevelopment() && !isTestHost)
+        SecretGuard.EnsureSafe(jwtKey, builder.Configuration["Auth:ApiKey"]);
     builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
         .AddJwtBearer(opt =>
         {
@@ -126,6 +129,9 @@ try
         builder.Services.AddSingleton<IUpstreamProxyFactory,  DatabaseUpstreamProxyFactory>();
         builder.Services.AddSingleton<IDeviceTransportFactory, RealDeviceTransportFactory>();
         builder.Services.AddHostedService<ProxyAutoRotationService>();
+        builder.Services.AddHostedService<ReverseTunnelWatchdog>();
+        builder.Services.AddSingleton<IWorkflowDeviceOps, AdbWorkflowDeviceOps>();
+        builder.Services.AddSingleton<IWorkflowRunner, WorkflowEngine>();
     }
     else
     {
@@ -211,6 +217,7 @@ try
     app.MapProxyEndpoints();
     app.MapShareEndpoints();
     app.MapOrderEndpoints();
+    app.MapWorkflowToolEndpoints();
     app.MapSessionResetEndpoints();
 
     // /ws/stream/{serial} — full H.264 multiplexer with 9-byte control receive
