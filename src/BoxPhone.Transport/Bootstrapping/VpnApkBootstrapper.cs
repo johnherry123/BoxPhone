@@ -17,6 +17,9 @@ namespace BoxPhone.Transport.Bootstrapping;
 [Obsolete("Use RootTProxyBootstrapper for Production. VpnApkBootstrapper exposes TRANSPORT_VPN flag via tun0 interface.")]
 public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
 {
+    private const string EmbeddedUnmeteredNetJarBase64 =
+        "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";
+
     private readonly AdbSmartSocketClient _adb;
     private readonly ILogger _log;
 
@@ -30,10 +33,10 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
 
     public async ValueTask<bool> EnsureTunnelAsync(string serial, CancellationToken ct = default)
     {
-        const string ReadyMarker = "/data/local/tmp/.bp_usb_tun_v4";
+        const string ReadyMarker = "/data/local/tmp/.bp_usb_tun_v5";
 
         // Disable WiFi/4G, clear http_proxy, mark network immediately validated (captive_portal_mode=0),
-        // and remove DownloadManager mobile size caps so Google Play Store downloads APKs at full speed!
+        // allow background network & remove DownloadManager mobile size caps so Google Play Store downloads APKs at full speed!
         await _adb.ShellCommandAsync(
             serial,
             "cmd wifi set-wifi-enabled disabled 2>/dev/null; svc wifi disable; svc data disable; " +
@@ -42,39 +45,61 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
             "settings put global captive_portal_detection_enabled 0 2>/dev/null; " +
             "settings put global download_manager_max_bytes_over_mobile 5368709120; " +
             "settings put global download_manager_recommended_max_bytes_over_mobile 5368709120; " +
-            "cmd netpolicy set restrict-background false 2>/dev/null || true",
+            "cmd netpolicy set restrict-background false 2>/dev/null || true; " +
+            "for pkg in com.android.vending com.google.android.gms com.android.providers.downloads; do " +
+            "uid=$(pm list packages -U $pkg 2>/dev/null | sed -n 's/.*uid:\\([0-9]*\\).*/\\1/p' | head -n1); " +
+            "[ -n \"$uid\" ] && cmd netpolicy add restrict-background-whitelist $uid >/dev/null 2>&1; done",
             ct);
 
         string checkOut = await _adb.ShellCommandAsync(
             serial,
-            $"[ -f {ReadyMarker} ] && echo BP_TUN_V4_READY; ip addr show tun0 2>/dev/null; ps -A 2>/dev/null | grep hev.sockstun:native",
+            $"[ -f {ReadyMarker} ] && echo BP_TUN_V5_READY; ip addr show tun0 2>/dev/null; ps -A 2>/dev/null | grep hev.sockstun:native; dumpsys connectivity 2>/dev/null | grep -A 6 'type: VPN'",
             ct);
-        if (checkOut.Contains("BP_TUN_V4_READY", StringComparison.Ordinal) &&
+        bool alreadyNotMetered = checkOut.Contains("NOT_METERED", StringComparison.Ordinal);
+        if (checkOut.Contains("BP_TUN_V5_READY", StringComparison.Ordinal) &&
             !checkOut.Contains("fc00::", StringComparison.Ordinal) &&
+            alreadyNotMetered &&
             (checkOut.Contains("inet ", StringComparison.Ordinal) ||
              checkOut.Contains("hev.sockstun:native", StringComparison.Ordinal)))
         {
-            return true; // IPv4-only Global tun0 + UDP-in-TCP DNS mode active — zero UI touch!
+            return true; // IPv4-only NOT_METERED Global tun0 + UDP-in-TCP DNS mode active — zero UI touch!
         }
 
-        // Ensure helper APK is installed if missing
+        // Register persistent unmetered TEST_NETWORK via UID 2000 (MANAGE_TEST_NETWORKS + NOT_VPN)
+        // so Android 10/11+ Vpn.applyUnderlyingCapabilities grants NOT_METERED to tun0 even without Wi-Fi/SIM!
+        await EnsureUnmeteredTestNetworkAsync(serial, ct);
+
+        // Install/upgrade patched sockstun.apk (with setMetered(false) + setUnderlyingNetworks) whenever v5 marker is missing
+        string[] apkCandidates =
+        [
+            Path.Combine(AppContext.BaseDirectory, "tools", "sockstun.apk"),
+            Path.Combine(Directory.GetCurrentDirectory(), "tools", "sockstun.apk"),
+            Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "tools", "sockstun.apk"))
+        ];
+        string? apkPath = apkCandidates.FirstOrDefault(File.Exists);
         string pmOut = await _adb.ShellCommandAsync(serial, "pm path hev.sockstun 2>/dev/null", ct);
-        if (!pmOut.Contains("package:", StringComparison.Ordinal))
+        if (apkPath is not null && !checkOut.Contains("BP_TUN_V5_READY", StringComparison.Ordinal))
         {
-            string[] apkCandidates =
-            [
-                Path.Combine(AppContext.BaseDirectory, "tools", "sockstun.apk"),
-                Path.Combine(Directory.GetCurrentDirectory(), "tools", "sockstun.apk"),
-                Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "tools", "sockstun.apk"))
-            ];
-            string? apkPath = apkCandidates.FirstOrDefault(File.Exists);
-            if (apkPath is not null)
+            byte[] apkBytes = await File.ReadAllBytesAsync(apkPath, ct);
+            string remoteApk = $"/data/local/tmp/bp_st_{Guid.NewGuid():N}.apk";
+            await _adb.PushFileAsync(serial, apkBytes, remoteApk, 0x1A4, ct);
+            string installOut = await _adb.ShellCommandAsync(serial, $"pm install -r -g {remoteApk}", ct);
+            if (!installOut.Contains("Success", StringComparison.OrdinalIgnoreCase))
             {
-                byte[] apkBytes = await File.ReadAllBytesAsync(apkPath, ct);
-                string remoteApk = $"/data/local/tmp/bp_st_{Guid.NewGuid():N}.apk";
-                await _adb.PushFileAsync(serial, apkBytes, remoteApk, 0x1A4, ct);
-                await _adb.ShellCommandAsync(serial, $"pm install -r -g {remoteApk}; rm -f {remoteApk}", ct);
+                await _adb.ShellCommandAsync(serial, $"pm uninstall hev.sockstun >/dev/null 2>&1; pm install -r -g {remoteApk}", ct);
             }
+            await _adb.ShellCommandAsync(serial, $"rm -f {remoteApk}", ct);
+        }
+        else if (!pmOut.Contains("package:", StringComparison.Ordinal) && apkPath is not null)
+        {
+            byte[] apkBytes = await File.ReadAllBytesAsync(apkPath, ct);
+            string remoteApk = $"/data/local/tmp/bp_st_{Guid.NewGuid():N}.apk";
+            await _adb.PushFileAsync(serial, apkBytes, remoteApk, 0x1A4, ct);
+            await _adb.ShellCommandAsync(serial, $"pm install -r -g {remoteApk}; rm -f {remoteApk}", ct);
+        }
+        else if (!pmOut.Contains("package:", StringComparison.Ordinal))
+        {
+            _log.LogWarning("[{S}] tools/sockstun.apk not found and hev.sockstun not installed.", serial);
         }
 
         // Wake screen, grant ACTIVATE_VPN, and inspect SocksTun settings
@@ -98,9 +123,9 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
         bool globalChecked = Regex.IsMatch(
             xml, @"resource-id=""hev\.sockstun:id/global""[^>]*checked=""true""");
 
-        // Enforce ALL FOUR: udp_in_tcp=TRUE, ipv4=TRUE, ipv6=FALSE, and global=TRUE
-        // (global=TRUE ensures Android system DownloadManager + GMS + Play Store ALL route via tun0!)
-        if (!udpInTcpChecked || !ipv4Checked || ipv6Checked || !globalChecked)
+        // Enforce ALL FOUR: udp_in_tcp=TRUE, ipv4=TRUE, ipv6=FALSE, and global=TRUE,
+        // OR bounce VPN if tun0 did not yet carry NOT_METERED so TProxyService reads bp_test_net_id!
+        if (!udpInTcpChecked || !ipv4Checked || ipv6Checked || !globalChecked || !alreadyNotMetered)
         {
             var disableMatch = Regex.Match(
                 xml,
@@ -209,9 +234,67 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
         }
 
         await _adb.ShellCommandAsync(serial, "input keyevent 4", ct);
-        _log.LogInformation("[{S}] USB cable tunnel (IPv4-only tun0 + CMD=0x05 UDP-in-TCP → 127.0.0.1:1080) active.", serial);
+        _log.LogInformation("[{S}] USB cable tunnel (IPv4-only NOT_METERED tun0 + CMD=0x05 UDP-in-TCP → 127.0.0.1:1080) active.", serial);
 
         return success;
+    }
+
+    private async ValueTask EnsureUnmeteredTestNetworkAsync(string serial, CancellationToken ct)
+    {
+        try
+        {
+            string probe = await _adb.ShellCommandAsync(
+                serial,
+                "echo CFG:$(settings get global bp_test_net_id 2>/dev/null); dumpsys connectivity 2>/dev/null | grep 'type: TEST_NETWORK'",
+                ct);
+            var cfgMatch = Regex.Match(probe, @"CFG:(\d+)");
+            var netMatch = Regex.Match(probe, @"type:\s*TEST_NETWORK.*state:\s*CONNECTED/CONNECTED.*network\{(\d+)\}");
+            if (cfgMatch.Success && netMatch.Success &&
+                string.Equals(cfgMatch.Groups[1].Value, netMatch.Groups[1].Value, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            string[] jarCandidates =
+            [
+                Path.Combine(AppContext.BaseDirectory, "tools", "bp_unmetered_net.jar"),
+                Path.Combine(Directory.GetCurrentDirectory(), "tools", "bp_unmetered_net.jar"),
+                Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "tools", "bp_unmetered_net.jar"))
+            ];
+            string? jarPath = jarCandidates.FirstOrDefault(File.Exists);
+            byte[] jarBytes = jarPath is not null
+                ? await File.ReadAllBytesAsync(jarPath, ct)
+                : Convert.FromBase64String(EmbeddedUnmeteredNetJarBase64);
+
+            const string RemoteJar = "/data/local/tmp/.bp_unmetered_net.jar";
+            await _adb.PushFileAsync(serial, jarBytes, RemoteJar, 0x1A4, ct);
+
+            await _adb.ShellCommandAsync(
+                serial,
+                "for p in /proc/[0-9]*/cmdline; do " +
+                "grep -q 'bp.UnmeteredNet' \"$p\" 2>/dev/null && kill -9 $(echo \"$p\" | cut -d/ -f3) 2>/dev/null; " +
+                "done; rm -f /data/local/tmp/bp_tn.log; " +
+                $"CLASSPATH={RemoteJar} setsid app_process / bp.UnmeteredNet </dev/null >/data/local/tmp/bp_tn.log 2>&1 &",
+                ct);
+
+            for (int i = 0; i < 4; i++)
+            {
+                await Task.Delay(400, ct);
+                string logOut = await _adb.ShellCommandAsync(serial, "cat /data/local/tmp/bp_tn.log 2>/dev/null", ct);
+                var regMatch = Regex.Match(logOut, @"BP_TEST_NET_REGISTERED:(\d+)");
+                if (regMatch.Success)
+                {
+                    string netId = regMatch.Groups[1].Value;
+                    await _adb.ShellCommandAsync(serial, $"settings put global bp_test_net_id {netId}", ct);
+                    _log.LogInformation("[{S}] Registered unmetered underlying TEST_NETWORK (netId={NetId}) for NOT_METERED tun0.", serial, netId);
+                    return;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _log.LogWarning(ex, "[{S}] Unmetered TEST_NETWORK helper warning.", serial);
+        }
     }
 
     private async ValueTask<string> DumpUiXmlWithRetryAsync(string serial, string remotePath, CancellationToken ct)

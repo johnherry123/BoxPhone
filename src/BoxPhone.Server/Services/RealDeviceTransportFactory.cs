@@ -262,6 +262,18 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
         {
             _killSwitch.Release(serial);
             _log.LogWarning("[{S}] UNSAFE Dev-only AllowUnsafePcDirectNetwork=true — Kill-Switch RELEASED in Development.", serial);
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(500, CancellationToken.None);
+                    await _netCoordinator.EnsureUsbCableTunnelAsync(_adb, serial, CancellationToken.None);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _log.LogWarning(ex, "[{S}] Dev-mode USB cable tunnel bootstrap warning.", serial);
+                }
+            });
         }
 
         // 6. Wire H.264 NAL fan-out: ScrcpyVideoSocket → H264FrameDecoder + VideoNalBroadcaster + Actor

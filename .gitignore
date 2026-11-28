@@ -36,6 +36,7 @@ tools/ffmpeg/
 tools/sing-box*
 tools/sockstun.apk
 tools/scrcpy-server.jar
+tools/bp_unmetered_net.jar
 
 # Publish / IDE
 publish/

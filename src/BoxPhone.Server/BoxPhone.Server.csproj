@@ -27,6 +27,12 @@
   <ItemGroup Condition="Exists('..\..\tools\scrcpy-server.jar')">
     <Content Include="..\..\tools\scrcpy-server.jar" Link="tools\scrcpy-server.jar" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <ItemGroup Condition="Exists('..\..\tools\sockstun.apk')">
+    <Content Include="..\..\tools\sockstun.apk" Link="tools\sockstun.apk" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup Condition="Exists('..\..\tools\bp_unmetered_net.jar')">
+    <Content Include="..\..\tools\bp_unmetered_net.jar" Link="tools\bp_unmetered_net.jar" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
   <!-- FFmpeg 7.x shared DLLs (not in git, see tools/README.md) → ./ffmpeg next to the server exe -->
   <ItemGroup Condition="Exists('..\..\tools\ffmpeg')">
     <Content Include="..\..\tools\ffmpeg\*.dll" Link="ffmpeg\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
