@@ -18,6 +18,13 @@ public sealed class ApprovedProfileTemplateEntity
     public string          DefaultTimezone             { get; set; } = "Asia/Ho_Chi_Minh";
     public bool            RotateSsaidAndGaid          { get; set; } = true;
     public bool            ClearWebViewAndClipboard    { get; set; } = true;
+    /// <summary>
+    /// When <c>false</c> (recommended Smart Fast-Wipe production mode), Step 3 wipes all app data,
+    /// cache, SDCard storage, and Keystore keys via <c>pm clear</c> while preserving the installed APK
+    /// and natural <c>firstInstallTime</c> (only auto-installing from PC if the package is missing).
+    /// When <c>true</c>, Step 3 uninstalls the package and Step 4 pushes &amp; reinstalls APKs over USB.
+    /// </summary>
+    public bool            ForceReinstallApks          { get; set; } = true;
     public bool            AutoResetAfterOrderCaptured { get; set; }
     public string?         ApprovedBy                  { get; set; }
     public DateTimeOffset? ApprovedUtc                 { get; set; }

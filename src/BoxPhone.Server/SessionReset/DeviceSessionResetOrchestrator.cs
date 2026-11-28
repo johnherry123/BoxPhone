@@ -58,7 +58,8 @@ public sealed record SessionResetRequest(
     string? TriggerSource         = "Manual",
     string? FinalOrderSnOrText    = null,
     string? NextShopeeUsername    = null,
-    bool    ClearPreviousAccount  = true);
+    bool    ClearPreviousAccount  = true,
+    bool?   ForceReinstallApks    = null);
 
 public sealed record SessionResetOutcome(
     bool                   Success,
@@ -187,6 +188,7 @@ internal sealed class AdbSessionResetHardwareOperations(
 public sealed partial class DeviceSessionResetOrchestrator
 {
     public const string DefaultApprovedTemplateId = "tpl-shopee-vn-default";
+    public const string FullReinstallTemplateId   = "tpl-shopee-vn-reinstall";
     public const double MinHealthyFrameColorStdDev = 3.5;
 
     [GeneratedRegex(@"\[(\d+)\]|\b(\d+)\b", RegexOptions.CultureInvariant)]
@@ -518,13 +520,52 @@ public sealed partial class DeviceSessionResetOrchestrator
                     $"Cấu hình '{template?.Name ?? templateId}' chưa được phê duyệt (IsApproved=false) — chặn Bước 3!");
             }
 
+            bool forceReinstall = request.ForceReinstallApks ?? template.ForceReinstallApks;
+            var packagesNeedingApkInstall = new List<string>();
+            var packagesFastWiped         = new List<string>();
+
             foreach (string pkg in targetPackages)
             {
-                string uninstallAndWipeCmd =
-                    $"pm uninstall {pkg} 2>/dev/null || cmd package uninstall {pkg} 2>/dev/null || true; " +
-                    $"rm -rf /sdcard/Android/data/{pkg} /sdcard/Android/obb/{pkg} " +
-                    $"/data/media/0/Android/data/{pkg} /data/media/0/Android/obb/{pkg}";
-                await _hw.ExecuteShellAsync(serial, uninstallAndWipeCmd, ct);
+                if (forceReinstall)
+                {
+                    string uninstallAndWipeCmd =
+                        $"pm uninstall {pkg} 2>/dev/null || cmd package uninstall {pkg} 2>/dev/null || true; " +
+                        $"rm -rf /sdcard/Android/data/{pkg} /sdcard/Android/obb/{pkg} " +
+                        $"/data/media/0/Android/data/{pkg} /data/media/0/Android/obb/{pkg}";
+                    await _hw.ExecuteShellAsync(serial, uninstallAndWipeCmd, ct);
+                    packagesNeedingApkInstall.Add(pkg);
+                }
+                else
+                {
+                    string pkgPathOut = await _hw.ExecuteShellAsync(serial, $"pm path {pkg} 2>/dev/null || true", ct);
+                    if (pkgPathOut.Contains("package:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string fastWipeCmd =
+                            $"am force-stop {pkg} 2>/dev/null || true; " +
+                            $"pm clear {pkg}; " +
+                            $"rm -rf /sdcard/Android/data/{pkg} /sdcard/Android/obb/{pkg} /sdcard/Android/media/{pkg} " +
+                            $"/data/media/0/Android/data/{pkg} /data/media/0/Android/obb/{pkg} 2>/dev/null || true; " +
+                            $"cmd package set-installer {pkg} com.android.vending 2>/dev/null || " +
+                            $"pm set-installer {pkg} com.android.vending 2>/dev/null || true";
+                        string clearOut = await _hw.ExecuteShellAsync(serial, fastWipeCmd, ct);
+                        if (clearOut.Contains("Success", StringComparison.OrdinalIgnoreCase))
+                        {
+                            packagesFastWiped.Add(pkg);
+                        }
+                        else
+                        {
+                            string fallbackUninstallCmd =
+                                $"pm uninstall {pkg} 2>/dev/null || cmd package uninstall {pkg} 2>/dev/null || true; " +
+                                $"rm -rf /sdcard/Android/data/{pkg} /sdcard/Android/obb/{pkg}";
+                            await _hw.ExecuteShellAsync(serial, fallbackUninstallCmd, ct);
+                            packagesNeedingApkInstall.Add(pkg);
+                        }
+                    }
+                    else
+                    {
+                        packagesNeedingApkInstall.Add(pkg);
+                    }
+                }
             }
 
             if (template.ClearWebViewAndClipboard)
@@ -558,19 +599,27 @@ public sealed partial class DeviceSessionResetOrchestrator
 
             EnsureKillSwitchRemainsLocked(serial, 3);
             RecordStepInvariant(serial, 3);
+            string step3Summary = packagesFastWiped.Count > 0 && packagesNeedingApkInstall.Count == 0
+                ? $"Bước 3/6: Đã xóa sạch dữ liệu phiên cũ & Keystore ({string.Join(", ", packagesFastWiped)}), giữ nguyên APK gốc và đồng bộ {safeTz}."
+                : $"Bước 3/6: Đã gỡ sạch dữ liệu cũ, xoay SSAID/GAID, khóa Wi-Fi/4G/GPS và đồng bộ múi giờ {safeTz}.";
             await PublishProgressAsync(
-                serial, 3, "Gỡ sạch phiên cũ & Áp cấu hình phê duyệt", "Running",
-                oldIp, newIp, newIsp, false,
-                $"Bước 3/6: Đã gỡ sạch dữ liệu cũ, xoay SSAID/GAID, khóa Wi-Fi/4G/GPS và đồng bộ múi giờ {safeTz}.", ct);
+                serial, 3,
+                packagesFastWiped.Count > 0 && packagesNeedingApkInstall.Count == 0
+                    ? "Làm sạch dữ liệu phiên cũ (Giữ APK gốc)"
+                    : "Gỡ sạch phiên cũ & Áp cấu hình phê duyệt",
+                "Running",
+                oldIp, newIp, newIsp, false, step3Summary, ct);
 
             // =================================================================
-            // STEP 4/6 — Push APKs over USB & Install with Play Store attribution (-i "com.android.vending")
+            // STEP 4/6 — Verify Preserved APK Attribution OR Push & Install Missing/Reinstall APKs over USB
             //            (HardKillSwitch MUST stay Active!)
             // =================================================================
             currentStep = 4;
             EnsureKillSwitchRemainsLocked(serial, 4);
 
-            foreach (string pkg in targetPackages)
+            bool allInstallersVending = true;
+
+            foreach (string pkg in packagesNeedingApkInstall)
             {
                 var apkFiles = _hw.ResolvePackageApks(pkg);
                 if (apkFiles.Count == 0)
@@ -638,13 +687,34 @@ public sealed partial class DeviceSessionResetOrchestrator
                 reinstalledPackages.Add(pkg);
             }
 
-            installerVerified = true;
+            foreach (string pkg in packagesFastWiped)
+            {
+                string verifyFastOut = await _hw.ExecuteShellAsync(serial, $"pm list packages -i {pkg}", ct);
+                if (!verifyFastOut.Contains($"package:{pkg}", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException(
+                        $"Gói '{pkg}' không còn tồn tại sau bước làm sạch nhanh: {verifyFastOut.Trim()}");
+                }
+                if (!verifyFastOut.Contains("installer=com.android.vending", StringComparison.OrdinalIgnoreCase))
+                    allInstallersVending = false;
+
+                reinstalledPackages.Add(pkg);
+            }
+
+            installerVerified = allInstallersVending && reinstalledPackages.Count > 0;
             EnsureKillSwitchRemainsLocked(serial, 4);
             RecordStepInvariant(serial, 4);
+
+            bool skippedUsbPush = packagesNeedingApkInstall.Count == 0 && packagesFastWiped.Count > 0;
             await PublishProgressAsync(
-                serial, 4, "Cài lại APK chuẩn CH Play qua cáp USB", "Running",
+                serial, 4,
+                skippedUsbPush ? "Xác nhận bộ cài gốc CH Play (Bỏ qua đẩy APK)" : "Cài lại APK chuẩn CH Play qua cáp USB",
+                "Running",
                 oldIp, newIp, newIsp, false,
-                $"Bước 4/6: Đã cài đặt sạch {string.Join(", ", reinstalledPackages)} (installer=com.android.vending).", ct);
+                skippedUsbPush
+                    ? $"Bước 4/6: Giữ nguyên bộ cài gốc {string.Join(", ", packagesFastWiped)} (giữ firstInstallTime tự nhiên, không ghi đè bộ nhớ)."
+                    : $"Bước 4/6: Đã cài đặt sạch {string.Join(", ", reinstalledPackages)} (installer=com.android.vending).",
+                ct);
 
             // =================================================================
             // STEP 5/6 — Release HardKillSwitch, Verify In-Device Egress IP, Launch Apps & Frame Variance
@@ -692,30 +762,52 @@ public sealed partial class DeviceSessionResetOrchestrator
                     $"input keyevent 224; wm dismiss-keyguard; monkey -p {pkg} -c android.intent.category.LAUNCHER 1",
                     ct);
 
-                if (_appLaunchVerifyDelayMs > 0)
-                    await Task.Delay(_appLaunchVerifyDelayMs, ct);
+                int[] waitSlices = _appLaunchVerifyDelayMs >= 1_500
+                    ? [1_500, 1_300, Math.Max(200, _appLaunchVerifyDelayMs - 2_800)]
+                    : [_appLaunchVerifyDelayMs];
 
-                string pidOut = (await _hw.ExecuteShellAsync(serial, $"pidof {pkg}", ct)).Trim();
-                if (string.IsNullOrWhiteSpace(pidOut) || !pidOut.Split(' ', StringSplitOptions.RemoveEmptyEntries).Any(t => long.TryParse(t, out long pid) && pid > 0))
+                string  lastPidOut   = string.Empty;
+                string  lastWinCheck = string.Empty;
+                double? lastStdDev   = null;
+                bool    appHealthy   = false;
+
+                for (int sIdx = 0; sIdx < waitSlices.Length; sIdx++)
                 {
-                    throw new InvalidOperationException(
-                        $"Ứng dụng '{pkg}' không chạy ổn định sau {_appLaunchVerifyDelayMs}ms (pidof trống).");
+                    if (waitSlices[sIdx] > 0)
+                        await Task.Delay(waitSlices[sIdx], ct);
+
+                    lastPidOut = (await _hw.ExecuteShellAsync(serial, $"pidof {pkg}", ct)).Trim();
+                    bool pidAlive = !string.IsNullOrWhiteSpace(lastPidOut)
+                        && lastPidOut.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                            .Any(t => long.TryParse(t, out long pid) && pid > 0);
+
+                    lastWinCheck = await _hw.ExecuteShellAsync(
+                        serial,
+                        "dumpsys window windows 2>/dev/null | grep -E 'Application Not Responding|mCurrentFocus' || true",
+                        ct);
+                    if (lastWinCheck.Contains("Application Not Responding", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException($"Ứng dụng '{pkg}' bị treo ANR ở Bước 5.");
+
+                    lastStdDev = await _hw.MeasureFrameColorStdDevAsync(serial, ct);
+                    if (pidAlive && lastStdDev.HasValue && lastStdDev.Value >= MinHealthyFrameColorStdDev)
+                    {
+                        appHealthy = true;
+                        break;
+                    }
                 }
 
-                string winCheck = await _hw.ExecuteShellAsync(
-                    serial,
-                    "dumpsys window windows 2>/dev/null | grep -E 'Application Not Responding|mCurrentFocus' || true",
-                    ct);
-                if (winCheck.Contains("Application Not Responding", StringComparison.OrdinalIgnoreCase))
+                if (!appHealthy)
                 {
-                    throw new InvalidOperationException($"Ứng dụng '{pkg}' bị treo ANR ở Bước 5.");
-                }
-
-                double? colorStdDev = await _hw.MeasureFrameColorStdDevAsync(serial, ct);
-                if (!colorStdDev.HasValue || colorStdDev.Value < MinHealthyFrameColorStdDev)
-                {
+                    bool pidAlive = !string.IsNullOrWhiteSpace(lastPidOut)
+                        && lastPidOut.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                            .Any(t => long.TryParse(t, out long pid) && pid > 0);
+                    if (!pidAlive)
+                    {
+                        throw new InvalidOperationException(
+                            $"Ứng dụng '{pkg}' không chạy ổn định sau {_appLaunchVerifyDelayMs}ms (pidof trống).");
+                    }
                     throw new InvalidOperationException(
-                        $"Khung hình '{pkg}' không hợp lệ (StdDev màu={colorStdDev?.ToString("F2") ?? "null"} < {MinHealthyFrameColorStdDev}) — nghi treo màn hình đen/trắng!");
+                        $"Khung hình '{pkg}' không hợp lệ (StdDev màu={lastStdDev?.ToString("F2") ?? "null"} < {MinHealthyFrameColorStdDev}) — nghi treo màn hình đen/trắng!");
                 }
             }
 

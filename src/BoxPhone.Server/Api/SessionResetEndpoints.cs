@@ -51,6 +51,7 @@ public static class SessionResetEndpoints
                 DefaultTimezone             = string.IsNullOrWhiteSpace(req.DefaultTimezone) ? "Asia/Ho_Chi_Minh" : req.DefaultTimezone.Trim(),
                 RotateSsaidAndGaid          = req.RotateSsaidAndGaid ?? true,
                 ClearWebViewAndClipboard    = req.ClearWebViewAndClipboard ?? true,
+                ForceReinstallApks          = req.ForceReinstallApks ?? false,
                 AutoResetAfterOrderCaptured = req.AutoResetAfterOrderCaptured ?? false,
                 ApprovedBy                  = approved ? "Admin" : null,
                 ApprovedUtc                 = approved ? DateTimeOffset.UtcNow : null,
@@ -84,6 +85,8 @@ public static class SessionResetEndpoints
                 entity.RotateSsaidAndGaid = req.RotateSsaidAndGaid.Value;
             if (req.ClearWebViewAndClipboard.HasValue)
                 entity.ClearWebViewAndClipboard = req.ClearWebViewAndClipboard.Value;
+            if (req.ForceReinstallApks.HasValue)
+                entity.ForceReinstallApks = req.ForceReinstallApks.Value;
             if (req.AutoResetAfterOrderCaptured.HasValue)
                 entity.AutoResetAfterOrderCaptured = req.AutoResetAfterOrderCaptured.Value;
             if (req.IsApproved.HasValue)
@@ -100,7 +103,8 @@ public static class SessionResetEndpoints
         // DELETE /api/session-reset/templates/{id}
         grp.MapDelete("/templates/{id}", async (string id, BoxPhoneDbContext db, CancellationToken ct) =>
         {
-            if (string.Equals(id, DeviceSessionResetOrchestrator.DefaultApprovedTemplateId, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(id, DeviceSessionResetOrchestrator.DefaultApprovedTemplateId, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(id, DeviceSessionResetOrchestrator.FullReinstallTemplateId, StringComparison.OrdinalIgnoreCase))
                 return Results.BadRequest(new { error = "Không thể xóa cấu hình mặc định hệ thống." });
 
             var entity = await db.ApprovedProfileTemplates.FindAsync([id], ct);
@@ -211,6 +215,7 @@ public sealed record UpsertProfileTemplateRequest(
     string? DefaultTimezone             = null,
     bool?   RotateSsaidAndGaid          = null,
     bool?   ClearWebViewAndClipboard    = null,
+    bool?   ForceReinstallApks          = null,
     bool?   AutoResetAfterOrderCaptured = null);
 
 public sealed record UpdateDeviceSessionPolicyRequest(

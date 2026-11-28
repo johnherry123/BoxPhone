@@ -1073,9 +1073,7 @@
       </div>
       <div class="drawer-body">
         <div class="callout-box">
-          <strong>Chốt chặn an toàn Bước 3 &amp; Bước 4:</strong> Quy trình Reset 6 Bước chỉ chạy khi cấu hình được bật
-          <strong>Đã Phê Duyệt (IsApproved = true)</strong> và cài lại bộ APK chuẩn từ thư mục
-          <code>tools/apks/{packageName}/</code> với cờ <code>installer=com.android.vending</code> (CH Play).
+          <strong>Cơ chế Làm sạch thông minh (Khuyên dùng):</strong> Mặc định hệ thống xóa sạch 100% dữ liệu phiên cũ, Keystore, WebView &amp; Clipboard bằng <code>pm clear</code> trong <strong>~5 giây</strong> nhưng <strong>giữ nguyên bộ cài gốc CH Play</strong> (tránh bị Shopee quét bất thường mốc <code>firstInstallTime</code> và bảo vệ bộ nhớ máy). Nếu phát hiện máy mới chưa có Shopee, hệ thống tự động đẩy APK từ <code>tools/apks/</code> cài mới với cờ <code>com.android.vending</code>.
         </div>
 
         <label class="field-label">1. Kho gói cài APK sẵn sàng trong <code>tools/apks/</code> trên máy chủ</label>
@@ -1100,8 +1098,12 @@
         </div>
 
         <label class="share-check-row" style="margin-top:8px">
+          <input type="checkbox" id="tpl-force-reinstall-cb" />
+          <span>Gỡ hẳn &amp; cài mới lại APK mỗi phiên (Bỏ chọn = <strong>Làm sạch nhanh 5s, giữ APK gốc</strong>)</span>
+        </label>
+        <label class="share-check-row" style="margin-top:6px">
           <input type="checkbox" id="tpl-rotate-ids-cb" checked />
-          <span>Xoay mới SSAID &amp; GAID qua Root (giữ nguyên vân tay phần cứng Samsung gốc)</span>
+          <span>Xoay mới SSAID &amp; GAID qua Root (giữ nguyên vân tay phần cứng gốc)</span>
         </label>
         <label class="share-check-row" style="margin-top:6px">
           <input type="checkbox" id="tpl-auto-reset-cb" />

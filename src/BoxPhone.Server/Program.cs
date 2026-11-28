@@ -254,7 +254,7 @@ try
             "CREATE TABLE IF NOT EXISTS ShopeeOrders (OrderSn TEXT NOT NULL PRIMARY KEY, TrackingNumber TEXT NULL, CarrierCode TEXT NOT NULL DEFAULT '', DeviceSerial TEXT NOT NULL DEFAULT '', AccountUsername TEXT NOT NULL DEFAULT '', ExitProxyIp TEXT NOT NULL DEFAULT '', OrderDateKey TEXT NOT NULL, Status INTEGER NOT NULL DEFAULT 0, RawStatusText TEXT NOT NULL DEFAULT '', IsFinalState INTEGER NOT NULL DEFAULT 0, SyncedToT3 INTEGER NOT NULL DEFAULT 0, T3ReconcileStatus TEXT NOT NULL DEFAULT 'Pending', ProofImagePath TEXT NULL, CreatedUtc TEXT NOT NULL, LastCheckedUtc TEXT NOT NULL);",
             "CREATE INDEX IF NOT EXISTS IX_ShopeeOrders_OrderDateKey_Status_DeviceSerial ON ShopeeOrders (OrderDateKey, Status, DeviceSerial);",
             "CREATE TABLE IF NOT EXISTS T3ReconcileTokens (Id TEXT NOT NULL PRIMARY KEY, PartnerName TEXT NOT NULL, TokenHash TEXT NOT NULL, DateFilter TEXT NULL, IsActive INTEGER NOT NULL DEFAULT 1, ExpiresUtc TEXT NOT NULL, CreatedUtc TEXT NOT NULL);",
-            "CREATE TABLE IF NOT EXISTS ApprovedProfileTemplates (Id TEXT NOT NULL PRIMARY KEY, Name TEXT NOT NULL, IsApproved INTEGER NOT NULL DEFAULT 0, TargetPackagesCsv TEXT NOT NULL DEFAULT 'com.shopee.vn', Locale TEXT NOT NULL DEFAULT 'vi-VN', DefaultTimezone TEXT NOT NULL DEFAULT 'Asia/Ho_Chi_Minh', RotateSsaidAndGaid INTEGER NOT NULL DEFAULT 1, ClearWebViewAndClipboard INTEGER NOT NULL DEFAULT 1, AutoResetAfterOrderCaptured INTEGER NOT NULL DEFAULT 0, ApprovedBy TEXT NULL, ApprovedUtc TEXT NULL, CreatedUtc TEXT NOT NULL);",
+            "CREATE TABLE IF NOT EXISTS ApprovedProfileTemplates (Id TEXT NOT NULL PRIMARY KEY, Name TEXT NOT NULL, IsApproved INTEGER NOT NULL DEFAULT 0, TargetPackagesCsv TEXT NOT NULL DEFAULT 'com.shopee.vn', Locale TEXT NOT NULL DEFAULT 'vi-VN', DefaultTimezone TEXT NOT NULL DEFAULT 'Asia/Ho_Chi_Minh', RotateSsaidAndGaid INTEGER NOT NULL DEFAULT 1, ClearWebViewAndClipboard INTEGER NOT NULL DEFAULT 1, ForceReinstallApks INTEGER NOT NULL DEFAULT 0, AutoResetAfterOrderCaptured INTEGER NOT NULL DEFAULT 0, ApprovedBy TEXT NULL, ApprovedUtc TEXT NULL, CreatedUtc TEXT NOT NULL);",
             "CREATE TABLE IF NOT EXISTS SessionResetAudits (Id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, DeviceSerial TEXT NOT NULL, TemplateId TEXT NOT NULL, TemplateName TEXT NOT NULL, TriggerSource TEXT NOT NULL, FinalizedOrderSn TEXT NULL, OldIp TEXT NOT NULL, NewIp TEXT NOT NULL, NewIsp TEXT NOT NULL, SyncedTimezone TEXT NOT NULL, ReinstalledPackagesCsv TEXT NOT NULL, PlayStoreInstallerVerified INTEGER NOT NULL DEFAULT 0, InDeviceIpVerified INTEGER NOT NULL DEFAULT 0, AppLaunchAndFrameVerified INTEGER NOT NULL DEFAULT 0, Success INTEGER NOT NULL DEFAULT 0, FailedStep INTEGER NOT NULL DEFAULT 0, FailureReason TEXT NULL, DurationMs INTEGER NOT NULL DEFAULT 0, StartedUtc TEXT NOT NULL, CompletedUtc TEXT NOT NULL);",
             "CREATE INDEX IF NOT EXISTS IX_SessionResetAudits_DeviceSerial_StartedUtc ON SessionResetAudits (DeviceSerial, StartedUtc);"
         ];
@@ -277,8 +277,9 @@ try
             ("ProxyProfiles", "LastTimezone",                "TEXT"),
             ("ProxyProfiles", "IsHealthy",                   "INTEGER NOT NULL DEFAULT 1"),
             ("ProxyProfiles", "LastRotatedUtc",              "TEXT"),
-            ("ShareLinks",    "SecretKeyHash",               "TEXT NOT NULL DEFAULT ''"),
-            ("ShopeeOrders",  "T3ReconcileNote",             "TEXT NOT NULL DEFAULT ''")
+            ("ShareLinks",               "SecretKeyHash",               "TEXT NOT NULL DEFAULT ''"),
+            ("ShopeeOrders",             "T3ReconcileNote",             "TEXT NOT NULL DEFAULT ''"),
+            ("ApprovedProfileTemplates", "ForceReinstallApks",          "INTEGER NOT NULL DEFAULT 0")
         ];
 
         var rawConn = db.Database.GetDbConnection();
@@ -326,25 +327,50 @@ try
             db.Database.ExecuteSqlRaw(sql);
         }
 
-        if (!db.ApprovedProfileTemplates.Any())
+        var defaultTpl = db.ApprovedProfileTemplates.Find(DeviceSessionResetOrchestrator.DefaultApprovedTemplateId);
+        if (defaultTpl is null)
         {
             db.ApprovedProfileTemplates.Add(new ApprovedProfileTemplateEntity
             {
                 Id                          = DeviceSessionResetOrchestrator.DefaultApprovedTemplateId,
-                Name                        = "Shopee VN Chuẩn (CH Play · Samsung Stock)",
+                Name                        = "Shopee VN — Làm sạch nhanh (Giữ APK · Khuyên dùng)",
                 IsApproved                  = true,
                 TargetPackagesCsv           = "com.shopee.vn",
                 Locale                      = "vi-VN",
                 DefaultTimezone             = "Asia/Ho_Chi_Minh",
                 RotateSsaidAndGaid          = true,
                 ClearWebViewAndClipboard    = true,
+                ForceReinstallApks          = false,
                 AutoResetAfterOrderCaptured = false,
                 ApprovedBy                  = "System",
                 ApprovedUtc                 = DateTimeOffset.UtcNow,
                 CreatedUtc                  = DateTimeOffset.UtcNow
             });
-            db.SaveChanges();
         }
+        else if (string.Equals(defaultTpl.Name, "Shopee VN Chuẩn (CH Play · Samsung Stock)", StringComparison.Ordinal))
+        {
+            defaultTpl.Name               = "Shopee VN — Làm sạch nhanh (Giữ APK · Khuyên dùng)";
+            defaultTpl.ForceReinstallApks = false;
+        }
+
+        if (db.ApprovedProfileTemplates.Find(DeviceSessionResetOrchestrator.FullReinstallTemplateId) is null)
+        {
+            db.ApprovedProfileTemplates.Add(new ApprovedProfileTemplateEntity
+            {
+                Id                          = DeviceSessionResetOrchestrator.FullReinstallTemplateId,
+                Name                        = "Shopee VN — Gỡ & Cài mới lại APK (Chuẩn B5)",
+                IsApproved                  = false,
+                TargetPackagesCsv           = "com.shopee.vn",
+                Locale                      = "vi-VN",
+                DefaultTimezone             = "Asia/Ho_Chi_Minh",
+                RotateSsaidAndGaid          = true,
+                ClearWebViewAndClipboard    = true,
+                ForceReinstallApks          = true,
+                AutoResetAfterOrderCaptured = false,
+                CreatedUtc                  = DateTimeOffset.UtcNow
+            });
+        }
+        db.SaveChanges();
     }
 
     Log.Information("BoxPhone Server starting — Phase 5 Production.");

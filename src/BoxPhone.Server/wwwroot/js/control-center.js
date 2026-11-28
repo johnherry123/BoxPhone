@@ -2124,16 +2124,28 @@ async function loadSessionResetProgress() {
   } catch (_) { }
 }
 
+function resolvePreferredApprovedTemplate(serial) {
+  const prof = serial ? STATE.profiles.get(serial) : null;
+  if (prof?.approvedTemplateId) {
+    const assigned = STATE.templates.find(t => t.id === prof.approvedTemplateId && t.isApproved);
+    if (assigned) return assigned;
+  }
+  return STATE.templates.find(t => t.isApproved && !t.forceReinstallApks)
+    || STATE.templates.find(t => t.isApproved)
+    || null;
+}
+
 async function triggerDeviceSessionReset(serial) {
   const name = getFriendlyName(serial);
-  const approvedTpl = STATE.templates.find(t => t.isApproved);
+  const approvedTpl = resolvePreferredApprovedTemplate(serial);
   if (!approvedTpl) {
     openTemplateDrawer();
     toast('Chưa có Cấu hình nào được Phê duyệt (IsApproved=true) — Vui lòng bật Phê duyệt trước khi Reset!', 'warn', 4500);
     return;
   }
 
-  toast(`🚀 Bắt đầu quy trình Chuyển Phiên 6 Bước trên ${name}…`, 'info', 3500);
+  const modeHint = approvedTpl.forceReinstallApks ? 'Gỡ & Cài lại APK' : 'Làm sạch nhanh giữ APK';
+  toast(`🚀 Bắt đầu Chuyển Phiên (${modeHint}) trên ${name}…`, 'info', 3500);
   try {
     const res = await apiPost(`/api/devices/${encodeURIComponent(serial)}/reset-session`, {
       templateId: approvedTpl.id,
@@ -2157,14 +2169,15 @@ async function triggerBatchSessionReset() {
     toast('Chưa có thiết bị nào được chọn để Chuyển Phiên!', 'warn');
     return;
   }
-  const approvedTpl = STATE.templates.find(t => t.isApproved);
+  const approvedTpl = resolvePreferredApprovedTemplate(null);
   if (!approvedTpl) {
     openTemplateDrawer();
     toast('Vui lòng phê duyệt ít nhất 1 Cấu hình trước khi chạy Reset đồng loạt!', 'warn', 4500);
     return;
   }
 
-  toast(`🚀 Đang chạy Chuyển Phiên 6 Bước đồng loạt trên ${targets.length} máy…`, 'info', 4500);
+  const modeHint = approvedTpl.forceReinstallApks ? 'Gỡ & Cài lại APK' : 'Làm sạch nhanh giữ APK';
+  toast(`🚀 Đang chạy Chuyển Phiên (${modeHint}) đồng loạt trên ${targets.length} máy…`, 'info', 4500);
   try {
     const res = await apiPost('/api/devices/batch-reset-session', {
       serials: targets,
@@ -2225,19 +2238,25 @@ function renderTemplatesDrawer() {
     const appBadge = t.isApproved
       ? `<span class="pill-tag tag-green">✓ Đã phê duyệt</span>`
       : `<span class="pill-tag tag-red">🔒 Chưa duyệt</span>`;
+    const modeBadge = t.forceReinstallApks
+      ? `<span class="pill-tag tag-gold">📦 Gỡ &amp; Cài lại APK (~35s)</span>`
+      : `<span class="pill-tag tag-indigo">⚡ Làm sạch nhanh · Giữ APK (~5s)</span>`;
     const autoBadge = t.autoResetAfterOrderCaptured
-      ? `<span class="pill-tag tag-indigo">⚡ Tự Reset sau đơn</span>`
+      ? `<span class="pill-tag tag-indigo">↻ Tự Reset sau đơn</span>`
       : '';
     return `
       <div class="approved-tpl-card">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
           <strong>${escHtml(t.name)}</strong>
-          <div style="display:flex;gap:5px">${appBadge}${autoBadge}</div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap">${modeBadge}${appBadge}${autoBadge}</div>
         </div>
         <div style="font-size:12px;color:var(--text-sec);margin-top:5px">
-          Gói cài lại: <code>${escHtml(t.targetPackagesCsv)}</code> · Ngôn ngữ: <code>${escHtml(t.locale)}</code> · Đổi định danh: ${t.rotateSsaidAndGaid ? 'Có' : 'Không'}
+          Ứng dụng: <code>${escHtml(t.targetPackagesCsv)}</code> · Ngôn ngữ: <code>${escHtml(t.locale)}</code> · Đổi định danh: ${t.rotateSsaidAndGaid ? 'Có' : 'Không'}
         </div>
-        <div class="row-gap" style="margin-top:9px;justify-content:flex-end">
+        <div class="row-gap" style="margin-top:9px;justify-content:flex-end;flex-wrap:wrap">
+          <button type="button" class="btn-outline btn-xs btn-tpl-toggle-reinstall" data-id="${escHtml(t.id)}">
+            ${t.forceReinstallApks ? '⚡ Chuyển sang Làm sạch nhanh (5s)' : '📦 Chuyển sang Gỡ & Cài lại APK'}
+          </button>
           <button type="button" class="btn-outline btn-xs btn-tpl-toggle-auto" data-id="${escHtml(t.id)}">
             ${t.autoResetAfterOrderCaptured ? 'Tắt tự Reset sau đơn' : 'Bật tự Reset sau đơn'}
           </button>
@@ -2248,6 +2267,19 @@ function renderTemplatesDrawer() {
         </div>
       </div>`;
   }).join('');
+
+  listBox.querySelectorAll('.btn-tpl-toggle-reinstall').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const item = STATE.templates.find(x => x.id === btn.dataset.id);
+      if (!item) return;
+      const nextVal = !item.forceReinstallApks;
+      await apiFetch('PUT', `/api/session-reset/templates/${encodeURIComponent(item.id)}`, { forceReinstallApks: nextVal });
+      await loadTemplatesAndApkRepo(true);
+      toast(nextVal
+        ? `Đã bật Gỡ & Cài mới APK mỗi phiên cho "${item.name}"`
+        : `Đã bật Làm sạch nhanh (Giữ APK gốc ~5s) cho "${item.name}"`, 'success');
+    });
+  });
 
   listBox.querySelectorAll('.btn-tpl-toggle-approve').forEach(btn => {
     btn.addEventListener('click', async () => {
@@ -2297,6 +2329,7 @@ function wireTemplateDrawer() {
     const name = document.getElementById('tpl-name-input')?.value.trim() || '';
     const targetPackagesCsv = document.getElementById('tpl-packages-input')?.value.trim() || 'com.shopee.vn';
     const locale = document.getElementById('tpl-locale-input')?.value.trim() || 'vi-VN';
+    const forceReinstallApks = Boolean(document.getElementById('tpl-force-reinstall-cb')?.checked);
     const rotateSsaidAndGaid = Boolean(document.getElementById('tpl-rotate-ids-cb')?.checked);
     const autoResetAfterOrderCaptured = Boolean(document.getElementById('tpl-auto-reset-cb')?.checked);
     const isApproved = Boolean(document.getElementById('tpl-approved-cb')?.checked);
@@ -2311,12 +2344,15 @@ function wireTemplateDrawer() {
         name,
         targetPackagesCsv,
         locale,
+        forceReinstallApks,
         rotateSsaidAndGaid,
         clearWebViewAndClipboard: true,
         autoResetAfterOrderCaptured,
         isApproved
       });
       document.getElementById('tpl-name-input').value = '';
+      const reinstallCb = document.getElementById('tpl-force-reinstall-cb');
+      if (reinstallCb) reinstallCb.checked = false;
       await loadTemplatesAndApkRepo(true);
       toast(`Đã lưu cấu hình "${name}"`, 'success');
     } catch (err) {

@@ -100,10 +100,19 @@ public sealed class SessionResetPipelineTests
         public List<(string Command, KillSwitchState KillState)> ShellHistory { get; } = [];
         public List<(string RemotePath, KillSwitchState KillState)> PushedFiles { get; } = [];
 
+        public string         InstalledPathOutput { get; set; } = "package:/data/app/com.shopee.vn/base.apk\n";
+
         public ValueTask<string> ExecuteShellAsync(string s, string command, CancellationToken ct)
         {
             var ks = killSwitch.GetState(serial);
             ShellHistory.Add((command, ks));
+
+            if (command.StartsWith("pm path ", StringComparison.Ordinal))
+                return ValueTask.FromResult(InstalledPathOutput);
+
+            if (command.Contains("pm clear com.shopee.vn", StringComparison.Ordinal) &&
+                !command.StartsWith("su -c", StringComparison.Ordinal))
+                return ValueTask.FromResult("Success\n");
 
             if (command.Contains("pm install-create", StringComparison.Ordinal))
                 return ValueTask.FromResult("Success: created install session [987654]\n");
@@ -516,5 +525,120 @@ public sealed class SessionResetPipelineTests
             because: "Step 5 failure must immediately re-engage HardKillSwitch");
         actor.GetSnapshot().State.Should().Be(DeviceLifecycleState.Faulted,
             because: "Step 5 failure must transition Actor to Faulted and never Ready");
+    }
+
+    // -----------------------------------------------------------------------
+    // 5. Smart Fast-Wipe (ForceReinstallApks == false):
+    //    - When app is already installed: runs pm clear while KillSwitch Active,
+    //      NEVER runs pm uninstall or pushes APKs over USB, preserves natural install,
+    //      and transitions to Ready!
+    //    - When app is missing on a fresh phone: auto-installs APKs from PC with
+    //      installer=com.android.vending!
+    // -----------------------------------------------------------------------
+    [Theory]
+    [InlineData(true)]  // App already installed on phone -> 0 APK pushes, pm clear only
+    [InlineData(false)] // Fresh phone without app -> auto-installs 2 split APKs from PC
+    public async Task SmartFastWipe_PreservesInstalledApk_OrAutoInstallsWhenMissing(bool appAlreadyInstalled)
+    {
+        string serial = $"RESET-FAST-{Guid.NewGuid():N}"[..18];
+        const string oldIp = "118.69.10.20";
+        const string newIp = "171.224.66.55";
+
+        await using var sqlite = new SqliteConnection("Data Source=:memory:");
+        await sqlite.OpenAsync();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDbContext<BoxPhoneDbContext>(o => o.UseSqlite(sqlite));
+        await using var sp = services.BuildServiceProvider();
+
+        using (var seed = sp.CreateScope())
+        {
+            var db = seed.ServiceProvider.GetRequiredService<BoxPhoneDbContext>();
+            await db.Database.EnsureCreatedAsync();
+            db.ProxyProfiles.Add(new ProxyProfileEntity
+            {
+                Id = "p-fast", Name = "VNPT Fast", Type = "ExternalSocks5", Host = "127.0.0.1", Port = 10801
+            });
+            db.ApprovedProfileTemplates.Add(new ApprovedProfileTemplateEntity
+            {
+                Id                 = "tpl-smart-fast",
+                Name               = "Smart Fast Wipe",
+                IsApproved         = true,
+                ForceReinstallApks = false,
+                TargetPackagesCsv  = "com.shopee.vn"
+            });
+            db.Devices.Add(new DeviceEntity
+            {
+                Serial             = serial,
+                AssignedProxyId    = "p-fast",
+                ApprovedTemplateId = "tpl-smart-fast",
+                LastKnownIp        = oldIp,
+                NetworkMode        = "pc-proxy"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var killSwitch = new HardKillSwitch(TestLoggerFactory.Create<HardKillSwitch>());
+        killSwitch.Release(serial);
+
+        await using var supervisor = new DeviceActorSupervisor(TestLoggerFactory.Create<DeviceActorSupervisor>());
+        await using var actor = new DeviceActor(
+            TestLoggerFactory.Create<DeviceActor>(),
+            new DeviceDescriptor(serial, "Redmi Note 8", "Xiaomi", 1080, 2340, 10801),
+            Substitute.For<IHardwareInputSink>(),
+            Substitute.For<IVideoFrameSource>(),
+            Substitute.For<IUpstreamProxy>(),
+            killSwitch);
+        actor.MarkBootstrapped();
+        supervisor.Register(actor);
+
+        var proxy = Substitute.For<IUpstreamProxy>();
+        proxy.RotateIpAsync(Arg.Any<CancellationToken>())
+            .Returns(ValueTask.FromResult(new IpRotationResult(true, newIp, oldIp, "AS45899", "VNPT", true, 16, "Asia/Ho_Chi_Minh")));
+        proxy.ConnectUpstreamAsync("ip-api.com", 80, Arg.Any<CancellationToken>())
+            .Returns(_ => new ValueTask<Socket>(CreateLoopbackIpApiSocketAsync(newIp, hosting: false)));
+
+        var proxyFactory = Substitute.For<IUpstreamProxyFactory>();
+        proxyFactory.Create(serial).Returns(proxy);
+
+        var netCoord = new PcUsbNetworkCoordinator(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance,
+            killSwitch, supervisor, TestLoggerFactory.Create<PcUsbNetworkCoordinator>(),
+            allowUnrootedVpnFallback: false, proxyFactoryOverride: proxyFactory);
+
+        var hw = new RecordingHardwareOps(killSwitch, serial, newIp, BuildSyntheticPng(colorfulUi: true))
+        {
+            InstalledPathOutput = appAlreadyInstalled ? "package:/data/app/com.shopee.vn/base.apk\n" : string.Empty
+        };
+
+        var orchestrator = new DeviceSessionResetOrchestrator(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            killSwitch, supervisor, netCoord, proxyFactory, hw,
+            TestLoggerFactory.Create<DeviceSessionResetOrchestrator>(),
+            appLaunchVerifyDelayMs: 5,
+            pcWanIpOverride: _ => Task.FromResult("14.161.1.1"));
+
+        var outcome = await orchestrator.ExecuteResetAsync(serial);
+
+        outcome.Success.Should().BeTrue(outcome.Message);
+        outcome.ReadyForNextSession.Should().BeTrue();
+        outcome.NewIp.Should().Be(newIp);
+        actor.GetSnapshot().State.Should().Be(DeviceLifecycleState.Ready);
+
+        if (appAlreadyInstalled)
+        {
+            hw.PushedFiles.Should().BeEmpty(because: "Smart Fast-Wipe must NOT push 180MB APKs over USB when Shopee is already installed");
+            hw.ShellHistory.Should().NotContain(c => c.Command.Contains("pm uninstall", StringComparison.Ordinal));
+            hw.ShellHistory.Should().Contain(c =>
+                c.Command.Contains("pm clear com.shopee.vn", StringComparison.Ordinal) &&
+                !c.Command.StartsWith("su -c", StringComparison.Ordinal) &&
+                c.KillState == KillSwitchState.Active);
+        }
+        else
+        {
+            hw.PushedFiles.Should().HaveCount(2, because: "Smart Fast-Wipe must auto-install APKs when missing on a fresh phone");
+            hw.ShellHistory.Should().Contain(c => c.Command.Contains("pm install-create -r -i \"com.android.vending\"", StringComparison.Ordinal));
+        }
     }
 }
