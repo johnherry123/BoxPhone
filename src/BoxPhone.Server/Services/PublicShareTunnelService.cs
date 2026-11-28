@@ -244,7 +244,7 @@ public sealed partial class PublicShareTunnelService : BackgroundService
         var psi = new ProcessStartInfo
         {
             FileName               = cfExe,
-            Arguments              = "tunnel --url http://127.0.0.1:5216 --no-autoupdate",
+            Arguments              = "tunnel --url http://127.0.0.1:5216 --edge-ip-version 4 --no-autoupdate",
             UseShellExecute        = false,
             CreateNoWindow         = true,
             RedirectStandardOutput = true,

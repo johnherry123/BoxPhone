@@ -302,7 +302,10 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
         var decoder = new H264FrameDecoder(
             _loggerFactory.CreateLogger<H264FrameDecoder>(),
             decoderChannel,
-            serial);
+            serial)
+        {
+            VisionFps = 20
+        };
         decoder.Start(ct);
 
         var broadcaster = new VideoNalBroadcaster();

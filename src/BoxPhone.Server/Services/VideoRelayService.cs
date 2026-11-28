@@ -179,11 +179,7 @@ public sealed class VideoRelayService
         using var subscription = VideoFrameRegistry.Subscribe(serial, out var reader);
         if (reader is null) return;
 
-        // Start true so we never feed orphan mid-GOP P-frames right after the replayed cached IDR
-        // (feeding frame_num=22 right after replayed IDR frame_num=0 faults hardware VideoDecoder!).
-        // As soon as the next live IDR arrives (<= 1s, or immediately on screen motion), contiguous
-        // IDR -> P1 -> P2 -> P3... flows with zero gaps!
-        bool pendingBackpressure = DecoderRegistry.TryGet(serial, out _);
+        bool pendingBackpressure = false;
         var sendSw = System.Diagnostics.Stopwatch.StartNew();
 
         while (await reader.WaitToReadAsync(ct))
