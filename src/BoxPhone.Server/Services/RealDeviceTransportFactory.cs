@@ -226,7 +226,16 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
             serial,
             assignedPcPort);
 
-        await tunnelBridge.StartAsync(ct);
+        try
+        {
+            await tunnelBridge.StartAsync(ct);
+        }
+        catch
+        {
+            ReverseTunnelRegistry.Unregister(serial);
+            await transport.DisposeAsync();
+            throw;
+        }
 
         // Activate & verify Assigned Proxy + Timezone sync in background (keeps HardKillSwitch LOCKED if no proxy assigned!)
         if (!_allowUnsafePcDirectNetwork)
@@ -354,6 +363,8 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
                 ScrcpyControlRegistry.Unregister(serial);
                 VideoFrameRegistry.Unregister(serial);
                 DecoderRegistry.Unregister(serial);
+                ReverseTunnelRegistry.Unregister(serial);
+                try { await _adb.RemoveReversePortAsync(serial, 1080, CancellationToken.None); } catch { }
 
                 await pumpCts.CancelAsync();
                 try { await pumpTask.WaitAsync(TimeSpan.FromSeconds(2)); } catch { }

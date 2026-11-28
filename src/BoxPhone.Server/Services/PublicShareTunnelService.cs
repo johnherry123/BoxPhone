@@ -98,7 +98,6 @@ public sealed partial class PublicShareTunnelService : BackgroundService
         if (_kickTokens.TryRemove(shareId, out var cts))
         {
             try { cts.Cancel(); } catch { }
-            cts.Dispose();
         }
     }
 
@@ -127,19 +126,20 @@ public sealed partial class PublicShareTunnelService : BackgroundService
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            _restartCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            using var restartCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            _restartCts = restartCts;
 
             try
             {
                 // Prefer Cloudflare Vietnam Edge (HAN/SGN ~12ms QUIC/HTTP2) whenever available!
                 if (cfExe is not null && providerAttempt % 4 != 3)
                 {
-                    await RunCloudflareEdgeAsync(cfExe, _restartCts.Token);
+                    await RunCloudflareEdgeAsync(cfExe, restartCts.Token);
                 }
                 else if (sshExe is not null)
                 {
                     bool useServeo = (providerAttempt % 2 == 1);
-                    await RunTunnelOnceAsync(sshExe, useServeo, _restartCts.Token);
+                    await RunTunnelOnceAsync(sshExe, useServeo, restartCts.Token);
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -149,6 +149,11 @@ public sealed partial class PublicShareTunnelService : BackgroundService
             catch (Exception ex)
             {
                 _log.LogWarning(ex, "[PublicTunnel] Tunnel session ended — reconnecting...");
+            }
+            finally
+            {
+                _restartCts    = null;
+                _publicBaseUrl = string.Empty;
             }
 
             providerAttempt++;
@@ -253,6 +258,12 @@ public sealed partial class PublicShareTunnelService : BackgroundService
         void ScanLine(string? line)
         {
             if (string.IsNullOrWhiteSpace(line)) return;
+            if (line.Contains("Tunnel not found", StringComparison.OrdinalIgnoreCase))
+            {
+                _log.LogWarning("[PublicTunnel] Cloudflare Quick Tunnel expired ('Tunnel not found') — rotating tunnel...");
+                TriggerReconnect();
+                return;
+            }
             var m = PublicUrlRegex().Match(line);
             if (m.Success)
             {

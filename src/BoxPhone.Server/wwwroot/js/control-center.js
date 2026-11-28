@@ -39,14 +39,30 @@ const STATE = {
   captchaPlayer: null,
   searchQuery: '',
   scanIntervalId: null,
+  shareIntervalId: null,
   appWired: false,
 };
 
 // ============================================================================
-// ── Bootstrap (Instant Auto-Login on Localhost) ──────────────────────────────
+// ── Bootstrap & Ant Design Theme Switcher ────────────────────────────────────
 // ============================================================================
+function syncThemeButton() {
+  const btn = document.getElementById('btn-theme-toggle');
+  if (!btn) return;
+  const isDark = document.documentElement.classList.contains('dark');
+  btn.textContent = isDark ? '☀️ Sáng' : '🌙 Tối';
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
   initBaseUrls();
+  syncThemeButton();
+
+  document.getElementById('btn-theme-toggle')?.addEventListener('click', () => {
+    const nextDark = !document.documentElement.classList.contains('dark');
+    document.documentElement.classList.toggle('dark', nextDark);
+    localStorage.setItem('bp_ant_theme', nextDark ? 'dark' : 'light');
+    syncThemeButton();
+  });
 
   const savedSize = localStorage.getItem('boxphone_wall_size');
   if (savedSize) applyPhoneSize(parseInt(savedSize, 10));
@@ -115,7 +131,6 @@ async function launchApp() {
 
   if (!STATE.appWired) {
     STATE.appWired = true;
-    startShareStatusPolling();
     wireNavigation();
     wireCommandBar();
     wireControlModeControls();
@@ -157,15 +172,28 @@ async function launchApp() {
   STATE.scanIntervalId = setInterval(() => {
     pollPendingAndProfiles();
   }, 3000);
+
+  startShareStatusPolling();
 }
 
 document.getElementById('btn-logout').addEventListener('click', () => {
+  STATE.token = '';
   sessionStorage.removeItem('boxphone_token');
   clearInterval(STATE.scanIntervalId);
+  clearInterval(STATE.shareIntervalId);
   STATE.players.forEach(p => p.destroy());
   STATE.players.clear();
+  if (STATE.focusPlayer) { STATE.focusPlayer.destroy(); STATE.focusPlayer = null; }
+  if (STATE.captchaPlayer) { STATE.captchaPlayer.destroy(); STATE.captchaPlayer = null; }
+  STATE.focusSerial = null;
+  STATE.captchaSerial = null;
   STATE.cards.clear();
-  if (STATE.connection) STATE.connection.stop();
+  STATE.snapshots.clear();
+  if (STATE.connection) {
+    const oldConn = STATE.connection;
+    STATE.connection = null;
+    oldConn.stop().catch(() => { });
+  }
   document.getElementById('device-grid').innerHTML = '';
   showLogin();
 });
@@ -269,13 +297,13 @@ function formatDeviceNetStatus(serial, snap) {
     return {
       locked: true,
       label: hasProxy
-        ? 'KILL-SWITCH LOCKED · Chờ kiểm định IP/ASN'
-        : 'KILL-SWITCH LOCKED · Chưa gắn Proxy'
+        ? 'Đang khóa bảo vệ · Chờ kiểm tra IP'
+        : 'Khóa bảo vệ IP · Chưa gắn Proxy'
     };
   }
   return {
     locked: false,
-    label: isp ? `TUNNEL SECURE · ${ip} · ${isp}` : `TUNNEL SECURE · ${ip}`
+    label: isp ? `Mạng an toàn · ${ip} · ${isp}` : `Mạng an toàn · ${ip}`
   };
 }
 
@@ -283,6 +311,12 @@ function formatDeviceNetStatus(serial, snap) {
 // ── SignalR Telemetry ────────────────────────────────────────────────────────
 // ============================================================================
 async function connectSignalR() {
+  if (STATE.connection) {
+    const prev = STATE.connection;
+    STATE.connection = null;
+    try { await prev.stop(); } catch (_) { }
+  }
+
   const pill = document.getElementById('signalr-pill');
   const pillLbl = pill.querySelector('.pill-label');
 
@@ -303,7 +337,9 @@ async function connectSignalR() {
       },
       headers: { 'X-Api-Key': STATE.token }
     })
-    .withAutomaticReconnect([500, 1000, 2000, 5000])
+    .withAutomaticReconnect({
+      nextRetryDelayInMilliseconds: (ctx) => Math.min(1000 * Math.pow(2, Math.min(ctx.previousRetryCount, 3)), 8000)
+    })
     .configureLogging(signalR.LogLevel.Warning)
     .build();
 
@@ -316,7 +352,15 @@ async function connectSignalR() {
 
   conn.onreconnecting(() => { pill.className = 'conn-badge conn-offline'; pillLbl.textContent = 'Đang nối lại…'; });
   conn.onreconnected(() => { pill.className = 'conn-badge conn-online'; pillLbl.textContent = 'Tự quét USB bật'; });
-  conn.onclose(() => { pill.className = 'conn-badge conn-offline'; pillLbl.textContent = 'Mất kết nối'; });
+  conn.onclose(() => {
+    pill.className = 'conn-badge conn-offline';
+    pillLbl.textContent = 'Mất kết nối';
+    if (STATE.token && STATE.connection === conn) {
+      setTimeout(() => {
+        if (STATE.token && STATE.connection === conn) connectSignalR();
+      }, 5000);
+    }
+  });
 
   try {
     await conn.start();
@@ -586,9 +630,23 @@ function wireCanvasInteractive(canvas, serial) {
 
   const toNorm = (e) => {
     const r = canvas.getBoundingClientRect();
+    let boxLeft = r.left, boxTop = r.top, boxW = Math.max(1, r.width), boxH = Math.max(1, r.height);
+    if (canvas.width > 0 && canvas.height > 0) {
+      const cRatio = canvas.width / canvas.height;
+      const bRatio = boxW / boxH;
+      if (bRatio > cRatio) {
+        const realW = boxH * cRatio;
+        boxLeft += (boxW - realW) / 2;
+        boxW = realW;
+      } else {
+        const realH = boxW / cRatio;
+        boxTop += (boxH - realH) / 2;
+        boxH = realH;
+      }
+    }
     return {
-      x: Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width))),
-      y: Math.max(0, Math.min(1, (e.clientY - r.top) / Math.max(1, r.height))),
+      x: Math.max(0, Math.min(1, (e.clientX - boxLeft) / Math.max(1, boxW))),
+      y: Math.max(0, Math.min(1, (e.clientY - boxTop) / Math.max(1, boxH))),
     };
   };
 
@@ -895,10 +953,6 @@ function wireBatchModals() {
     document.getElementById('usb-net-modal').hidden = true;
     await batchUsbNetwork('pc-proxy');
   });
-  document.getElementById('btn-modal-otg-lan')?.addEventListener('click', async () => {
-    document.getElementById('usb-net-modal').hidden = true;
-    await batchUsbNetwork('otg-lan');
-  });
   document.getElementById('btn-modal-rotate')?.addEventListener('click', async () => {
     document.getElementById('usb-net-modal').hidden = true;
     await batchUsbNetwork('rotate-now');
@@ -1051,16 +1105,16 @@ function renderDeviceTable() {
 
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td style="font-family:var(--font-mono);color:var(--primary-hi)">#${String(idx++).padStart(2, '0')}</td>
+      <td style="font-family:var(--font-mono);color:var(--primary);font-weight:600">#${String(idx++).padStart(2, '0')}</td>
       <td style="font-weight:600">${escHtml(getFriendlyName(serial))}</td>
       <td style="color:var(--text-sec)">${escHtml(prof?.model || 'Android')}</td>
       <td style="font-family:var(--font-mono);color:var(--text-mute)">${escHtml(serial)}</td>
       <td>
-        <select class="select-clean tbl-proxy-select" data-s="${escHtml(serial)}" style="max-width:290px;font-size:11.5px;padding:4px 8px">
+        <select class="select-clean tbl-proxy-select" data-s="${escHtml(serial)}" style="max-width:290px;font-size:12.5px;padding:4px 8px">
           ${buildProxyOptionsHtml(serial)}
         </select>
       </td>
-      <td style="color:${st.locked ? 'var(--amber)' : 'var(--emerald)'};font-family:var(--font-mono)">${escHtml(st.label)}${escHtml(isp)}</td>
+      <td><span class="pill-tag ${st.locked ? 'tag-gold' : 'tag-green'}" style="font-family:var(--font-mono)">${escHtml(st.label)}${escHtml(isp)}</span></td>
       <td style="text-align:right;white-space:nowrap">
         <button class="btn-outline btn-xs btn-tbl-rot" data-s="${escHtml(serial)}">Xoay IP</button>
         <button class="btn-outline btn-xs btn-tbl-rename" data-s="${escHtml(serial)}">Đổi tên</button>
@@ -1205,7 +1259,6 @@ function wireProxyWizard() {
   drawer.addEventListener('click', (e) => { if (e.target === drawer) drawer.hidden = true; });
 
   document.getElementById('btn-all-usb-cable')?.addEventListener('click', () => batchUsbNetwork('pc-proxy'));
-  document.getElementById('btn-all-otg-lan')?.addEventListener('click', () => batchUsbNetwork('otg-lan'));
   document.getElementById('btn-rotate-selected')?.addEventListener('click', () => batchUsbNetwork('rotate-now'));
 
   document.getElementById('btn-detect-dcom').addEventListener('click', async () => {
@@ -1285,20 +1338,20 @@ function renderProxyTable() {
       : '<span class="pill-tag tag-indigo">Trống · Sẵn sàng</span>';
     const health = p.isHealthy !== false
       ? '<span class="pill-tag tag-green">Hoạt động tốt</span>'
-      : '<span class="pill-tag" style="background:rgba(239,68,68,0.16);color:#f87171">Rớt / Lỗi</span>';
+      : '<span class="pill-tag tag-red">Rớt / Lỗi</span>';
 
     const tr = document.createElement('tr');
     tr.innerHTML = `
       <td style="font-family:var(--font-mono);font-weight:600">${escHtml(p.host)}:${p.port}</td>
       <td>${ownerBadge}</td>
-      <td style="font-family:var(--font-mono);color:var(--emerald)">${escHtml(ipText)}</td>
+      <td style="font-family:var(--font-mono);color:var(--emerald-text);font-weight:500">${escHtml(ipText)}</td>
       <td style="color:var(--text-sec);max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(rotUrl)}">
         ${rotUrl ? 'Có Link Reset' : 'Proxy tĩnh / Tự xoay'}
       </td>
       <td><span class="pill-tag tag-indigo">${escHtml(cronTxt)}</span></td>
       <td>${health}</td>
       <td style="text-align:right">
-        <button class="btn-outline btn-xs btn-del-proxy" data-id="${escHtml(p.id)}">Xóa</button>
+        <button class="btn-outline btn-danger-outline btn-xs btn-del-proxy" data-id="${escHtml(p.id)}">Xóa</button>
       </td>`;
     tbody.appendChild(tr);
   }
@@ -1335,9 +1388,9 @@ function wireNavigation() {
 // ── Zero-Install Customer HTTPS Gateway Studio ───────────────────────────────
 // ============================================================================
 function startShareStatusPolling() {
-  // Poll live viewer counts & public HTTPS tunnel status every 4s
-  setInterval(() => {
-    loadShares(true);
+  clearInterval(STATE.shareIntervalId);
+  STATE.shareIntervalId = setInterval(() => {
+    if (STATE.token) loadShares(true);
   }, 4000);
 }
 
@@ -1437,9 +1490,9 @@ function renderSharesTable() {
     if (!s.isActive || s.isExpired) {
       liveHtml = `<span style="color:var(--text-mute);font-size:12px">Đã khóa</span>`;
     } else if (viewers > 0) {
-      liveHtml = `<span style="color:var(--emerald);font-weight:700">● ${viewers} thiết bị đang xem</span>`;
+      liveHtml = `<span style="color:var(--emerald-text);font-weight:600">● ${viewers} thiết bị đang xem</span>`;
     } else if (STATE.publicShareBaseUrl) {
-      liveHtml = `<span style="color:#818cf8;font-size:12px">● Link HTTPS sẵn sàng</span>`;
+      liveHtml = `<span style="color:var(--primary);font-size:12px;font-weight:500">● Link HTTPS sẵn sàng</span>`;
     }
 
     let expText = 'Vô thời hạn';
@@ -1450,8 +1503,8 @@ function renderSharesTable() {
     }
 
     const stateBadge = (!s.isActive || s.isExpired)
-      ? `<span style="color:var(--danger);font-weight:600">🔒 Tạm khóa</span>`
-      : `<span style="color:var(--emerald);font-weight:600">● Đang mở</span>`;
+      ? `<span class="pill-tag tag-red">🔒 Tạm khóa</span>`
+      : `<span class="pill-tag tag-green">● Đang mở</span>`;
 
     const fullLink = buildCustomerShareUrl(s);
 
@@ -1460,12 +1513,12 @@ function renderSharesTable() {
       <td>${devLabels || '—'}</td>
       <td>${permHtml}</td>
       <td>${liveHtml}</td>
-      <td>${stateBadge}<div style="font-size:11px;color:var(--text-sec)">${escHtml(expText)}</div></td>
+      <td>${stateBadge}<div style="font-size:11px;color:var(--text-sec);margin-top:2px">${escHtml(expText)}</div></td>
       <td style="text-align:right;white-space:nowrap">
         <button class="btn-primary btn-xs btn-copy-share" data-id="${escHtml(s.id)}" title="Copy đường dẫn HTTPS gửi qua Zalo/Messenger cho khách bấm vào xem ngay!">📋 Copy Link Gửi Khách</button>
         <button class="btn-outline btn-xs btn-preview-share" data-id="${escHtml(s.id)}" title="Mở xem thử đúng giao diện mà khách nhìn thấy">Xem thử</button>
         <button class="btn-outline btn-xs btn-toggle-active" data-id="${escHtml(s.id)}">${s.isActive ? 'Khóa' : 'Mở lại'}</button>
-        <button class="btn-outline btn-xs btn-del-share" data-id="${escHtml(s.id)}" style="color:var(--danger)">Thu hồi</button>
+        <button class="btn-outline btn-danger-outline btn-xs btn-del-share" data-id="${escHtml(s.id)}">Thu hồi</button>
       </td>`;
     tbody.appendChild(tr);
   }
@@ -1582,11 +1635,13 @@ function handleCaptchaEvent(payload) {
   STATE.captchaSerial = serial;
   document.getElementById('captcha-modal-title').textContent = `Cần giải Captcha: ${getFriendlyName(serial)}`;
   document.getElementById('captcha-detail').textContent = detail || label || '';
-  const c = document.getElementById('captcha-canvas');
-  if (STATE.captchaPlayer) STATE.captchaPlayer.destroy();
-  STATE.captchaPlayer = new H264Player(c, serial, STATE.wsBase, STATE.token);
+  const oldCanvas = document.getElementById('captcha-canvas');
+  if (STATE.captchaPlayer) { STATE.captchaPlayer.destroy(); STATE.captchaPlayer = null; }
+  const freshCanvas = oldCanvas.cloneNode(false);
+  oldCanvas.parentNode.replaceChild(freshCanvas, oldCanvas);
+  STATE.captchaPlayer = new H264Player(freshCanvas, serial, STATE.wsBase, STATE.token);
   STATE.captchaPlayer.start();
-  wireCanvasInteractive(c, serial);
+  wireCanvasInteractive(freshCanvas, serial);
   document.getElementById('captcha-modal').hidden = false;
 }
 
@@ -1916,8 +1971,8 @@ function renderOrdersTable() {
       : (o.status === 'CancelledOrFailed' ? 'order-st-cancelled' : 'order-st-transit');
     const lockTag = o.isFinalState ? ' 🔒' : '';
 
-    const proofHtml = o.proofImagePath
-      ? `<div style="margin-top:2px"><a href="${escHtml(o.proofImagePath)}" target="_blank" rel="noopener" style="color:var(--primary-hi);font-size:11px;text-decoration:none">📷 Xem ảnh đơn</a></div>`
+    const proofHtml = o.proofImagePath && String(o.proofImagePath).startsWith('/order-proofs/')
+      ? `<div style="margin-top:2px"><a href="${escHtml(o.proofImagePath)}" target="_blank" rel="noopener" style="color:var(--primary);font-size:11.5px;text-decoration:none">📷 Xem ảnh đơn</a></div>`
       : '';
 
     const trkHtml = o.trackingNumber
@@ -1926,7 +1981,7 @@ function renderOrdersTable() {
 
     const t3Badge = o.syncedToT3
       ? `<span class="pill-tag tag-green">✓ ${escHtml(o.t3ReconcileStatus || 'Đã đồng bộ T3')}</span>`
-      : `<span class="pill-tag tag-indigo">${escHtml(o.t3ReconcileStatus || 'Pending')}</span>`;
+      : `<span class="pill-tag tag-indigo">${escHtml(o.t3ReconcileStatus || 'Chờ đối soát')}</span>`;
 
     return `
       <tr>
@@ -1937,22 +1992,22 @@ function renderOrdersTable() {
         <td>${trkHtml}</td>
         <td>
           <div style="font-weight:600">${escHtml(getFriendlyName(o.deviceSerial))}</div>
-          <div style="font-size:11.5px;color:var(--emerald)">TK: ${escHtml(o.accountUsername || 'Chưa gắn')}</div>
+          <div style="font-size:12px;color:var(--emerald-text)">TK: ${escHtml(o.accountUsername || 'Chưa gắn')}</div>
         </td>
         <td style="font-family:var(--font-mono);color:var(--text-sec)">${escHtml(o.exitProxyIp || '—')}</td>
         <td>
           <span class="order-status-pill ${stCls}">${escHtml(o.statusLabel)}${lockTag}</span>
-          <div style="font-size:11px;color:var(--text-mute);margin-top:2px">${escHtml(o.rawStatusText || '')}</div>
+          <div style="font-size:11.5px;color:var(--text-mute);margin-top:2px">${escHtml(o.rawStatusText || '')}</div>
         </td>
         <td>${t3Badge}</td>
-        <td style="font-size:11.5px;color:var(--text-sec)">${escHtml(o.lastCheckedVn || '')}</td>
+        <td style="font-size:12px;color:var(--text-sec)">${escHtml(o.lastCheckedVn || '')}</td>
         <td style="text-align:right;white-space:nowrap">
-          <select class="select-clean sel-ord-st" data-sn="${escHtml(o.orderSn)}" style="font-size:11px;padding:3px 6px" ${o.isFinalState ? 'disabled title="Đơn đã ở trạng thái kết thúc (IsFinalState)"' : ''}>
+          <select class="select-clean sel-ord-st" data-sn="${escHtml(o.orderSn)}" style="font-size:12px;padding:3px 6px" ${o.isFinalState ? 'disabled title="Đơn đã ở trạng thái kết thúc"' : ''}>
             <option value="InTransit" ${o.status === 'InTransit' ? 'selected' : ''}>Đang vận chuyển</option>
             <option value="ConfirmedCompleted" ${o.status === 'ConfirmedCompleted' ? 'selected' : ''}>Hoàn thành</option>
             <option value="CancelledOrFailed" ${o.status === 'CancelledOrFailed' ? 'selected' : ''}>Đã hủy / Lỗi</option>
           </select>
-          <button type="button" class="btn-outline btn-xs btn-del-ord" data-sn="${escHtml(o.orderSn)}" style="color:var(--danger)">Xóa</button>
+          <button type="button" class="btn-outline btn-danger-outline btn-xs btn-del-ord" data-sn="${escHtml(o.orderSn)}">Xóa</button>
         </td>
       </tr>`;
   }).join('');
@@ -2143,15 +2198,15 @@ function renderTemplatesDrawer() {
   const apkBox = document.getElementById('apk-repo-list');
   if (apkBox) {
     if (!STATE.apkPackages.length) {
-      apkBox.innerHTML = `<div style="color:var(--amber);font-size:12px">Chưa thấy gói APK nào trong <code>tools/apks/</code> — Hãy đặt file <code>base.apk</code> (hoặc Split APKs) vào <code>tools/apks/com.shopee.vn/</code>.</div>`;
+      apkBox.innerHTML = `<div style="color:var(--amber-text);font-size:12.5px">Chưa thấy gói APK nào trong <code>tools/apks/</code> — Hãy đặt file <code>base.apk</code> (hoặc Split APKs) vào <code>tools/apks/com.shopee.vn/</code>.</div>`;
     } else {
       apkBox.innerHTML = STATE.apkPackages.map(pkg => {
         const badge = pkg.ready
           ? `<span class="pill-tag tag-green">✓ ${pkg.apkCount} file APK</span>`
-          : `<span class="pill-tag" style="background:rgba(245,158,11,0.16);color:#fbbf24">Thư mục trống (0 APK)</span>`;
+          : `<span class="pill-tag tag-gold">Thư mục trống (0 APK)</span>`;
         return `
-          <div style="display:flex;justify-content:space-between;align-items:center;padding:5px 0;border-bottom:1px solid var(--border)">
-            <code style="font-size:12px;color:#fff">${escHtml(pkg.packageName)}</code>
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--border)">
+            <code style="font-size:12.5px;color:var(--text-pri);font-weight:500">${escHtml(pkg.packageName)}</code>
             ${badge}
           </div>`;
       }).join('');
@@ -2162,14 +2217,14 @@ function renderTemplatesDrawer() {
   if (!listBox) return;
 
   if (!STATE.templates.length) {
-    listBox.innerHTML = `<div style="color:var(--text-mute);font-size:12px">Chưa có cấu hình nào.</div>`;
+    listBox.innerHTML = `<div style="color:var(--text-mute);font-size:12.5px">Chưa có mẫu cấu hình nào.</div>`;
     return;
   }
 
   listBox.innerHTML = STATE.templates.map(t => {
     const appBadge = t.isApproved
       ? `<span class="pill-tag tag-green">✓ Đã phê duyệt</span>`
-      : `<span class="pill-tag" style="background:rgba(239,68,68,0.16);color:#f87171">🔒 Chưa duyệt</span>`;
+      : `<span class="pill-tag tag-red">🔒 Chưa duyệt</span>`;
     const autoBadge = t.autoResetAfterOrderCaptured
       ? `<span class="pill-tag tag-indigo">⚡ Tự Reset sau đơn</span>`
       : '';
@@ -2179,17 +2234,17 @@ function renderTemplatesDrawer() {
           <strong>${escHtml(t.name)}</strong>
           <div style="display:flex;gap:5px">${appBadge}${autoBadge}</div>
         </div>
-        <div style="font-size:11.5px;color:var(--text-sec);margin-top:4px">
-          Gói cài lại: <code>${escHtml(t.targetPackagesCsv)}</code> · Locale: <code>${escHtml(t.locale)}</code> · SSAID/GAID: ${t.rotateSsaidAndGaid ? 'Có' : 'Không'}
+        <div style="font-size:12px;color:var(--text-sec);margin-top:5px">
+          Gói cài lại: <code>${escHtml(t.targetPackagesCsv)}</code> · Ngôn ngữ: <code>${escHtml(t.locale)}</code> · Đổi định danh: ${t.rotateSsaidAndGaid ? 'Có' : 'Không'}
         </div>
-        <div class="row-gap" style="margin-top:8px;justify-content:flex-end">
+        <div class="row-gap" style="margin-top:9px;justify-content:flex-end">
           <button type="button" class="btn-outline btn-xs btn-tpl-toggle-auto" data-id="${escHtml(t.id)}">
             ${t.autoResetAfterOrderCaptured ? 'Tắt tự Reset sau đơn' : 'Bật tự Reset sau đơn'}
           </button>
           <button type="button" class="btn-primary btn-xs btn-tpl-toggle-approve" data-id="${escHtml(t.id)}">
             ${t.isApproved ? 'Thu hồi duyệt' : 'Phê duyệt'}
           </button>
-          <button type="button" class="btn-outline btn-xs btn-tpl-del" data-id="${escHtml(t.id)}" style="color:var(--danger)">Xóa</button>
+          <button type="button" class="btn-outline btn-danger-outline btn-xs btn-tpl-del" data-id="${escHtml(t.id)}">Xóa</button>
         </div>
       </div>`;
   }).join('');
@@ -2300,5 +2355,10 @@ function toast(msg, type = 'info', durationMs = 2800) {
 
 function escHtml(str) {
   if (!str) return '';
-  return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }

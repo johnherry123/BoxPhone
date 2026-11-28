@@ -63,6 +63,8 @@ public sealed class BoxPhoneDbContext : DbContext
         {
             e.HasKey(d => d.Serial);
             e.Property(d => d.Serial).HasMaxLength(64);
+            e.HasIndex(d => d.AssignedProxyId);
+            e.HasIndex(d => d.LastKnownIp);
         });
 
         mb.Entity<IpHistoryEntity>(e =>
@@ -74,6 +76,7 @@ public sealed class BoxPhoneDbContext : DbContext
         mb.Entity<ProxyProfileEntity>(e =>
         {
             e.HasKey(p => p.Id);
+            e.HasIndex(p => p.LocalNicIp);
         });
 
         mb.Entity<WorkflowDefinitionEntity>(e =>
@@ -105,7 +108,6 @@ public sealed class BoxPhoneDbContext : DbContext
             e.Property(o => o.AccountUsername).HasMaxLength(128);
             e.Property(o => o.ExitProxyIp).HasMaxLength(64);
             e.Property(o => o.OrderDateKey).HasMaxLength(16);
-            e.HasIndex(o => o.OrderSn).IsUnique();
             e.HasIndex(o => new { o.OrderDateKey, o.Status, o.DeviceSerial });
         });
 

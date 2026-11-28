@@ -1,27 +1,62 @@
 <!DOCTYPE html>
-<html lang="vi" class="dark">
+<html lang="vi">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>BoxPhone Live — Xem Điện Thoại Trực Tiếp</title>
   <style>
     :root {
-      --bg: #090b10;
-      --surface: #121621;
-      --elevated: #1a2030;
-      --border: #262f45;
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-      --primary: #6366f1;
-      --emerald: #10b981;
-      --amber: #f59e0b;
-      --danger: #ef4444;
+      --bg: #f5f7fa;
+      --surface: #ffffff;
+      --elevated: #fafafa;
+      --border: #e5e7eb;
+      --border-hi: #d9d9d9;
+      --text: rgba(0, 0, 0, 0.88);
+      --muted: rgba(0, 0, 0, 0.55);
+      --primary: #1677ff;
+      --primary-soft: #e6f4ff;
+      --primary-border: #91caff;
+      --emerald: #52c41a;
+      --emerald-text: #389e0d;
+      --emerald-soft: #f6ffed;
+      --emerald-border: #b7eb8f;
+      --amber: #faad14;
+      --amber-text: #d48806;
+      --amber-soft: #fffbe6;
+      --amber-border: #ffe58f;
+      --danger: #ff4d4f;
+      --danger-text: #cf1322;
+      --danger-soft: #fff2f0;
+      --danger-border: #ffccc7;
+      --shadow: 0 2px 8px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
       --card-w: 295px;
+    }
+    html.dark {
+      --bg: #0a0c10;
+      --surface: #141414;
+      --elevated: #1f1f1f;
+      --border: #303030;
+      --border-hi: #424242;
+      --text: rgba(255, 255, 255, 0.88);
+      --muted: rgba(255, 255, 255, 0.55);
+      --primary: #1668dc;
+      --primary-soft: rgba(22, 104, 220, 0.18);
+      --primary-border: #15417e;
+      --emerald-text: #73d13d;
+      --emerald-soft: rgba(73, 170, 25, 0.16);
+      --emerald-border: #274916;
+      --amber-text: #ffc53d;
+      --amber-soft: rgba(216, 150, 20, 0.16);
+      --amber-border: #594214;
+      --danger-text: #ff7875;
+      --danger-soft: rgba(220, 68, 70, 0.16);
+      --danger-border: #58181c;
+      --shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-      background: radial-gradient(circle at top, #13192b 0%, var(--bg) 65%);
+      background: var(--bg);
       color: var(--text);
       min-height: 100vh;
       display: flex;
@@ -29,10 +64,10 @@
       user-select: none;
     }
     .topbar {
-      background: rgba(18, 22, 33, 0.94);
-      backdrop-filter: blur(12px);
+      background: var(--surface);
       border-bottom: 1px solid var(--border);
-      padding: 10px 16px;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+      padding: 10px 20px;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -42,35 +77,43 @@
       top: 0;
       z-index: 50;
     }
-    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand { display: flex; align-items: center; gap: 11px; }
     .brand-icon {
-      width: 34px; height: 34px; border-radius: 9px;
-      background: linear-gradient(135deg, #6366f1, #4f46e5);
-      display: grid; place-items: center; color: #fff; font-weight: 700;
-      box-shadow: 0 4px 14px rgba(99, 102, 241, 0.35);
+      width: 34px; height: 34px; border-radius: 8px;
+      background: var(--primary);
+      display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 13px;
+      box-shadow: 0 2px 6px rgba(22, 119, 255, 0.25);
     }
-    .room-title { font-size: 14.5px; font-weight: 700; }
-    .room-sub { font-size: 11.5px; color: var(--muted); }
+    .room-title { font-size: 15px; font-weight: 600; }
+    .room-sub { font-size: 12px; color: var(--muted); }
     .controls-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .badge {
       display: inline-flex; align-items: center; gap: 6px;
-      padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: 600;
-      border: 1px solid var(--border); background: var(--elevated);
+      padding: 4px 11px; border-radius: 6px; font-size: 12.5px; font-weight: 500;
+      border: 1px solid var(--border-hi); background: var(--elevated);
     }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--amber); }
-    .badge-live .dot { background: var(--emerald); box-shadow: 0 0 8px var(--emerald); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--amber); }
+    .badge-live { background: var(--emerald-soft); border-color: var(--emerald-border); color: var(--emerald-text); }
+    .badge-live .dot { background: var(--emerald); }
+    .badge-err { background: var(--danger-soft); border-color: var(--danger-border); color: var(--danger-text); }
     .badge-err .dot { background: var(--danger); }
-    .perm-view { color: #fbbf24; border-color: rgba(245, 158, 11, 0.35); background: rgba(245, 158, 11, 0.1); }
-    .perm-ctrl { color: #34d399; border-color: rgba(16, 185, 129, 0.35); background: rgba(16, 185, 129, 0.12); }
+    .perm-view { color: var(--amber-text); border-color: var(--amber-border); background: var(--amber-soft); }
+    .perm-ctrl { color: var(--emerald-text); border-color: var(--emerald-border); background: var(--emerald-soft); }
     .zoom-wrap {
       display: flex; align-items: center; gap: 6px;
-      background: var(--elevated); border: 1px solid var(--border);
-      padding: 4px 10px; border-radius: 8px; font-size: 12px; color: var(--muted);
+      background: var(--surface); border: 1px solid var(--border-hi);
+      padding: 4px 10px; border-radius: 6px; font-size: 12.5px; color: var(--muted);
     }
-    .zoom-wrap input { width: 80px; accent-color: var(--primary); cursor: pointer; }
+    .zoom-wrap input { width: 82px; accent-color: var(--primary); cursor: pointer; }
+    .theme-btn {
+      height: 30px; padding: 0 10px; border-radius: 6px;
+      border: 1px solid var(--border-hi); background: var(--surface);
+      color: var(--text); font-size: 12.5px; cursor: pointer;
+    }
+    .theme-btn:hover { border-color: var(--primary); color: var(--primary); }
     .stage {
       flex: 1;
-      padding: 18px;
+      padding: 20px;
       display: flex;
       flex-wrap: wrap;
       justify-content: center;
@@ -83,55 +126,65 @@
       text-align: center;
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 28px 24px;
-      box-shadow: 0 20px 50px rgba(0,0,0,0.5);
+      border-radius: 12px;
+      padding: 32px 26px;
+      box-shadow: var(--shadow);
     }
     .spinner {
-      width: 34px; height: 34px; border-radius: 50%;
-      border: 3px solid rgba(99, 102, 241, 0.2);
+      width: 32px; height: 32px; border-radius: 50%;
+      border: 3px solid var(--primary-soft);
       border-top-color: var(--primary);
       animation: spin 0.85s linear infinite;
       margin: 0 auto 14px;
     }
     @keyframes spin { to { transform: rotate(360deg); } }
-    .status-box h2 { font-size: 16px; margin-bottom: 8px; }
-    .status-box p { font-size: 13px; color: var(--muted); line-height: 1.5; }
+    .status-box h2 { font-size: 16px; font-weight: 600; margin-bottom: 8px; }
+    .status-box p { font-size: 13.5px; color: var(--muted); line-height: 1.55; }
     .phone-card {
       width: var(--card-w);
-      background: #0d1018;
-      border: 2px solid #283249;
-      border-radius: 22px;
+      background: var(--surface);
+      border: 1px solid var(--border-hi);
+      border-radius: 14px;
       overflow: hidden;
-      box-shadow: 0 18px 45px rgba(0,0,0,0.65);
+      box-shadow: var(--shadow);
       display: flex;
       flex-direction: column;
     }
     .phone-head {
-      padding: 8px 12px;
-      background: #131826;
-      border-bottom: 1px solid #222b40;
+      padding: 9px 12px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
       display: flex;
       align-items: center;
       justify-content: space-between;
-      font-size: 12.5px;
+      font-size: 13px;
       font-weight: 600;
     }
     .phone-idx {
-      color: #818cf8;
+      color: var(--primary);
+      background: var(--primary-soft);
+      border: 1px solid var(--primary-border);
+      padding: 0 6px;
+      border-radius: 4px;
       font-family: monospace;
-      font-weight: 700;
-      margin-right: 6px;
+      font-size: 11.5px;
+      margin-right: 7px;
     }
     .live-pill {
-      font-size: 10px; font-weight: 700; color: #34d399;
-      background: rgba(16, 185, 129, 0.14); padding: 2px 7px; border-radius: 99px;
+      font-size: 11px; font-weight: 600; color: var(--emerald-text);
+      background: var(--emerald-soft); border: 1px solid var(--emerald-border);
+      padding: 1px 7px; border-radius: 4px;
+    }
+    .offline-pill {
+      font-size: 11px; font-weight: 600; color: var(--danger-text);
+      background: var(--danger-soft); border: 1px solid var(--danger-border);
+      padding: 1px 7px; border-radius: 4px;
     }
     .canvas-wrap {
       position: relative;
       width: 100%;
       aspect-ratio: 442 / 960;
-      background: #050608;
+      background: #0b0f17;
       overflow: hidden;
       touch-action: none;
     }
@@ -150,40 +203,41 @@
       align-items: center;
       justify-content: center;
       gap: 8px;
-      background: rgba(5, 6, 10, 0.72);
-      font-size: 12px;
-      color: var(--muted);
+      background: rgba(11, 15, 23, 0.76);
+      font-size: 12.5px;
+      color: rgba(255, 255, 255, 0.85);
       pointer-events: none;
     }
     .type-bar {
-      display: flex; gap: 6px; padding: 7px 9px;
-      background: #111623; border-top: 1px solid #222b40;
+      display: flex; gap: 6px; padding: 8px 10px;
+      background: var(--elevated); border-top: 1px solid var(--border);
     }
     .type-bar input {
-      flex: 1; background: #1a2234; border: 1px solid #2d3a56;
-      border-radius: 7px; padding: 6px 9px; color: #fff; font-size: 12px; outline: none;
+      flex: 1; background: var(--surface); border: 1px solid var(--border-hi);
+      border-radius: 6px; padding: 6px 9px; color: var(--text); font-size: 12.5px; outline: none;
     }
+    .type-bar input:focus { border-color: var(--primary); }
     .type-bar button {
       background: var(--primary); color: #fff; border: none;
-      border-radius: 7px; padding: 0 11px; font-size: 12px; font-weight: 600; cursor: pointer;
+      border-radius: 6px; padding: 0 12px; font-size: 12.5px; font-weight: 500; cursor: pointer;
     }
     .phone-chin {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
-      background: #101420;
-      border-top: 1px solid #222b40;
+      background: var(--surface);
+      border-top: 1px solid var(--border);
     }
     .chin-btn {
       background: transparent; border: none; color: var(--muted);
-      padding: 9px 0; font-size: 12px; font-weight: 600; cursor: pointer;
+      padding: 9px 0; font-size: 12px; font-weight: 500; cursor: pointer;
       transition: background 120ms, color 120ms;
     }
-    .chin-btn:hover { background: #1b2236; color: #fff; }
+    .chin-btn:hover { background: var(--elevated); color: var(--primary); }
     .toast {
-      position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
-      background: #1e293b; border: 1px solid #334155; color: #fff;
-      padding: 9px 16px; border-radius: 99px; font-size: 12.5px; z-index: 100;
-      box-shadow: 0 10px 28px rgba(0,0,0,0.6);
+      position: fixed; top: 18px; left: 50%; transform: translateX(-50%);
+      background: var(--surface); border: 1px solid var(--border-hi); color: var(--text);
+      padding: 9px 18px; border-radius: 8px; font-size: 13px; font-weight: 500; z-index: 100;
+      box-shadow: var(--shadow);
       white-space: nowrap;
     }
     [hidden] { display: none !important; }
@@ -195,7 +249,7 @@
       <div class="brand-icon">BP</div>
       <div>
         <div id="room-title" class="room-title">Phòng Xem Điện Thoại Trực Tiếp</div>
-        <div class="room-sub">Truyền hình 60 FPS trực tiếp · Không cần cài đặt ứng dụng</div>
+        <div class="room-sub">Hình ảnh trực tiếp 60 FPS · Mở ngay trên trình duyệt</div>
       </div>
     </div>
     <div class="controls-right">
@@ -205,6 +259,7 @@
         <span>Cỡ màn:</span>
         <input id="zoom-slider" type="range" min="200" max="460" step="10" value="295" />
       </div>
+      <button type="button" id="btn-viewer-theme" class="theme-btn" title="Đổi giao diện Sáng / Tối">🌙 Tối</button>
     </div>
   </header>
 
@@ -225,6 +280,15 @@
       OP_TOUCH_BEGIN, OP_TOUCH_MOVE, OP_TOUCH_END, OP_KEY_PRESS
     } from '/js/h264-player.js';
 
+    const themeBtn = document.getElementById('btn-viewer-theme');
+    function applyTheme(dark) {
+      document.documentElement.classList.toggle('dark', dark);
+      themeBtn.textContent = dark ? '☀️ Sáng' : '🌙 Tối';
+      localStorage.setItem('bp_ant_theme', dark ? 'dark' : 'light');
+    }
+    applyTheme(localStorage.getItem('bp_ant_theme') === 'dark');
+    themeBtn.addEventListener('click', () => applyTheme(!document.documentElement.classList.contains('dark')));
+
     function parseCredentials() {
       const pathMatch = location.pathname.match(/\/s\/([a-zA-Z0-9_-]+)/);
       const q = new URLSearchParams(location.search);
@@ -232,6 +296,28 @@
       return {
         id: (pathMatch ? pathMatch[1] : (q.get('id') || h.get('id') || '')).trim(),
         key: (q.get('k') || q.get('key') || h.get('k') || h.get('key') || '').trim()
+      };
+    }
+
+    function normalizeCanvasPoint(canvas, e) {
+      const r = canvas.getBoundingClientRect();
+      let boxLeft = r.left, boxTop = r.top, boxW = Math.max(1, r.width), boxH = Math.max(1, r.height);
+      if (canvas.width > 0 && canvas.height > 0) {
+        const cRatio = canvas.width / canvas.height;
+        const bRatio = boxW / boxH;
+        if (bRatio > cRatio) {
+          const realW = boxH * cRatio;
+          boxLeft += (boxW - realW) / 2;
+          boxW = realW;
+        } else {
+          const realH = boxW / cRatio;
+          boxTop += (boxH - realH) / 2;
+          boxH = realH;
+        }
+      }
+      return {
+        x: Math.max(0, Math.min(1, (e.clientX - boxLeft) / Math.max(1, boxW))),
+        y: Math.max(0, Math.min(1, (e.clientY - boxTop) / Math.max(1, boxH)))
       };
     }
 
@@ -271,8 +357,7 @@
     }
 
     let allowControl = false;
-    let pollTimer = null;
-    const cards = new Map(); // serial -> { el, player, wrap, loader, chin, typeBar, titleEl, idxEl }
+    const cards = new Map();
 
     if (!creds.id || !creds.key) {
       statusSpinner.hidden = true;
@@ -282,7 +367,7 @@
       connText.textContent = 'Thiếu mã khóa';
     } else {
       syncManifest();
-      pollTimer = setInterval(syncManifest, 6000);
+      setInterval(syncManifest, 6000);
     }
 
     async function syncManifest() {
@@ -307,7 +392,7 @@
         }
 
         connBadge.className = 'badge badge-live';
-        connText.textContent = 'TRỰC TIẾP 60 FPS';
+        connText.textContent = 'Trực tiếp 60 FPS';
         if (data.customerName) roomTitle.textContent = data.customerName;
 
         allowControl = Boolean(data.allowControl);
@@ -329,7 +414,7 @@
 
     function stopAllPlayers() {
       for (const entry of cards.values()) {
-        entry.player.destroy();
+        entry.player?.destroy();
         entry.el.remove();
       }
       cards.clear();
@@ -350,14 +435,15 @@
         }
         entry.titleEl.textContent = d.name || `Máy #${idx + 1}`;
         entry.idxEl.textContent = `#${String(d.index || (idx + 1)).padStart(2, '0')}`;
-        entry.wrap.classList.toggle('interactive', allowControl);
-        entry.chin.hidden = !allowControl;
-        entry.typeBar.hidden = !allowControl;
+        entry.setOnline(d.online !== false);
+        entry.wrap.classList.toggle('interactive', allowControl && d.online !== false);
+        entry.chin.hidden = !allowControl || d.online === false;
+        entry.typeBar.hidden = !allowControl || d.online === false;
       });
 
       for (const [s, entry] of cards.entries()) {
         if (!seen.has(s)) {
-          entry.player.destroy();
+          entry.player?.destroy();
           entry.el.remove();
           cards.delete(s);
         }
@@ -384,29 +470,32 @@
       el.innerHTML = `
         <div class="phone-head">
           <div><span class="phone-idx">#${String(num).padStart(2, '0')}</span><span class="phone-name"></span></div>
-          <span class="live-pill">LIVE</span>
+          <span class="live-pill">TRỰC TIẾP</span>
         </div>
         <div class="canvas-wrap" tabindex="0">
           <canvas class="device-canvas" width="${dev.width || 442}" height="${dev.height || 960}"></canvas>
           <div class="stream-loader">
             <div class="spinner" style="width:24px;height:24px;margin:0"></div>
-            <span>Đang tải hình ảnh trực tiếp…</span>
+            <span class="loader-text">Đang tải hình ảnh trực tiếp…</span>
           </div>
         </div>
         <form class="type-bar" hidden autocomplete="off">
-          <input type="text" placeholder="Gõ tiếng Việt + Enter…" />
+          <input type="text" placeholder="Nhập tiếng Việt rồi nhấn Enter…" />
           <button type="submit">Gửi</button>
         </form>
         <div class="phone-chin" hidden>
-          <button type="button" class="chin-btn" data-key="4">◀ Back</button>
-          <button type="button" class="chin-btn" data-key="3">● Home</button>
+          <button type="button" class="chin-btn" data-key="4">◀ Quay lại</button>
+          <button type="button" class="chin-btn" data-key="3">● Trang chủ</button>
           <button type="button" class="chin-btn" data-key="187">■ Đa nhiệm</button>
-          <button type="button" class="chin-btn" data-wake="1">☀ Sáng màn</button>
+          <button type="button" class="chin-btn" data-wake="1">☀ Bật sáng</button>
         </div>`;
 
       const wrap = el.querySelector('.canvas-wrap');
       const canvas = el.querySelector('.device-canvas');
       const loader = el.querySelector('.stream-loader');
+      const loaderText = el.querySelector('.loader-text');
+      const loaderSpin = loader.querySelector('.spinner');
+      const pill = el.querySelector('.live-pill');
       const chin = el.querySelector('.phone-chin');
       const typeBar = el.querySelector('.type-bar');
       const textInp = typeBar.querySelector('input');
@@ -415,97 +504,116 @@
         wrap.style.aspectRatio = `${dev.width} / ${dev.height}`;
       }
 
-      const wsUrl = `${wsBase}/ws/customer/${encodeURIComponent(creds.id)}/${encodeURIComponent(dev.serial)}?k=${encodeURIComponent(creds.key)}`;
-      const frameUrlFn = () => `${apiBase}/api/customer/${encodeURIComponent(creds.id)}/frame/${encodeURIComponent(dev.serial)}.png?k=${encodeURIComponent(creds.key)}&t=${Date.now()}`;
+      let player = null;
+      let currentOnline = false;
 
-      const player = new H264Player(canvas, dev.serial, wsBase, '', {
-        wsUrl,
-        frameUrlFn,
-        skipAuthHeader: true
-      });
-      player.onStateChange = (st) => {
-        loader.hidden = (st === 'streaming');
-      };
-      player.start();
-
-      const getNorm = (e) => {
-        const r = canvas.getBoundingClientRect();
-        return {
-          x: Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width))),
-          y: Math.max(0, Math.min(1, (e.clientY - r.top) / Math.max(1, r.height)))
+      function setOnline(isOnline) {
+        if (isOnline === currentOnline) return;
+        currentOnline = isOnline;
+        if (!isOnline) {
+          player?.destroy();
+          player = null;
+          pill.className = 'offline-pill';
+          pill.textContent = 'TẠM NGẮT';
+          loader.hidden = false;
+          loaderSpin.hidden = true;
+          loaderText.textContent = 'Thiết bị đang tạm ngắt kết nối cáp USB';
+          return;
+        }
+        pill.className = 'live-pill';
+        pill.textContent = 'TRỰC TIẾP';
+        loaderSpin.hidden = false;
+        loaderText.textContent = 'Đang tải hình ảnh trực tiếp…';
+        const wsUrl = `${wsBase}/ws/customer/${encodeURIComponent(creds.id)}/${encodeURIComponent(dev.serial)}?k=${encodeURIComponent(creds.key)}`;
+        const frameUrlFn = () => `${apiBase}/api/customer/${encodeURIComponent(creds.id)}/frame/${encodeURIComponent(dev.serial)}.png?k=${encodeURIComponent(creds.key)}&t=${Date.now()}`;
+        player = new H264Player(canvas, dev.serial, wsBase, '', {
+          wsUrl,
+          frameUrlFn,
+          skipAuthHeader: true
+        });
+        player.onStateChange = (st) => {
+          loader.hidden = (st === 'streaming');
         };
-      };
+        player.start();
+      }
+
+      setOnline(dev.online !== false);
 
       let dragging = false;
       let lastMoveTs = 0;
       canvas.addEventListener('pointerdown', (e) => {
         if (!allowControl) {
-          showToast('Đường dẫn này đang ở chế độ Chỉ Xem trực tiếp');
+          showToast('Đường dẫn này đang ở chế độ Chỉ xem trực tiếp');
           return;
         }
+        if (!player) return;
         wrap.focus({ preventScroll: true });
         canvas.setPointerCapture(e.pointerId);
         dragging = true;
         lastMoveTs = 0;
-        const p = getNorm(e);
+        const p = normalizeCanvasPoint(canvas, e);
         player.sendControl(buildControlPacket(OP_TOUCH_BEGIN, p.x, p.y));
         e.preventDefault();
       }, { passive: false });
 
       canvas.addEventListener('pointermove', (e) => {
-        if (!dragging || !allowControl || e.buttons === 0) return;
+        if (!dragging || !allowControl || !player) return;
         const now = performance.now();
-        if (now - lastMoveTs < 12) return; // Cap touch move at ~83Hz for snappier response
+        if (now - lastMoveTs < 14) return;
         lastMoveTs = now;
-        const p = getNorm(e);
+        const p = normalizeCanvasPoint(canvas, e);
         player.sendControl(buildControlPacket(OP_TOUCH_MOVE, p.x, p.y));
       });
 
-      const stopDrag = (e) => {
+      const endTouch = (e) => {
         if (!dragging) return;
         dragging = false;
-        const p = getNorm(e);
+        if (!allowControl || !player) return;
+        const p = normalizeCanvasPoint(canvas, e);
         player.sendControl(buildControlPacket(OP_TOUCH_END, p.x, p.y));
       };
-      canvas.addEventListener('pointerup', stopDrag);
-      canvas.addEventListener('pointercancel', stopDrag);
-
-      canvas.addEventListener('wheel', (e) => {
-        if (!allowControl) return;
-        e.preventDefault();
-        const p = getNorm(e);
-        const sy = Math.max(0.22, Math.min(0.78, p.y));
-        const dy = e.deltaY > 0 ? -0.25 : 0.25;
-        player.sendControl(buildControlPacket(OP_TOUCH_BEGIN, p.x, sy));
-        for (let i = 1; i <= 5; i++) {
-          setTimeout(() => {
-            player.sendControl(buildControlPacket(OP_TOUCH_MOVE, p.x, Math.max(0.05, Math.min(0.95, sy + dy * i / 5))));
-          }, i * 16);
-        }
-        setTimeout(() => {
-          player.sendControl(buildControlPacket(OP_TOUCH_END, p.x, Math.max(0.05, Math.min(0.95, sy + dy))));
-        }, 105);
-      }, { passive: false });
-
-      chin.querySelectorAll('[data-key]').forEach(btn => {
-        btn.addEventListener('click', () => {
-          if (!allowControl) return;
-          // Direct 9-byte binary WebSocket key press (<15ms, no HTTP roundtrip!)
-          player.sendControl(buildControlPacket(OP_KEY_PRESS, parseInt(btn.dataset.key, 10), 0));
-        });
-      });
-      chin.querySelector('[data-wake]').addEventListener('click', () => sendAction(dev.serial, { type: 'wake' }));
+      canvas.addEventListener('pointerup', endTouch);
+      canvas.addEventListener('pointercancel', endTouch);
 
       typeBar.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const val = textInp.value;
-        if (!val || !allowControl) return;
+        const txt = textInp.value;
+        if (!txt || !allowControl) return;
         textInp.value = '';
-        await sendAction(dev.serial, { type: 'paste', text: val });
+        await sendAction(dev.serial, { type: 'paste', text: txt });
+      });
+
+      chin.querySelectorAll('button').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (!allowControl) return;
+          if (btn.dataset.wake) {
+            sendAction(dev.serial, { type: 'wake' });
+          } else if (btn.dataset.key) {
+            const k = parseInt(btn.dataset.key, 10);
+            if (player?.isConnected) player.sendControl(buildControlPacket(OP_KEY_PRESS, k, 0));
+            else sendAction(dev.serial, { type: 'key', keyCode: k });
+          }
+        });
+      });
+
+      wrap.addEventListener('keydown', (e) => {
+        if (!allowControl) return;
+        if (e.key === 'Backspace') { e.preventDefault(); sendAction(dev.serial, { type: 'key', keyCode: 67 }); }
+        else if (e.key === 'Enter') { e.preventDefault(); sendAction(dev.serial, { type: 'key', keyCode: 66 }); }
+        else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          sendAction(dev.serial, { type: 'paste', text: e.key });
+        }
       });
 
       return {
-        el, player, wrap, loader, chin, typeBar,
+        el,
+        get player() { return player; },
+        setOnline,
+        wrap,
+        loader,
+        chin,
+        typeBar,
         titleEl: el.querySelector('.phone-name'),
         idxEl: el.querySelector('.phone-idx')
       };

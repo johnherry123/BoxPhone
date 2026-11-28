@@ -234,7 +234,10 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
         }
 
         await _adb.ShellCommandAsync(serial, "input keyevent 4", ct);
-        _log.LogInformation("[{S}] USB cable tunnel (IPv4-only NOT_METERED tun0 + CMD=0x05 UDP-in-TCP → 127.0.0.1:1080) active.", serial);
+        if (success)
+        {
+            _log.LogInformation("[{S}] USB cable tunnel (IPv4-only NOT_METERED tun0 + CMD=0x05 UDP-in-TCP → 127.0.0.1:1080) active.", serial);
+        }
 
         return success;
     }

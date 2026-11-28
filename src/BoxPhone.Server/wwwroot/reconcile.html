@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="vi" class="dark">
+<html lang="vi">
 
 <head>
   <meta charset="UTF-8" />
@@ -13,72 +13,120 @@
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     :root {
-      --bg: #09090b;
-      --surface: #141419;
-      --elevated: #1d1d25;
-      --border: rgba(255,255,255,0.085);
-      --text: #f4f4f5;
-      --muted: #a1a1aa;
-      --indigo: #6366f1;
-      --emerald: #10b981;
-      --amber: #f59e0b;
-      --danger: #ef4444;
-      --mono: 'JetBrains Mono', monospace;
+      --bg: #f5f7fa;
+      --surface: #ffffff;
+      --elevated: #fafafa;
+      --border: #f0f0f0;
+      --border-hi: #d9d9d9;
+      --text: rgba(0, 0, 0, 0.88);
+      --muted: rgba(0, 0, 0, 0.55);
+      --primary: #1677ff;
+      --primary-hi: #4096ff;
+      --primary-soft: #e6f4ff;
+      --primary-border: #91caff;
+      --emerald-text: #389e0d;
+      --emerald-soft: #f6ffed;
+      --emerald-border: #b7eb8f;
+      --amber-text: #d48806;
+      --amber-soft: #fffbe6;
+      --amber-border: #ffe58f;
+      --danger-text: #cf1322;
+      --danger-soft: #fff2f0;
+      --danger-border: #ffccc7;
+      --shadow: 0 1px 2px 0 rgba(0,0,0,0.03), 0 1px 6px -1px rgba(0,0,0,0.02), 0 2px 4px 0 rgba(0,0,0,0.02);
+      --mono: 'JetBrains Mono', Consolas, monospace;
+    }
+    html.dark {
+      --bg: #0a0c10;
+      --surface: #141414;
+      --elevated: #1d1d1d;
+      --border: #303030;
+      --border-hi: #424242;
+      --text: rgba(255, 255, 255, 0.88);
+      --muted: rgba(255, 255, 255, 0.55);
+      --primary: #1668dc;
+      --primary-hi: #3c89e8;
+      --primary-soft: rgba(22, 104, 220, 0.18);
+      --primary-border: #15417e;
+      --emerald-text: #73d13d;
+      --emerald-soft: rgba(73, 170, 25, 0.16);
+      --emerald-border: #274916;
+      --amber-text: #ffc53d;
+      --amber-soft: rgba(216, 150, 20, 0.16);
+      --amber-border: #594214;
+      --danger-text: #ff7875;
+      --danger-soft: rgba(220, 68, 70, 0.16);
+      --danger-border: #58181c;
     }
     body {
-      font-family: 'Inter', -apple-system, sans-serif;
-      background: radial-gradient(circle at 50% 0%, #171728 0%, var(--bg) 55%);
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Inter', Roboto, sans-serif;
+      background: var(--bg);
       color: var(--text);
       min-height: 100vh;
       padding: 24px 20px 48px;
-      font-size: 13.5px;
+      font-size: 14px;
+      line-height: 1.5714;
     }
     .container { max-width: 1280px; margin: 0 auto; }
     .topbar {
       display: flex; flex-wrap: wrap; gap: 14px; justify-content: space-between; align-items: center;
-      background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+      box-shadow: var(--shadow);
       padding: 18px 22px; margin-bottom: 18px;
     }
-    .title { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
-    .sub { color: var(--muted); font-size: 12.5px; margin-top: 3px; }
-    .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .title { font-size: 18px; font-weight: 600; }
+    .sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
     .inp, .btn {
-      height: 36px; border-radius: 8px; font: inherit; font-size: 13px; padding: 0 12px;
-      border: 1px solid var(--border); background: var(--elevated); color: var(--text);
+      height: 34px; border-radius: 6px; font: inherit; font-size: 13.5px; padding: 0 12px;
+      border: 1px solid var(--border-hi); background: var(--surface); color: var(--text);
+      transition: all 0.16s ease;
     }
-    .btn { cursor: pointer; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
-    .btn-primary { background: var(--indigo); border-color: var(--indigo); color: #fff; }
-    .btn-xs { height: 28px; padding: 0 9px; font-size: 11.5px; border-radius: 6px; }
-    .btn-ok { background: rgba(16,185,129,0.16); border-color: rgba(16,185,129,0.35); color: #34d399; }
-    .btn-warn { background: rgba(239,68,68,0.14); border-color: rgba(239,68,68,0.35); color: #f87171; }
+    .inp:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 2px rgba(5,145,255,0.12); }
+    .btn { cursor: pointer; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; }
+    .btn:hover { border-color: var(--primary-hi); color: var(--primary); }
+    .btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-hi); border-color: var(--primary-hi); color: #fff; }
+    .btn-xs { height: 26px; padding: 0 9px; font-size: 12px; border-radius: 4px; }
+    .btn-ok { background: var(--emerald-soft); border-color: var(--emerald-border); color: var(--emerald-text); }
+    .btn-warn { background: var(--danger-soft); border-color: var(--danger-border); color: var(--danger-text); }
     .kpi-grid {
       display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-      gap: 14px; margin-bottom: 18px;
+      gap: 16px; margin-bottom: 18px;
     }
     .kpi-card {
-      background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+      box-shadow: var(--shadow); padding: 16px 20px;
     }
-    .kpi-label { color: var(--muted); font-size: 12px; font-weight: 500; }
-    .kpi-val { font-size: 28px; font-weight: 700; font-family: var(--mono); margin-top: 6px; }
+    .kpi-label { color: var(--muted); font-size: 13px; }
+    .kpi-val { font-size: 28px; font-weight: 600; font-family: var(--mono); margin-top: 6px; }
     .card {
-      background: var(--surface); border: 1px solid var(--border); border-radius: 14px; overflow: hidden;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+      box-shadow: var(--shadow); overflow: hidden;
     }
     .table-wrap { overflow-x: auto; }
-    table { width: 100%; border-collapse: collapse; }
-    th, td { padding: 11px 14px; text-align: left; border-bottom: 1px solid var(--border); }
-    th { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); background: rgba(255,255,255,0.02); }
+    table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+    th, td { padding: 12px 16px; text-align: left; border-bottom: 1px solid var(--border); }
+    th { font-size: 13px; font-weight: 600; color: var(--text); background: var(--elevated); white-space: nowrap; }
+    tbody tr:hover td { background: var(--elevated); }
     .badge {
-      display: inline-block; padding: 3px 9px; border-radius: 99px; font-size: 11.5px; font-weight: 600;
+      display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 500;
+      border: 1px solid transparent;
     }
-    .st-completed { background: rgba(16,185,129,0.16); color: #34d399; }
-    .st-transit { background: rgba(245,158,11,0.16); color: #fbbf24; }
-    .st-cancelled { background: rgba(239,68,68,0.16); color: #f87171; }
+    .st-completed { background: var(--emerald-soft); border-color: var(--emerald-border); color: var(--emerald-text); }
+    .st-transit { background: var(--amber-soft); border-color: var(--amber-border); color: var(--amber-text); }
+    .st-cancelled { background: var(--danger-soft); border-color: var(--danger-border); color: var(--danger-text); }
+    .tag-carrier {
+      background: var(--primary-soft); border: 1px solid var(--primary-border); color: var(--primary);
+      padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 500;
+    }
     .err-box {
-      background: rgba(239,68,68,0.12); border: 1px solid rgba(239,68,68,0.35); color: #fca5a5;
-      padding: 18px; border-radius: 12px; margin-bottom: 16px;
+      background: var(--danger-soft); border: 1px solid var(--danger-border); color: var(--danger-text);
+      padding: 14px 18px; border-radius: 8px; margin-bottom: 16px;
     }
-    a.proof-link { color: #818cf8; text-decoration: none; font-size: 12px; }
+    a.proof-link { color: var(--primary); text-decoration: none; font-size: 12px; }
     a.proof-link:hover { text-decoration: underline; }
+    [hidden] { display: none !important; }
   </style>
 </head>
 
@@ -86,14 +134,15 @@
   <div class="container">
     <header class="topbar">
       <div>
-        <div class="title">Cổng Đối Soát Đơn Hàng T3 (Read-Only)</div>
+        <div class="title">Cổng Đối Soát Đơn Hàng T3</div>
         <div id="partner-meta" class="sub">Đang xác thực phiên đối soát…</div>
       </div>
       <div class="toolbar">
         <input id="date-input" type="date" class="inp" />
-        <input id="search-input" type="text" class="inp" placeholder="Tìm Mã đơn / Vận đơn / TK…" />
+        <input id="search-input" type="text" class="inp" placeholder="Tìm Mã đơn / Vận đơn / Tài khoản…" />
         <button id="btn-reload" class="btn">↻ Làm mới</button>
         <button id="btn-excel" class="btn btn-primary">📥 Tải File Excel (.xlsx)</button>
+        <button id="btn-t3-theme" type="button" class="btn">🌙 Tối</button>
       </div>
     </header>
 
@@ -106,15 +155,15 @@
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Hoàn thành (Giao thành công)</div>
-        <div id="kpi-completed" class="kpi-val" style="color:var(--emerald)">0</div>
+        <div id="kpi-completed" class="kpi-val" style="color:var(--emerald-text)">0</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Đang vận chuyển / Chờ xử lý</div>
-        <div id="kpi-transit" class="kpi-val" style="color:var(--amber)">0</div>
+        <div id="kpi-transit" class="kpi-val" style="color:var(--amber-text)">0</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Đã hủy / Giao thất bại</div>
-        <div id="kpi-cancelled" class="kpi-val" style="color:var(--danger)">0</div>
+        <div id="kpi-cancelled" class="kpi-val" style="color:var(--danger-text)">0</div>
       </div>
     </section>
 
@@ -141,6 +190,15 @@
   </div>
 
   <script>
+    const themeBtn = document.getElementById('btn-t3-theme');
+    function applyTheme(dark) {
+      document.documentElement.classList.toggle('dark', dark);
+      themeBtn.textContent = dark ? '☀️ Sáng' : '🌙 Tối';
+      localStorage.setItem('bp_ant_theme', dark ? 'dark' : 'light');
+    }
+    applyTheme(localStorage.getItem('bp_ant_theme') === 'dark');
+    themeBtn.addEventListener('click', () => applyTheme(!document.documentElement.classList.contains('dark')));
+
     const params = new URLSearchParams(location.search);
     const rawComposite = params.get('token') || '';
     const legacyId = params.get('id') || '';
@@ -156,7 +214,14 @@
     if (initialDate) dateInput.value = initialDate;
 
     function esc(s) {
-      return s ? String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;') : '';
+      return s
+        ? String(s)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;')
+        : '';
     }
 
     function statusBadge(st, label) {
@@ -207,27 +272,27 @@
       );
 
       if (!filtered.length) {
-        tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:26px">Không có đơn hàng nào trong ngày này.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:32px">Chưa có đơn hàng nào trong ngày này.</td></tr>`;
         return;
       }
 
       tbody.innerHTML = filtered.map((o, idx) => {
         const trk = o.trackingNumber
-          ? `<span style="font-family:var(--mono)">${esc(o.trackingNumber)}</span> <small style="color:#818cf8">[${esc(o.carrierCode || 'SPX')}]</small>`
+          ? `<span style="font-family:var(--mono);font-weight:500">${esc(o.trackingNumber)}</span> <span class="tag-carrier">${esc(o.carrierCode || 'SPX')}</span>`
           : '<span style="color:var(--muted)">Chưa có MVĐ</span>';
-        const proof = o.proofImagePath
-          ? `<div><a class="proof-link" href="${esc(o.proofImagePath)}" target="_blank" rel="noopener">📷 Ảnh đơn</a></div>`
+        const safeProof = o.proofImagePath && String(o.proofImagePath).startsWith('/order-proofs/')
+          ? `<div><a class="proof-link" href="${esc(o.proofImagePath)}" target="_blank" rel="noopener">📷 Xem ảnh đơn</a></div>`
           : '';
         return `
           <tr>
             <td style="font-family:var(--mono);color:var(--muted)">${idx + 1}</td>
-            <td><strong style="font-family:var(--mono)">${esc(o.orderSn)}</strong>${proof}</td>
+            <td><strong style="font-family:var(--mono)">${esc(o.orderSn)}</strong>${safeProof}</td>
             <td>${trk}</td>
             <td>${esc(o.accountUsername || '—')}</td>
             <td style="font-family:var(--mono);color:var(--muted)">${esc(o.deviceSerial || '—')}</td>
-            <td>${statusBadge(o.status, o.statusLabel)}<div style="font-size:11px;color:var(--muted);margin-top:2px">${esc(o.rawStatusText || '')}</div></td>
-            <td style="font-size:12px">${esc(o.t3ReconcileNote || o.t3ReconcileStatus || 'Pending')}</td>
-            <td style="font-size:12px;color:var(--muted)">${esc(o.lastCheckedVn || '')}</td>
+            <td>${statusBadge(o.status, o.statusLabel)}<div style="font-size:11.5px;color:var(--muted);margin-top:2px">${esc(o.rawStatusText || '')}</div></td>
+            <td style="font-size:12.5px">${esc(o.t3ReconcileNote || o.t3ReconcileStatus || 'Chờ đối soát')}</td>
+            <td style="font-size:12.5px;color:var(--muted)">${esc(o.lastCheckedVn || '')}</td>
             <td style="text-align:right;white-space:nowrap">
               <button class="btn btn-xs btn-ok" data-act="Approved" data-sn="${esc(o.orderSn)}">✓ Khớp</button>
               <button class="btn btn-xs btn-warn" data-act="Disputed" data-sn="${esc(o.orderSn)}">⚠ Báo lệch</button>

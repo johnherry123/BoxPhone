@@ -60,14 +60,22 @@ public sealed class DcomHiLinkProxy : IUpstreamProxy, IAsyncDisposable
             NoDelay = true
         };
 
-        // Bind trước khi connect → OS chọn route theo NIC tương ứng
-        socket.Bind(new IPEndPoint(IPAddress.Parse(_opts.LocalNicIp), 0));
+        try
+        {
+            // Bind trước khi connect → OS chọn route theo NIC tương ứng
+            socket.Bind(new IPEndPoint(IPAddress.Parse(_opts.LocalNicIp), 0));
 
-        // ConnectAsync(hostname, port) → OS resolver dùng DNS của NIC Dcom
-        // (không phải Dns.GetHostAddressesAsync → không đi qua default NIC)
-        await socket.ConnectAsync(targetHost, targetPort, ct);
+            // ConnectAsync(hostname, port) → OS resolver dùng DNS của NIC Dcom
+            // (không phải Dns.GetHostAddressesAsync → không đi qua default NIC)
+            await socket.ConnectAsync(targetHost, targetPort, ct);
 
-        return socket;
+            return socket;
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -157,9 +165,17 @@ public sealed class DcomHiLinkProxy : IUpstreamProxy, IAsyncDisposable
             {
                 var s = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
                         { NoDelay = true };
-                s.Bind(new IPEndPoint(IPAddress.Parse(_opts.LocalNicIp), 0));
-                await s.ConnectAsync(ctx.DnsEndPoint.Host, ctx.DnsEndPoint.Port, token);
-                return new NetworkStream(s, ownsSocket: true);
+                try
+                {
+                    s.Bind(new IPEndPoint(IPAddress.Parse(_opts.LocalNicIp), 0));
+                    await s.ConnectAsync(ctx.DnsEndPoint.Host, ctx.DnsEndPoint.Port, token);
+                    return new NetworkStream(s, ownsSocket: true);
+                }
+                catch
+                {
+                    s.Dispose();
+                    throw;
+                }
             }
         };
 
@@ -276,9 +292,17 @@ public sealed class DcomHiLinkProxy : IUpstreamProxy, IAsyncDisposable
             {
                 var s = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
                         { NoDelay = true };
-                s.Bind(new IPEndPoint(nicIp, 0));
-                await s.ConnectAsync(ctx.DnsEndPoint.Host, ctx.DnsEndPoint.Port, token);
-                return new NetworkStream(s, ownsSocket: true);
+                try
+                {
+                    s.Bind(new IPEndPoint(nicIp, 0));
+                    await s.ConnectAsync(ctx.DnsEndPoint.Host, ctx.DnsEndPoint.Port, token);
+                    return new NetworkStream(s, ownsSocket: true);
+                }
+                catch
+                {
+                    s.Dispose();
+                    throw;
+                }
             }
         };
         return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(20) };

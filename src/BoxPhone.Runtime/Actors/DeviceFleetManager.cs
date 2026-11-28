@@ -31,6 +31,9 @@ public sealed class DeviceFleetManager : IHostedService, IAsyncDisposable
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DeviceActor>
         _actors = new(StringComparer.OrdinalIgnoreCase);
 
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DeviceTransportAdapter>
+        _transports = new(StringComparer.OrdinalIgnoreCase);
+
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte>
         _connecting = new(StringComparer.OrdinalIgnoreCase);
 
@@ -155,11 +158,17 @@ public sealed class DeviceFleetManager : IHostedService, IAsyncDisposable
 
             if (_actors.TryAdd(serial, actor))
             {
+                _transports[serial] = transport;
                 actor.AttachWorkflowRunner(_workflowRunner);
                 _supervisor.Register(actor);
                 actor.Start(ct);
                 actor.MarkBootstrapped();
                 _log.LogInformation("[Fleet] Actor started and Idle for {Serial}.", serial);
+            }
+            else
+            {
+                await actor.DisposeAsync();
+                await transport.DisposeAsync();
             }
         }
         catch (Exception ex)
@@ -181,6 +190,12 @@ public sealed class DeviceFleetManager : IHostedService, IAsyncDisposable
             await actor.DisposeAsync();
             _log.LogInformation("[Fleet] Actor disposed for {Serial}.", serial);
         }
+
+        if (_transports.TryRemove(serial, out var transport))
+        {
+            try { await transport.DisposeAsync(); }
+            catch (Exception ex) { _log.LogWarning(ex, "[Fleet] Transport dispose warning for {Serial}.", serial); }
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -199,8 +214,19 @@ public sealed class DeviceFleetManager : IHostedService, IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (_cts is not null) await _cts.CancelAsync();
+        if (_cts is not null)
+        {
+            await _cts.CancelAsync();
+            _cts.Dispose();
+        }
         await _supervisor.DisposeAsync();
+        foreach (var kv in _transports)
+        {
+            if (_transports.TryRemove(kv.Key, out var t))
+            {
+                try { await t.DisposeAsync(); } catch { }
+            }
+        }
     }
 }
 

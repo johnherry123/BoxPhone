@@ -162,27 +162,33 @@ public static class DeviceEndpoints
             string serial,
             int page,
             int pageSize,
-            Microsoft.EntityFrameworkCore.DbContextOptions<BoxPhone.Server.Persistence.BoxPhoneDbContext> dbOpts) =>
+            Microsoft.EntityFrameworkCore.DbContextOptions<BoxPhone.Server.Persistence.BoxPhoneDbContext> dbOpts,
+            CancellationToken ct) =>
         {
             if (page < 1) page = 1;
             if (pageSize is < 1 or > 200) pageSize = 50;
             await using var db = new BoxPhone.Server.Persistence.BoxPhoneDbContext(dbOpts);
-            var total = await db.IpHistory.CountAsync(h => h.DeviceSerial == serial);
-            var rows  = (await db.IpHistory
+            var total = await db.IpHistory.CountAsync(h => h.DeviceSerial == serial, ct);
+            var rows  = await db.IpHistory.AsNoTracking()
                 .Where(h => h.DeviceSerial == serial)
-                .ToListAsync())
-                .OrderByDescending(h => h.TimestampUtc)
+                .OrderByDescending(h => h.Id)
                 .Skip((page - 1) * pageSize)
                 .Take(pageSize)
-                .ToList();
+                .ToListAsync(ct);
             return Results.Ok(new { total, page, pageSize, items = rows });
         });
 
         // POST /api/devices/{serial}/rotate-ip
-        grp.MapPost("/{serial}/rotate-ip", async (string serial, DeviceActorSupervisor supervisor) =>
+        grp.MapPost("/{serial}/rotate-ip", async (
+            string serial,
+            DeviceActorSupervisor supervisor,
+            PcUsbNetworkCoordinator coordinator,
+            CancellationToken ct) =>
         {
-            bool ok = await supervisor.SendAsync(serial, new ActorMessage.TriggerIpRotation());
-            return ok ? Results.Accepted() : Results.NotFound();
+            if (!supervisor.TryGet(serial, out _)) return Results.NotFound();
+            var rotRes = await coordinator.ApplyAndVerifyDeviceNetworkAsync(
+                serial, requestedMode: "pc-proxy", forceRotate: true, ct);
+            return Results.Accepted($"/api/devices/{serial}", rotRes);
         });
 
         // POST /api/devices/{serial}/reset-circuit-breaker
@@ -398,7 +404,7 @@ public static class DeviceEndpoints
 
             await adb.PushFileAsync(serial, ms.GetBuffer().AsMemory(0, (int)ms.Length), remoteApk, 0x1A4, ct);
             string installOut = await adb.ShellCommandAsync(
-                serial, $"pm install -r -g {remoteApk}; rm -f {remoteApk}", ct);
+                serial, $"input keyevent 224; wm dismiss-keyguard; pm install -r -g {remoteApk}; rm -f {remoteApk}", ct);
 
             bool ok = installOut.Contains("Success", StringComparison.OrdinalIgnoreCase);
             return ok
@@ -407,9 +413,20 @@ public static class DeviceEndpoints
         }).DisableAntiforgery();
 
         // POST /api/devices/broadcast/rotate-ip — Xoay IP tất cả thiết bị
-        grp.MapPost("/broadcast/rotate-ip", async (DeviceActorSupervisor supervisor) =>
+        grp.MapPost("/broadcast/rotate-ip", (
+            DeviceActorSupervisor supervisor,
+            PcUsbNetworkCoordinator coordinator) =>
         {
-            await supervisor.BroadcastAsync(new ActorMessage.TriggerIpRotation());
+            var serials = supervisor.GetAllSnapshots().Select(s => s.Serial).ToArray();
+            foreach (string s in serials)
+            {
+                string copy = s;
+                _ = Task.Run(async () =>
+                {
+                    try { await coordinator.ApplyAndVerifyDeviceNetworkAsync(copy, "pc-proxy", forceRotate: true, CancellationToken.None); }
+                    catch { }
+                });
+            }
             return Results.Accepted();
         });
     }

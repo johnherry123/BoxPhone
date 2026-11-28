@@ -1,6 +1,6 @@
 /* =========================================================================
-   BoxPhone Studio — Modern Commercial CloudPhone / BoxPhone Controller UI
-   Inspired by Laixi, MaxCloudPhone, XCloudPhone & GeeLark
+   BoxPhone Studio — Ant Design v5 Enterprise Design System (Light + Dark)
+   Clean, high-legibility layout inspired by Ant Design Pro 5.x
    ========================================================================= */
 
 *,
@@ -12,38 +12,105 @@
 }
 
 :root {
-  --bg-canvas: #09090b;
-  /* Zinc 950 */
-  --bg-sidebar: #111115;
-  /* Sleek dark rail */
-  --bg-surface: #16161c;
-  --bg-elevated: #1e1e26;
-  --bg-hover: #272732;
-  --border: rgba(255, 255, 255, 0.075);
-  --border-hi: rgba(255, 255, 255, 0.15);
+  /* Ant Design v5 Official Light Algorithm Tokens */
+  --bg-canvas: #f5f7fa;
+  --bg-sidebar: #ffffff;
+  --bg-surface: #ffffff;
+  --bg-elevated: #fafafa;
+  --bg-hover: #f5f5f5;
+  --bg-table-head: #fafafa;
+  --bg-segmented: #f0f2f5;
 
-  --text-pri: #f4f4f5;
-  --text-sec: #a1a1aa;
-  --text-mute: #71717a;
+  --border: #f0f0f0;
+  --border-hi: #d9d9d9;
 
-  --primary: #6366f1;
-  /* Modern SaaS Indigo */
-  --primary-hi: #818cf8;
-  --primary-soft: rgba(99, 102, 241, 0.15);
+  --text-pri: rgba(0, 0, 0, 0.88);
+  --text-sec: rgba(0, 0, 0, 0.65);
+  --text-mute: rgba(0, 0, 0, 0.45);
 
-  --emerald: #10b981;
-  --emerald-soft: rgba(16, 185, 129, 0.14);
-  --amber: #f59e0b;
-  --danger: #ef4444;
+  /* AntD v5 Daybreak Blue (#1677ff) */
+  --primary: #1677ff;
+  --primary-hi: #4096ff;
+  --primary-active: #0958d9;
+  --primary-soft: #e6f4ff;
+  --primary-border: #91caff;
+  --primary-text: #0958d9;
+
+  /* AntD v5 Polar Green (#52c41a) */
+  --emerald: #52c41a;
+  --emerald-text: #389e0d;
+  --emerald-soft: #f6ffed;
+  --emerald-border: #b7eb8f;
+
+  /* AntD v5 Calendula Gold (#faad14) */
+  --amber: #faad14;
+  --amber-text: #d48806;
+  --amber-soft: #fffbe6;
+  --amber-border: #ffe58f;
+
+  /* AntD v5 Dust Red (#ff4d4f) */
+  --danger: #ff4d4f;
+  --danger-text: #cf1322;
+  --danger-soft: #fff2f0;
+  --danger-border: #ffccc7;
+
+  --shadow-card: 0 1px 2px 0 rgba(0, 0, 0, 0.03), 0 1px 6px -1px rgba(0, 0, 0, 0.02), 0 2px 4px 0 rgba(0, 0, 0, 0.02);
+  --shadow-pop: 0 6px 16px 0 rgba(0, 0, 0, 0.08), 0 3px 6px -4px rgba(0, 0, 0, 0.12), 0 9px 28px 8px rgba(0, 0, 0, 0.05);
+  --shadow-modal: 0 12px 32px 4px rgba(0, 0, 0, 0.12), 0 4px 12px rgba(0, 0, 0, 0.08);
+  --focus-ring: 0 0 0 2px rgba(5, 145, 255, 0.14);
 
   --phone-width: 270px;
-  /* Dynamically controlled by slider! */
-  --radius-xs: 6px;
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
-  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --font-mono: 'JetBrains Mono', 'Consolas', monospace;
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Inter', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+}
+
+/* Ant Design v5 Dark Algorithm Tokens (Optional Toggle) */
+html.dark {
+  --bg-canvas: #0a0c10;
+  --bg-sidebar: #141414;
+  --bg-surface: #141414;
+  --bg-elevated: #1f1f1f;
+  --bg-hover: #262626;
+  --bg-table-head: #1d1d1d;
+  --bg-segmented: #1f1f1f;
+
+  --border: #303030;
+  --border-hi: #424242;
+
+  --text-pri: rgba(255, 255, 255, 0.88);
+  --text-sec: rgba(255, 255, 255, 0.65);
+  --text-mute: rgba(255, 255, 255, 0.45);
+
+  --primary: #1668dc;
+  --primary-hi: #3c89e8;
+  --primary-active: #1554ad;
+  --primary-soft: rgba(22, 104, 220, 0.18);
+  --primary-border: #15417e;
+  --primary-text: #65b7f3;
+
+  --emerald: #49aa19;
+  --emerald-text: #73d13d;
+  --emerald-soft: rgba(73, 170, 25, 0.16);
+  --emerald-border: #274916;
+
+  --amber: #d89614;
+  --amber-text: #ffc53d;
+  --amber-soft: rgba(216, 150, 20, 0.16);
+  --amber-border: #594214;
+
+  --danger: #dc4446;
+  --danger-text: #ff7875;
+  --danger-soft: rgba(220, 68, 70, 0.16);
+  --danger-border: #58181c;
+
+  --shadow-card: 0 1px 2px 0 rgba(0, 0, 0, 0.4), 0 2px 6px 0 rgba(0, 0, 0, 0.3);
+  --shadow-pop: 0 6px 16px 0 rgba(0, 0, 0, 0.55), 0 3px 6px -4px rgba(0, 0, 0, 0.45);
+  --shadow-modal: 0 16px 48px rgba(0, 0, 0, 0.72);
+  --focus-ring: 0 0 0 2px rgba(22, 104, 220, 0.28);
 }
 
 html,
@@ -52,8 +119,8 @@ body {
   font-family: var(--font-sans);
   background: var(--bg-canvas);
   color: var(--text-pri);
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: 14px;
+  line-height: 1.5714;
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
 }
@@ -74,8 +141,8 @@ textarea {
 }
 
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
 }
 
 ::-webkit-scrollbar-track {
@@ -83,73 +150,82 @@ textarea {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.14);
+  background: rgba(128, 128, 128, 0.28);
   border-radius: 99px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.25);
+  background: rgba(128, 128, 128, 0.45);
 }
 
-/* ── Login Screen ────────────────────────────────────────────────────── */
+/* ── Ant Design Pro Login Screen ──────────────────────────────────────── */
 .login-screen {
   position: fixed;
   inset: 0;
   display: grid;
   place-items: center;
-  background: radial-gradient(circle at 50% 0%, #19192b 0%, var(--bg-canvas) 65%);
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(22, 119, 255, 0.1) 0%, transparent 60%),
+    var(--bg-canvas);
   z-index: 1000;
+  padding: 16px;
 }
 
 .login-card {
   background: var(--bg-surface);
-  border: 1px solid var(--border-hi);
+  border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   padding: 36px 32px;
-  width: 380px;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+  width: 400px;
+  max-width: 100%;
+  box-shadow: var(--shadow-pop);
 }
 
 .brand-mark {
   width: 34px;
   height: 34px;
-  border-radius: 9px;
-  background: linear-gradient(135deg, #6366f1, #4f46e5);
+  border-radius: 8px;
+  background: var(--primary);
   color: #fff;
   display: grid;
   place-items: center;
   flex-shrink: 0;
-  box-shadow: 0 4px 14px rgba(99, 102, 241, 0.35);
+  box-shadow: 0 2px 6px rgba(22, 119, 255, 0.28);
 }
 
 .brand-mark-lg {
   width: 48px;
   height: 48px;
-  border-radius: 13px;
-  margin: 0 auto 16px;
+  border-radius: 12px;
+  margin: 0 auto 14px;
 }
 
 .login-title {
   text-align: center;
-  font-size: 20px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--text-pri);
+  letter-spacing: -0.01em;
 }
 
 .login-subtitle {
   text-align: center;
   color: var(--text-sec);
-  font-size: 12.5px;
+  font-size: 13.5px;
   margin: 6px 0 24px;
 }
 
 .login-error {
-  color: var(--danger);
-  font-size: 12px;
-  margin-top: 8px;
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-border);
+  color: var(--danger-text);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  font-size: 13px;
+  margin-top: 10px;
 }
 
-/* ── Workspace Split Layout ──────────────────────────────────────────── */
+/* ── Ant Design Pro Layout (Sider + Stage) ───────────────────────────── */
 .workspace {
   display: flex;
   width: 100vw;
@@ -157,43 +233,45 @@ textarea {
   overflow: hidden;
 }
 
-/* ── Left Sidebar ────────────────────────────────────────────────────── */
 .sidebar {
-  width: 236px;
+  width: 244px;
   flex-shrink: 0;
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  padding: 14px 12px;
+  padding: 14px 10px;
   user-select: none;
+  box-shadow: 1px 0 3px rgba(0, 0, 0, 0.02);
+  z-index: 10;
 }
 
 .sidebar-brand {
   display: flex;
   align-items: center;
   gap: 11px;
-  padding: 4px 6px 16px;
+  padding: 4px 10px 14px;
   border-bottom: 1px solid var(--border);
 }
 
 .brand-meta {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .brand-name {
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-pri);
+  letter-spacing: -0.01em;
 }
 
 .conn-badge {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-size: 11px;
+  gap: 6px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--text-sec);
 }
@@ -207,7 +285,7 @@ textarea {
 
 .conn-online .conn-dot {
   background: var(--emerald);
-  box-shadow: 0 0 8px var(--emerald);
+  box-shadow: 0 0 0 3px var(--emerald-soft);
 }
 
 .conn-offline .conn-dot {
@@ -215,54 +293,55 @@ textarea {
 }
 
 .sidebar-section-label {
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  font-size: 11.5px;
+  font-weight: 600;
   color: var(--text-mute);
-  padding: 16px 8px 6px;
+  padding: 16px 12px 6px;
 }
 
+/* Ant Design v5 Menu Items */
 .sidebar-nav {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .nav-item {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 9px 10px;
-  border-radius: var(--radius-sm);
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
   color: var(--text-sec);
   font-weight: 500;
-  font-size: 13px;
-  transition: all 120ms ease;
+  font-size: 13.5px;
+  transition: background 0.16s ease, color 0.16s ease;
   text-align: left;
 }
 
 .nav-item:hover {
-  background: var(--bg-elevated);
+  background: var(--bg-hover);
   color: var(--text-pri);
 }
 
 .nav-item.active {
   background: var(--primary-soft);
-  color: #fff;
+  color: var(--primary);
   font-weight: 600;
 }
 
 .nav-item.active svg {
-  stroke: var(--primary-hi);
+  stroke: var(--primary);
 }
 
 .nav-count {
   margin-left: auto;
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--text-pri);
+  background: var(--bg-segmented);
+  color: var(--text-sec);
   font-family: var(--font-mono);
-  font-size: 11px;
-  padding: 1px 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 1px 8px;
   border-radius: 99px;
 }
 
@@ -275,13 +354,13 @@ textarea {
   flex: 1;
 }
 
-/* Multi-Device Sync Widget */
+/* Multi-Device Sync Card (ant-card small) */
 .sync-card {
-  background: var(--bg-surface);
+  background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   padding: 12px;
-  margin-bottom: 10px;
+  margin: 0 2px 10px;
 }
 
 .sync-card-top {
@@ -293,29 +372,31 @@ textarea {
 
 .sync-card-title {
   font-weight: 600;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--text-pri);
 }
 
 .sync-card-sub {
-  font-size: 11px;
-  color: var(--text-mute);
-  margin-top: 2px;
+  font-size: 12px;
+  color: var(--primary-text);
+  font-weight: 500;
+  margin-top: 1px;
 }
 
 .sync-card-hint {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-sec);
-  margin-top: 9px;
-  padding-top: 9px;
+  margin-top: 8px;
+  padding-top: 8px;
   border-top: 1px solid var(--border);
-  line-height: 1.45;
+  line-height: 1.5;
 }
 
+/* Ant Design v5 Switch */
 .switch {
   position: relative;
-  width: 38px;
-  height: 21px;
+  width: 40px;
+  height: 22px;
   flex-shrink: 0;
   display: inline-block;
   cursor: pointer;
@@ -330,37 +411,39 @@ textarea {
 .switch-slider {
   position: absolute;
   inset: 0;
-  background: #272730;
+  background: rgba(0, 0, 0, 0.25);
   border-radius: 99px;
-  border: 1px solid var(--border-hi);
-  transition: 160ms;
+  transition: background 0.2s ease;
+}
+
+html.dark .switch-slider {
+  background: rgba(255, 255, 255, 0.25);
 }
 
 .switch-slider::before {
   content: "";
   position: absolute;
-  width: 15px;
-  height: 15px;
+  width: 18px;
+  height: 18px;
   left: 2px;
   top: 2px;
-  background: #a1a1aa;
+  background: #ffffff;
   border-radius: 50%;
-  transition: 160ms;
+  box-shadow: 0 2px 4px rgba(0, 35, 11, 0.2);
+  transition: transform 0.2s ease;
 }
 
-.switch input:checked+.switch-slider {
+.switch input:checked + .switch-slider {
   background: var(--primary);
-  border-color: var(--primary);
 }
 
-.switch input:checked+.switch-slider::before {
-  transform: translateX(17px);
-  background: #fff;
+.switch input:checked + .switch-slider::before {
+  transform: translateX(18px);
 }
 
 .sidebar-footer {
   border-top: 1px solid var(--border);
-  padding-top: 10px;
+  padding-top: 8px;
 }
 
 .sidebar-util-btn {
@@ -368,18 +451,19 @@ textarea {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 10px;
+  padding: 8px 12px;
   border-radius: var(--radius-sm);
-  color: var(--text-mute);
-  font-size: 12px;
+  color: var(--text-sec);
+  font-size: 13px;
+  transition: all 0.15s ease;
 }
 
 .sidebar-util-btn:hover {
-  background: var(--bg-elevated);
-  color: var(--text-pri);
+  background: var(--bg-hover);
+  color: var(--danger-text);
 }
 
-/* ── Main Stage & Top Command Bar ────────────────────────────────────── */
+/* ── Main Stage & Ant Design Header Toolbar ──────────────────────────── */
 .stage {
   flex: 1;
   display: flex;
@@ -389,14 +473,15 @@ textarea {
 }
 
 .CommandBar {
-  min-height: 54px;
+  min-height: 56px;
   flex-shrink: 0;
-  background: var(--bg-sidebar);
+  background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.02);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 16px;
+  padding: 8px 18px;
   gap: 10px;
   user-select: none;
   flex-wrap: wrap;
@@ -407,53 +492,59 @@ textarea {
 .cmd-right {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
 }
 
 .cmd-center {
   flex-wrap: wrap;
 }
 
+/* Ant Design Primary Button (.scan-btn) */
 .scan-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  background: var(--primary-soft);
-  border: 1px solid rgba(99, 102, 241, 0.4);
-  color: #fff;
-  font-size: 12px;
-  font-weight: 600;
-  padding: 6px 11px;
+  height: 32px;
+  background: var(--primary);
+  border: 1px solid var(--primary);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 0 12px;
   border-radius: var(--radius-sm);
-  transition: all 140ms ease;
+  box-shadow: 0 2px 0 rgba(5, 145, 255, 0.1);
+  transition: all 0.18s ease;
   white-space: nowrap;
 }
 
 .scan-btn:hover {
-  background: var(--primary);
-  border-color: var(--primary);
+  background: var(--primary-hi);
+  border-color: var(--primary-hi);
 }
 
 .scan-btn.scanning .scan-icon {
-  animation: spin 0.7s linear infinite;
+  animation: spin 0.75s linear infinite;
 }
 
+/* Ant Design Segmented (.mode-seg) */
 .mode-seg {
   display: inline-flex;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-hi);
+  background: var(--bg-segmented);
   border-radius: var(--radius-sm);
   padding: 2px;
   gap: 2px;
+  height: 32px;
+  align-items: center;
 }
 
 .mode-seg-btn {
-  font-size: 11.5px;
-  font-weight: 600;
+  height: 28px;
+  font-size: 12.5px;
+  font-weight: 500;
   color: var(--text-sec);
-  padding: 4px 10px;
-  border-radius: 6px;
-  transition: all 120ms ease;
+  padding: 0 10px;
+  border-radius: var(--radius-xs);
+  transition: all 0.18s ease;
   white-space: nowrap;
 }
 
@@ -462,17 +553,19 @@ textarea {
 }
 
 .mode-seg-btn.active {
-  background: var(--primary);
-  color: #fff;
-  box-shadow: 0 2px 8px rgba(99, 102, 241, 0.35);
+  background: var(--bg-surface);
+  color: var(--primary);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 1px 3px rgba(0, 0, 0, 0.04);
 }
 
+/* Ant Design Warning Banner (ant-alert-warning) */
 .pending-banner {
-  background: rgba(245, 158, 11, 0.14);
-  border-bottom: 1px solid rgba(245, 158, 11, 0.38);
-  color: #fcd34d;
-  padding: 8px 18px;
-  font-size: 12.5px;
+  background: var(--amber-soft);
+  border-bottom: 1px solid var(--amber-border);
+  color: var(--amber-text);
+  padding: 9px 20px;
+  font-size: 13px;
   font-weight: 500;
   display: flex;
   align-items: center;
@@ -483,33 +576,51 @@ textarea {
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  height: 32px;
   background: var(--bg-surface);
-  border: 1px solid var(--border);
-  padding: 6px 11px;
+  border: 1px solid var(--border-hi);
+  padding: 0 11px;
   border-radius: var(--radius-sm);
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 13px;
+  color: var(--text-pri);
   cursor: pointer;
   white-space: nowrap;
+  transition: border-color 0.16s ease;
+}
+
+.select-all-pill:hover {
+  border-color: var(--primary-hi);
 }
 
 .select-all-pill input {
   accent-color: var(--primary);
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
   cursor: pointer;
 }
 
+/* Ant Design Input Search */
 .search-box {
   display: flex;
   align-items: center;
   gap: 7px;
+  height: 32px;
   background: var(--bg-surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-hi);
   border-radius: var(--radius-sm);
-  padding: 6px 10px;
-  width: 190px;
+  padding: 0 10px;
+  width: 185px;
   color: var(--text-mute);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.search-box:hover {
+  border-color: var(--primary-hi);
+}
+
+.search-box:focus-within {
+  border-color: var(--primary);
+  box-shadow: var(--focus-ring);
 }
 
 .search-box input {
@@ -517,65 +628,105 @@ textarea {
   border: none;
   outline: none;
   width: 100%;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-pri);
 }
 
+/* Ant Design Default Action Buttons (.batch-btn) */
 .batch-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  height: 32px;
   background: var(--bg-surface);
-  border: 1px solid var(--border);
-  padding: 6px 11px;
+  border: 1px solid var(--border-hi);
+  padding: 0 11px;
   border-radius: var(--radius-sm);
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 13px;
+  font-weight: 400;
   color: var(--text-pri);
-  transition: all 120ms ease;
+  transition: all 0.16s ease;
   white-space: nowrap;
 }
 
 .batch-btn svg {
   color: var(--text-sec);
-  transition: color 120ms;
+  transition: color 0.16s ease;
 }
 
 .batch-btn:hover {
-  background: var(--bg-hover);
-  border-color: var(--border-hi);
+  border-color: var(--primary-hi);
+  color: var(--primary);
 }
 
 .batch-btn:hover svg {
-  color: var(--primary-hi);
+  color: var(--primary);
 }
 
 .batch-btn:active {
   transform: translateY(1px);
 }
 
+.batch-btn-reset {
+  background: var(--emerald-soft) !important;
+  border-color: var(--emerald-border) !important;
+  color: var(--emerald-text) !important;
+  font-weight: 500;
+}
+
+.batch-btn-reset svg {
+  color: var(--emerald-text) !important;
+}
+
+.batch-btn-reset:hover {
+  border-color: var(--emerald) !important;
+  background: var(--emerald-soft) !important;
+}
+
 .size-slider-wrap {
   display: flex;
   align-items: center;
   gap: 8px;
+  height: 32px;
   background: var(--bg-surface);
-  border: 1px solid var(--border);
-  padding: 5px 11px;
+  border: 1px solid var(--border-hi);
+  padding: 0 10px;
   border-radius: var(--radius-sm);
   color: var(--text-sec);
 }
 
 #phone-size-slider {
-  width: 96px;
+  width: 88px;
   accent-color: var(--primary);
   cursor: pointer;
+}
+
+.theme-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hi);
+  background: var(--bg-surface);
+  color: var(--text-sec);
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: all 0.16s ease;
+  white-space: nowrap;
+}
+
+.theme-btn:hover {
+  border-color: var(--primary-hi);
+  color: var(--primary);
 }
 
 /* ── View Panes ──────────────────────────────────────────────────────── */
 .view-pane {
   flex: 1;
   overflow-y: auto;
-  padding: 18px 20px;
+  padding: 20px 22px;
   display: none;
 }
 
@@ -583,48 +734,54 @@ textarea {
   display: block;
 }
 
-/* ── PHONE SCREEN WALL (Laixi / QtScrcpy Aesthetic!) ─────────────────── */
+/* ── PHONE SCREEN WALL (Ant Design Card Frame + Crisp Screen) ────────── */
 .phone-wall {
   display: flex;
   flex-wrap: wrap;
-  gap: 18px;
+  gap: 20px;
   align-items: flex-start;
 }
 
 .phone-unit {
   display: inline-flex;
   align-items: stretch;
-  gap: 5px;
-  transition: transform 120ms ease;
+  gap: 6px;
+  transition: transform 0.16s ease;
 }
 
 .phone-bezel {
   width: var(--phone-width);
-  background: #141418;
-  border: 1.5px solid rgba(255, 255, 255, 0.12);
-  border-radius: 16px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hi);
+  border-radius: var(--radius-lg);
   overflow: hidden;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--shadow-card);
   display: flex;
   flex-direction: column;
-  transition: border-color 140ms ease, box-shadow 140ms ease;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
 }
 
 .phone-unit:hover .phone-bezel {
-  border-color: rgba(255, 255, 255, 0.24);
+  border-color: var(--primary-hi);
+  box-shadow: var(--shadow-pop);
 }
 
 .phone-unit.is-synced .phone-bezel {
   border-color: var(--primary);
-  box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.35), 0 14px 36px rgba(0, 0, 0, 0.65);
+  box-shadow: 0 0 0 2px var(--primary-soft), var(--shadow-pop);
+}
+
+.phone-unit.is-ready-session .phone-bezel {
+  border-color: var(--emerald);
+  box-shadow: 0 0 0 2px var(--emerald-soft), var(--shadow-pop);
 }
 
 /* Top Bezel Bar */
 .phone-top-bar {
-  height: 29px;
-  padding: 0 9px;
-  background: #18181f;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  height: 34px;
+  padding: 0 10px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
   gap: 6px;
@@ -637,24 +794,26 @@ textarea {
 }
 
 .card-checkbox {
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
   accent-color: var(--primary);
   cursor: pointer;
 }
 
 .phone-index {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
-  color: var(--primary-hi);
+  color: var(--primary);
   background: var(--primary-soft);
-  padding: 1px 5px;
-  border-radius: 4px;
+  border: 1px solid var(--primary-border);
+  padding: 0 5px;
+  border-radius: var(--radius-xs);
+  line-height: 18px;
 }
 
 .phone-title {
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--text-pri);
   flex: 1;
@@ -665,46 +824,58 @@ textarea {
 }
 
 .phone-title:hover {
-  color: var(--primary-hi);
+  color: var(--primary);
+}
+
+.ready-session-pill {
+  background: var(--emerald-soft);
+  border: 1px solid var(--emerald-border);
+  color: var(--emerald-text);
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 6px;
+  border-radius: var(--radius-xs);
+  line-height: 18px;
+  white-space: nowrap;
 }
 
 .sync-pill {
-  font-size: 9px;
-  font-weight: 700;
-  padding: 1px 5px;
-  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 6px;
+  border-radius: var(--radius-xs);
+  line-height: 18px;
   background: var(--primary);
   color: #fff;
-  letter-spacing: 0.04em;
 }
 
 .live-dot {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--emerald);
-  box-shadow: 0 0 6px var(--emerald);
+  box-shadow: 0 0 0 2px var(--emerald-soft);
   flex-shrink: 0;
 }
 
-/* USB Network Status Strip right below Top Bezel */
+/* USB Network Status Strip */
 .phone-net-strip {
-  height: 22px;
-  padding: 0 8px;
-  background: #121218;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  height: 26px;
+  padding: 0 10px;
+  background: var(--emerald-soft);
+  border-bottom: 1px solid var(--emerald-border);
   display: flex;
   align-items: center;
-  gap: 5px;
-  font-size: 10.5px;
-  color: var(--text-sec);
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--emerald-text);
   cursor: pointer;
   user-select: none;
+  transition: filter 0.14s ease;
 }
 
 .phone-net-strip:hover {
-  background: #1c1c26;
-  color: #fff;
+  filter: brightness(0.97);
 }
 
 .net-strip-dot {
@@ -716,13 +887,13 @@ textarea {
 }
 
 .phone-net-strip.is-locked {
-  background: rgba(245, 158, 11, 0.12);
-  color: #fcd34d;
+  background: var(--amber-soft);
+  border-bottom-color: var(--amber-border);
+  color: var(--amber-text);
 }
 
 .phone-net-strip.is-locked .net-strip-dot {
   background: var(--amber);
-  box-shadow: 0 0 6px var(--amber);
 }
 
 .net-strip-text {
@@ -731,14 +902,16 @@ textarea {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 11px;
+  font-weight: 500;
 }
 
 .net-strip-rotate {
-  font-size: 12px;
-  color: var(--primary-hi);
-  padding: 0 4px;
-  border-radius: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--primary);
+  padding: 0 5px;
+  border-radius: var(--radius-xs);
 }
 
 .net-strip-rotate:hover {
@@ -746,29 +919,140 @@ textarea {
   color: #fff;
 }
 
-.floating-net-pop .card-proxy-select {
-  width: 100%;
-  font-size: 11px;
-  padding: 5px 7px;
-  margin-bottom: 3px;
-  background: #0d0d12;
+/* Inline Shopee Account Quick-Bind & B5 Reset Strip */
+.phone-session-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
+}
+
+.card-account-form {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+}
+
+.card-account-input {
+  flex: 1;
+  min-width: 0;
+  height: 25px;
+  padding: 0 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-hi);
+  background: var(--bg-surface);
+  color: var(--text-pri);
+  font-size: 11.5px;
+}
+
+.card-account-input:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: var(--focus-ring);
+}
+
+.card-account-save {
+  height: 25px;
+  padding: 0 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--primary-border);
+  background: var(--primary-soft);
+  color: var(--primary-text);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.card-account-save:hover {
+  background: var(--primary);
+  border-color: var(--primary);
   color: #fff;
-  border: 1px solid rgba(99, 102, 241, 0.45);
-  border-radius: 5px;
 }
 
-.net-pop-highlight {
-  border: 1px solid rgba(99, 102, 241, 0.45);
-  color: var(--primary-hi) !important;
+.card-reset-session-btn {
+  width: 100%;
+  height: 26px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-hi);
+  background: var(--bg-surface);
+  color: var(--text-pri);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.card-reset-session-btn:hover:not(:disabled) {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.card-reset-session-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.card-reset-progress {
+  padding: 6px 8px;
+  background: var(--primary-soft);
+  border-bottom: 1px solid var(--primary-border);
+}
+
+.card-reset-progress-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  margin-bottom: 4px;
+}
+
+.card-reset-step-badge {
+  font-family: var(--font-mono);
   font-weight: 600;
+  color: var(--primary-text);
+  white-space: nowrap;
 }
 
-/* Edge-to-Edge Live Screen */
+.card-reset-step-text {
+  color: var(--text-sec);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-reset-track {
+  height: 5px;
+  width: 100%;
+  background: rgba(0, 0, 0, 0.08);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.card-reset-fill {
+  height: 100%;
+  background: var(--primary);
+  border-radius: 999px;
+  transition: width 220ms ease;
+}
+
+.card-reset-fill.is-completed {
+  background: var(--emerald);
+}
+
+.card-reset-fill.is-failed {
+  background: var(--danger);
+}
+
+/* Live H.264 OLED Screen */
 .canvas-wrap {
   position: relative;
   width: 100%;
   aspect-ratio: 498 / 1080;
-  background: #050507;
+  background: #0b0f17;
   overflow: hidden;
 }
 
@@ -790,11 +1074,10 @@ textarea {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  background: rgba(9, 9, 11, 0.72);
-  color: var(--text-sec);
-  font-size: 11.5px;
+  background: rgba(11, 15, 23, 0.78);
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 12px;
   pointer-events: none !important;
-  /* Never block touches! */
   transition: opacity 150ms ease;
 }
 
@@ -805,51 +1088,51 @@ textarea {
 .overlay-spinner {
   width: 22px;
   height: 22px;
-  border: 2px solid rgba(255, 255, 255, 0.12);
-  border-top-color: var(--primary-hi);
+  border: 2px solid rgba(255, 255, 255, 0.2);
+  border-top-color: #4096ff;
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
 }
 
-/* Floating Glass Quick-Type & Network Popovers inside Screen */
+/* Floating Popovers inside Screen (Ant Design Popover Card) */
 .floating-type-bar {
   position: absolute;
   left: 8px;
   right: 8px;
   bottom: 8px;
-  background: rgba(20, 20, 28, 0.92);
-  backdrop-filter: blur(10px);
+  background: var(--bg-surface);
   border: 1px solid var(--border-hi);
-  border-radius: var(--radius-sm);
-  padding: 5px;
+  border-radius: var(--radius-md);
+  padding: 6px;
   display: flex;
-  gap: 5px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+  gap: 6px;
+  box-shadow: var(--shadow-pop);
 }
 
 .quick-text-input {
   flex: 1;
   min-width: 0;
-  background: rgba(0, 0, 0, 0.4);
-  border: 1px solid var(--border);
-  border-radius: 5px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hi);
+  border-radius: var(--radius-xs);
   padding: 5px 8px;
-  font-size: 12px;
-  color: #fff;
+  font-size: 12.5px;
+  color: var(--text-pri);
   outline: none;
 }
 
 .quick-text-input:focus {
-  border-color: var(--primary-hi);
+  border-color: var(--primary);
+  box-shadow: var(--focus-ring);
 }
 
 .floating-send-btn {
   background: var(--primary);
   color: #fff;
-  font-size: 11px;
-  font-weight: 600;
-  padding: 0 10px;
-  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 0 12px;
+  border-radius: var(--radius-xs);
 }
 
 .floating-net-pop {
@@ -857,51 +1140,70 @@ textarea {
   left: 8px;
   right: 8px;
   bottom: 8px;
-  background: rgba(20, 20, 28, 0.95);
-  backdrop-filter: blur(12px);
+  background: var(--bg-surface);
   border: 1px solid var(--border-hi);
   border-radius: var(--radius-md);
-  padding: 10px;
+  padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.75);
+  gap: 6px;
+  box-shadow: var(--shadow-pop);
+  z-index: 20;
 }
 
 .net-pop-title {
-  font-size: 10.5px;
-  font-weight: 700;
+  font-size: 11.5px;
+  font-weight: 600;
   color: var(--text-mute);
-  text-transform: uppercase;
 }
 
 .net-pop-current {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
-  color: var(--emerald);
-  margin-bottom: 4px;
+  color: var(--emerald-text);
+  margin-bottom: 2px;
+}
+
+.floating-net-pop .card-proxy-select {
+  width: 100%;
+  font-size: 12px;
+  padding: 6px 8px;
+  margin-bottom: 2px;
+  background: var(--bg-surface);
+  color: var(--text-pri);
+  border: 1px solid var(--border-hi);
+  border-radius: var(--radius-sm);
 }
 
 .net-pop-item {
   text-align: left;
-  font-size: 11.5px;
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.05);
+  font-size: 12.5px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
   color: var(--text-pri);
-  transition: background 120ms;
+  transition: all 0.14s ease;
 }
 
 .net-pop-item:hover {
-  background: var(--primary);
-  color: #fff;
+  background: var(--primary-soft);
+  border-color: var(--primary-border);
+  color: var(--primary);
 }
 
-/* Authentic Android Bottom 3-Button Chin */
+.net-pop-highlight {
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-border);
+  color: var(--primary-text) !important;
+  font-weight: 500;
+}
+
+/* Android Bottom 3-Button Chin */
 .phone-chin {
-  height: 32px;
-  background: #14141a;
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  height: 34px;
+  background: var(--bg-surface);
+  border-top: 1px solid var(--border);
   display: grid;
   grid-template-columns: repeat(3, 1fr);
 }
@@ -910,67 +1212,65 @@ textarea {
   display: grid;
   place-items: center;
   color: var(--text-sec);
-  transition: background 120ms, color 120ms;
+  transition: background 0.14s ease, color 0.14s ease;
 }
 
 .chin-btn:hover {
-  background: rgba(255, 255, 255, 0.06);
-  color: #fff;
+  background: var(--bg-hover);
+  color: var(--primary);
 }
 
 .chin-btn:active {
   background: var(--primary-soft);
-  color: var(--primary-hi);
+  color: var(--primary);
 }
 
-/* Docked Vertical Right-Side Emulator Rail */
+/* Right-Side Quick Tool Rail */
 .phone-side-rail {
-  width: 30px;
+  width: 32px;
   background: var(--bg-surface);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   padding: 5px 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 3px;
   align-self: flex-start;
-  margin-top: 26px;
-  opacity: 0.78;
-  transition: opacity 140ms ease, border-color 140ms ease;
+  margin-top: 34px;
+  box-shadow: var(--shadow-card);
+  transition: border-color 0.15s ease;
 }
 
 .phone-unit:hover .phone-side-rail {
-  opacity: 1;
   border-color: var(--border-hi);
 }
 
 .rail-btn {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-sm);
   display: grid;
   place-items: center;
   color: var(--text-sec);
-  transition: background 120ms, color 120ms;
+  transition: background 0.14s ease, color 0.14s ease;
 }
 
 .rail-btn:hover {
-  background: var(--bg-hover);
-  color: #fff;
+  background: var(--primary-soft);
+  color: var(--primary);
 }
 
 .rail-btn.active {
-  background: var(--primary-soft);
-  color: var(--primary-hi);
+  background: var(--primary);
+  color: #fff;
 }
 
-/* ── Big Screen Studio Modal ─────────────────────────────────────────── */
+/* ── Ant Design Modals (ant-modal) ───────────────────────────────────── */
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.78);
-  backdrop-filter: blur(5px);
+  background: rgba(0, 0, 0, 0.45);
   display: grid;
   place-items: center;
   z-index: 950;
@@ -979,15 +1279,15 @@ textarea {
 
 .studio-dialog {
   background: var(--bg-surface);
-  border: 1px solid var(--border-hi);
+  border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  padding: 20px;
+  padding: 22px;
   display: flex;
   gap: 24px;
-  max-width: 900px;
+  max-width: 920px;
   width: 100%;
   max-height: 94vh;
-  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.8);
+  box-shadow: var(--shadow-modal);
 }
 
 .studio-phone-col {
@@ -1019,109 +1319,114 @@ textarea {
   justify-content: space-between;
   align-items: flex-start;
   gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
 }
 
 .studio-title {
   font-size: 17px;
-  font-weight: 700;
+  font-weight: 600;
+  color: var(--text-pri);
 }
 
 .studio-sub {
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--text-sec);
   margin-top: 2px;
 }
 
 .deck-group {
-  background: var(--bg-sidebar);
+  background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  padding: 13px;
+  padding: 14px;
 }
 
 .deck-label {
-  font-size: 10.5px;
-  font-weight: 700;
-  color: var(--text-mute);
-  letter-spacing: 0.06em;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-sec);
   margin-bottom: 9px;
 }
 
 .app-Tiles {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 7px;
+  gap: 8px;
 }
 
 .app-tile {
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hi);
   border-radius: var(--radius-sm);
   padding: 8px 10px;
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 500;
   color: var(--text-pri);
-  transition: all 120ms;
+  transition: all 0.16s ease;
   text-align: center;
 }
 
 .app-tile:hover {
-  background: var(--primary);
   border-color: var(--primary);
-  color: #fff;
+  color: var(--primary);
+  background: var(--primary-soft);
 }
 
-/* ── Dialogs, Surface Cards, Tables & Buttons ────────────────────────── */
+/* ── Ant Design Cards, Tables, Forms & Buttons ───────────────────────── */
 .dialog-box {
   background: var(--bg-surface);
-  border: 1px solid var(--border-hi);
+  border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  padding: 22px;
-  width: 460px;
+  padding: 24px;
+  width: 480px;
   max-width: 95vw;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.75);
+  box-shadow: var(--shadow-modal);
 }
 
 .dialog-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 6px;
+  margin-bottom: 8px;
 }
 
 .dialog-header h3 {
-  font-size: 15px;
-  font-weight: 700;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-pri);
 }
 
 .dialog-sub {
-  font-size: 12.5px;
+  font-size: 13.5px;
   color: var(--text-sec);
 }
 
 .icon-close {
   width: 28px;
   height: 28px;
-  border-radius: 7px;
-  color: var(--text-sec);
+  border-radius: var(--radius-sm);
+  color: var(--text-mute);
   display: grid;
   place-items: center;
+  transition: all 0.14s ease;
 }
 
 .icon-close:hover {
   background: var(--bg-hover);
-  color: #fff;
+  color: var(--text-pri);
 }
 
 .surface-card {
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card);
   overflow: hidden;
 }
 
 .surface-header {
-  padding: 14px 18px;
+  padding: 16px 20px;
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
@@ -1130,16 +1435,18 @@ textarea {
 }
 
 .surface-header h2 {
-  font-size: 14.5px;
-  font-weight: 700;
+  font-size: 15.5px;
+  font-weight: 600;
+  color: var(--text-pri);
 }
 
 .surface-sub {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-sec);
   margin-top: 2px;
 }
 
+/* Ant Design v5 Table (ant-table) */
 .table-wrap {
   overflow-x: auto;
 }
@@ -1147,61 +1454,82 @@ textarea {
 .clean-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
+  font-size: 13.5px;
 }
 
 .clean-table th {
+  position: relative;
   text-align: left;
-  padding: 10px 16px;
-  background: rgba(255, 255, 255, 0.02);
-  color: var(--text-mute);
-  font-size: 11px;
+  padding: 12px 16px;
+  background: var(--bg-table-head);
+  color: var(--text-pri);
+  font-size: 13px;
   font-weight: 600;
-  text-transform: uppercase;
   border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.clean-table th:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 0;
+  width: 1px;
+  height: 1.2em;
+  transform: translateY(-50%);
+  background: var(--border);
 }
 
 .clean-table td {
-  padding: 11px 16px;
+  padding: 12px 16px;
   border-bottom: 1px solid var(--border);
   color: var(--text-pri);
+  vertical-align: middle;
 }
 
 .clean-table tr:last-child td {
   border-bottom: none;
 }
 
-.clean-table tr:hover td {
-  background: rgba(255, 255, 255, 0.02);
+.clean-table tbody tr:hover td {
+  background: var(--bg-elevated);
 }
 
+/* Ant Design Feature Cards */
 .net-cards-row {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
+  gap: 16px;
 }
 
 .net-option-card {
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  padding: 18px;
+  box-shadow: var(--shadow-card);
+  padding: 20px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  transition: box-shadow 0.18s ease, border-color 0.18s ease;
+}
+
+.net-option-card:hover {
+  box-shadow: var(--shadow-pop);
 }
 
 .net-option-featured {
-  border-color: rgba(16, 185, 129, 0.4);
+  border-top: 3px solid var(--primary);
 }
 
 .net-option-card h3 {
-  font-size: 14px;
-  font-weight: 700;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-pri);
 }
 
 .net-option-card p {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--text-sec);
   flex: 1;
 }
@@ -1210,101 +1538,156 @@ textarea {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
-  margin-top: 6px;
+  margin-top: 8px;
 }
 
+/* Ant Design v5 Tags (ant-tag) */
 .pill-tag {
+  display: inline-flex;
+  align-items: center;
   align-self: flex-start;
-  font-size: 10.5px;
-  font-weight: 600;
-  padding: 2px 8px;
-  border-radius: 99px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 20px;
+  padding: 0 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-hi);
+  background: var(--bg-elevated);
+  color: var(--text-sec);
 }
 
 .tag-green {
   background: var(--emerald-soft);
-  color: var(--emerald);
+  border-color: var(--emerald-border);
+  color: var(--emerald-text);
 }
 
 .tag-indigo {
   background: var(--primary-soft);
-  color: var(--primary-hi);
+  border-color: var(--primary-border);
+  color: var(--primary-text);
+}
+
+.tag-gold {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+  color: var(--amber-text);
+}
+
+.tag-red {
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+  color: var(--danger-text);
 }
 
 .field-label {
   display: block;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-sec);
-  margin: 12px 0 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-pri);
+  margin: 14px 0 6px;
 }
 
 .field-hint {
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--text-mute);
   margin-bottom: 8px;
 }
 
 .field-hint code,
-.net-option-card code {
-  background: rgba(255, 255, 255, 0.06);
-  padding: 1px 5px;
-  border-radius: 4px;
+.net-option-card code,
+.callout-box code,
+.approved-tpl-card code {
+  background: var(--bg-segmented);
+  border: 1px solid var(--border);
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
+  color: var(--text-pri);
 }
 
 .input-wrap {
   position: relative;
 }
 
+/* Ant Design Input & Select */
 .text-input {
   width: 100%;
-  background: var(--bg-canvas);
+  background: var(--bg-surface);
   border: 1px solid var(--border-hi);
   border-radius: var(--radius-sm);
-  padding: 8px 11px;
-  font-size: 12.5px;
-  color: #fff;
+  padding: 6px 11px;
+  min-height: 34px;
+  font-size: 13.5px;
+  color: var(--text-pri);
   outline: none;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.text-input:hover {
+  border-color: var(--primary-hi);
 }
 
 .text-input:focus {
-  border-color: var(--primary-hi);
+  border-color: var(--primary);
+  box-shadow: var(--focus-ring);
 }
 
 .text-area {
   width: 100%;
-  background: var(--bg-canvas);
+  background: var(--bg-surface);
   border: 1px solid var(--border-hi);
   border-radius: var(--radius-sm);
-  padding: 10px;
-  font-size: 12px;
+  padding: 8px 11px;
+  font-size: 13px;
   font-family: var(--font-mono);
-  color: #fff;
+  color: var(--text-pri);
   outline: none;
   resize: vertical;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.text-area:hover {
+  border-color: var(--primary-hi);
 }
 
 .text-area:focus {
-  border-color: var(--primary-hi);
+  border-color: var(--primary);
+  box-shadow: var(--focus-ring);
 }
 
 .btn-eye {
   position: absolute;
-  right: 9px;
+  right: 10px;
   top: 50%;
   transform: translateY(-50%);
-  color: var(--text-sec);
+  color: var(--text-mute);
+}
+
+.btn-eye:hover {
+  color: var(--text-pri);
 }
 
 .select-clean {
-  background: var(--bg-elevated);
+  background: var(--bg-surface);
   border: 1px solid var(--border-hi);
   border-radius: var(--radius-sm);
-  padding: 6px 10px;
-  font-size: 12px;
+  padding: 5px 10px;
+  min-height: 32px;
+  font-size: 13px;
+  color: var(--text-pri);
   outline: none;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.select-clean:hover {
+  border-color: var(--primary-hi);
+}
+
+.select-clean:focus {
+  border-color: var(--primary);
+  box-shadow: var(--focus-ring);
 }
 
 .row-gap {
@@ -1313,13 +1696,18 @@ textarea {
   gap: 8px;
 }
 
+/* Ant Design Buttons (ant-btn-primary / ant-btn-default) */
 .btn-primary {
   background: var(--primary);
-  color: #fff;
-  font-weight: 600;
-  padding: 8px 15px;
+  border: 1px solid var(--primary);
+  color: #ffffff;
+  font-weight: 500;
+  font-size: 13.5px;
+  padding: 6px 15px;
+  min-height: 34px;
   border-radius: var(--radius-sm);
-  transition: background 120ms;
+  box-shadow: 0 2px 0 rgba(5, 145, 255, 0.1);
+  transition: all 0.18s ease;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1329,60 +1717,87 @@ textarea {
 
 .btn-primary:hover {
   background: var(--primary-hi);
+  border-color: var(--primary-hi);
+}
+
+.btn-primary:active {
+  background: var(--primary-active);
+  border-color: var(--primary-active);
 }
 
 .btn-full {
   width: 100%;
+  min-height: 38px;
   margin-top: 18px;
 }
 
 .btn-outline {
-  background: var(--bg-elevated);
+  background: var(--bg-surface);
   border: 1px solid var(--border-hi);
   color: var(--text-pri);
-  font-weight: 500;
-  padding: 7px 13px;
+  font-weight: 400;
+  font-size: 13.5px;
+  padding: 6px 14px;
+  min-height: 34px;
   border-radius: var(--radius-sm);
-  transition: all 120ms;
+  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.015);
+  transition: all 0.18s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   white-space: nowrap;
 }
 
 .btn-outline:hover {
-  background: var(--bg-hover);
+  color: var(--primary);
   border-color: var(--primary-hi);
 }
 
+.btn-danger-outline {
+  color: var(--danger-text) !important;
+  border-color: var(--danger-border) !important;
+}
+
+.btn-danger-outline:hover {
+  background: var(--danger-soft) !important;
+  border-color: var(--danger) !important;
+}
+
 .btn-sm {
-  font-size: 12px;
-  padding: 7px 13px;
+  font-size: 13px;
+  min-height: 32px;
+  padding: 4px 13px;
 }
 
 .btn-xs {
-  font-size: 11.5px;
-  padding: 5px 10px;
+  font-size: 12px;
+  min-height: 26px;
+  padding: 2px 9px;
 }
 
-/* Drawer & Callout */
+/* Ant Design Drawer & Alert Callout */
 .drawer-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.7);
+  background: rgba(0, 0, 0, 0.45);
   display: flex;
   justify-content: flex-end;
   z-index: 960;
 }
 
 .drawer-panel {
-  width: 440px;
+  width: 460px;
   max-width: 95vw;
   background: var(--bg-surface);
-  border-left: 1px solid var(--border-hi);
+  border-left: 1px solid var(--border);
+  box-shadow: -6px 0 24px rgba(0, 0, 0, 0.12);
   display: flex;
   flex-direction: column;
 }
 
 .drawer-header {
-  padding: 16px 20px;
+  padding: 16px 22px;
   border-bottom: 1px solid var(--border);
   display: flex;
   justify-content: space-between;
@@ -1390,32 +1805,37 @@ textarea {
 }
 
 .drawer-title {
-  font-size: 15px;
-  font-weight: 700;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-pri);
 }
 
 .drawer-body {
   flex: 1;
   overflow-y: auto;
-  padding: 18px 20px;
+  padding: 20px 22px;
 }
 
 .drawer-footer {
-  padding: 14px 20px;
+  padding: 14px 22px;
   border-top: 1px solid var(--border);
   display: flex;
+  justify-content: flex-end;
   gap: 8px;
 }
 
+/* Ant Design Info Alert (ant-alert-info) */
 .callout-box {
   background: var(--primary-soft);
-  border: 1px solid rgba(99, 102, 241, 0.3);
-  border-radius: var(--radius-sm);
-  padding: 11px 13px;
-  font-size: 12px;
-  line-height: 1.5;
+  border: 1px solid var(--primary-border);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  font-size: 13px;
+  color: var(--text-pri);
+  line-height: 1.55;
 }
 
+/* Ant Design Empty State */
 .empty-state {
   min-height: 60vh;
   display: flex;
@@ -1428,62 +1848,72 @@ textarea {
 }
 
 .empty-icon {
-  width: 64px;
-  height: 64px;
-  border-radius: 18px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
+  width: 68px;
+  height: 68px;
+  border-radius: 16px;
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-border);
   display: grid;
   place-items: center;
   margin-bottom: 6px;
-  color: var(--text-mute);
+  color: var(--primary);
 }
 
 .empty-state h3 {
   color: var(--text-pri);
-  font-size: 15px;
+  font-size: 16px;
+  font-weight: 600;
 }
 
 .empty-state p {
-  max-width: 420px;
-  font-size: 12.5px;
+  max-width: 440px;
+  font-size: 13.5px;
 }
 
-/* Toasts */
+/* Ant Design Top-Center Message Toasts (ant-message) */
 .toast-container {
   position: fixed;
-  bottom: 18px;
-  right: 18px;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
   z-index: 2000;
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 8px;
+  pointer-events: none;
 }
 
 .toast {
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-hi);
-  border-radius: var(--radius-sm);
-  padding: 10px 14px;
-  font-size: 12.5px;
+  pointer-events: auto;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 9px 16px;
+  font-size: 13.5px;
   font-weight: 500;
-  color: #fff;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+  color: var(--text-pri);
+  box-shadow: var(--shadow-pop);
   display: flex;
   align-items: center;
   gap: 8px;
+  max-width: 90vw;
 }
 
 .toast-success {
-  border-left: 3px solid var(--emerald);
+  border-left: 4px solid var(--emerald);
 }
 
 .toast-error {
-  border-left: 3px solid var(--danger);
+  border-left: 4px solid var(--danger);
 }
 
 .toast-warn {
-  border-left: 3px solid var(--amber);
+  border-left: 4px solid var(--amber);
+}
+
+.toast-info {
+  border-left: 4px solid var(--primary);
 }
 
 @keyframes spin {
@@ -1496,61 +1926,68 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 210px;
+  max-height: 220px;
   overflow-y: auto;
-  background: var(--bg-sidebar);
+  background: var(--bg-elevated);
   border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 9px;
+  border-radius: var(--radius-md);
+  padding: 10px;
 }
 
 .share-check-row {
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 6px 8px;
-  border-radius: 6px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
-  font-size: 12.5px;
-  background: var(--bg-elevated);
-  border: 1px solid transparent;
+  font-size: 13px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  transition: border-color 0.15s ease;
 }
 
 .share-check-row:hover {
-  border-color: var(--border-hi);
+  border-color: var(--primary-hi);
+}
+
+.share-check-row input[type="checkbox"] {
+  accent-color: var(--primary);
+  width: 15px;
+  height: 15px;
 }
 
 .perm-pill-btn {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
   border: 1px solid var(--border-hi);
-  transition: all 120ms;
+  transition: all 0.15s ease;
 }
 
 .perm-pill-view {
-  background: rgba(245, 158, 11, 0.12);
-  color: #fbbf24;
-  border-color: rgba(245, 158, 11, 0.35);
+  background: var(--amber-soft);
+  color: var(--amber-text);
+  border-color: var(--amber-border);
 }
 
 .perm-pill-ctrl {
-  background: rgba(16, 185, 129, 0.14);
-  color: #34d399;
-  border-color: rgba(16, 185, 129, 0.38);
+  background: var(--emerald-soft);
+  color: var(--emerald-text);
+  border-color: var(--emerald-border);
 }
 
-/* ── Shopee Orders & T3 Reconciliation Studio ────────────────────────── */
+/* ── Shopee Orders & Ant Design Statistic KPI Cards ──────────────────── */
 .orders-kpi-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(170px, 1fr));
-  gap: 12px;
-  margin-bottom: 14px;
+  grid-template-columns: repeat(4, minmax(175px, 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
 }
 
 @media (max-width: 1100px) {
@@ -1563,28 +2000,30 @@ textarea {
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  padding: 14px 16px;
+  box-shadow: var(--shadow-card);
+  padding: 16px 20px;
 }
 
 .order-kpi-label {
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--text-sec);
-  font-weight: 500;
+  font-weight: 400;
 }
 
 .order-kpi-val {
-  font-size: 26px;
-  font-weight: 700;
+  font-size: 28px;
+  font-weight: 600;
   font-family: var(--font-mono);
-  margin-top: 4px;
-  line-height: 1.15;
+  color: var(--text-pri);
+  margin-top: 6px;
+  line-height: 1.2;
 }
 
 .orders-split-row {
   display: grid;
   grid-template-columns: 1.15fr 1fr;
-  gap: 14px;
-  margin-bottom: 14px;
+  gap: 16px;
+  margin-bottom: 16px;
 }
 
 @media (max-width: 1150px) {
@@ -1596,10 +2035,10 @@ textarea {
 .account-bind-list {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  max-height: 185px;
+  gap: 8px;
+  max-height: 195px;
   overflow-y: auto;
-  margin-top: 8px;
+  margin-top: 10px;
 }
 
 .account-bind-row {
@@ -1609,194 +2048,57 @@ textarea {
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  padding: 6px 10px;
+  padding: 7px 10px;
 }
 
 .order-status-pill {
   display: inline-flex;
   align-items: center;
-  padding: 3px 9px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: var(--radius-xs);
+  font-size: 12px;
+  font-weight: 500;
+  border: 1px solid transparent;
 }
 
 .order-st-completed {
-  background: rgba(16, 185, 129, 0.15);
-  color: #34d399;
+  background: var(--emerald-soft);
+  border-color: var(--emerald-border);
+  color: var(--emerald-text);
 }
 
 .order-st-transit {
-  background: rgba(245, 158, 11, 0.15);
-  color: #fbbf24;
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+  color: var(--amber-text);
 }
 
 .order-st-cancelled {
-  background: rgba(239, 68, 68, 0.15);
-  color: #f87171;
-}
-
-/* ── Phone Card Shopee Account, 6-Step Session Reset & Template Drawer ── */
-.ready-session-pill {
-  background: rgba(16, 185, 129, 0.2);
-  border: 1px solid rgba(16, 185, 129, 0.5);
-  color: #34d399;
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.03em;
-  padding: 2px 6px;
-  border-radius: 999px;
-  white-space: nowrap;
-}
-
-.phone-unit.is-ready-session .phone-bezel {
-  box-shadow: 0 0 0 1.5px rgba(16, 185, 129, 0.55), 0 12px 30px rgba(0, 0, 0, 0.55);
-}
-
-.phone-session-strip {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 5px 8px;
-  background: rgba(18, 18, 26, 0.96);
-  border-bottom: 1px solid var(--border);
-}
-
-.card-account-form {
-  display: flex;
-  gap: 4px;
-  align-items: center;
-}
-
-.card-account-input {
-  flex: 1;
-  min-width: 0;
-  height: 23px;
-  padding: 0 7px;
-  border-radius: 5px;
-  border: 1px solid var(--border);
-  background: var(--bg-elevated);
-  color: #fff;
-  font-size: 11px;
-  font-family: var(--font-mono);
-}
-
-.card-account-input:focus {
-  outline: none;
-  border-color: var(--primary);
-}
-
-.card-account-save {
-  height: 23px;
-  padding: 0 7px;
-  border-radius: 5px;
-  border: 1px solid rgba(99, 102, 241, 0.45);
-  background: rgba(99, 102, 241, 0.18);
-  color: #a5b4fc;
-  font-size: 10.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.card-reset-session-btn {
-  width: 100%;
-  height: 24px;
-  border-radius: 5px;
-  border: 1px solid rgba(16, 185, 129, 0.4);
-  background: rgba(16, 185, 129, 0.13);
-  color: #34d399;
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background 120ms, opacity 120ms;
-}
-
-.card-reset-session-btn:hover:not(:disabled) {
-  background: rgba(16, 185, 129, 0.24);
-}
-
-.card-reset-session-btn:disabled {
-  opacity: 0.65;
-  cursor: wait;
-}
-
-.card-reset-progress {
-  padding: 5px 8px 6px;
-  background: rgba(15, 23, 42, 0.95);
-  border-bottom: 1px solid var(--border);
-}
-
-.card-reset-progress-top {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 6px;
-  font-size: 10.5px;
-  margin-bottom: 4px;
-}
-
-.card-reset-step-badge {
-  font-family: var(--font-mono);
-  font-weight: 700;
-  color: #818cf8;
-  white-space: nowrap;
-}
-
-.card-reset-step-text {
-  color: var(--text-sec);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.card-reset-track {
-  height: 5px;
-  width: 100%;
-  background: rgba(255, 255, 255, 0.08);
-  border-radius: 999px;
-  overflow: hidden;
-}
-
-.card-reset-fill {
-  height: 100%;
-  background: linear-gradient(90deg, #6366f1, #38bdf8);
-  border-radius: 999px;
-  transition: width 220ms ease;
-}
-
-.card-reset-fill.is-completed {
-  background: linear-gradient(90deg, #10b981, #34d399);
-}
-
-.card-reset-fill.is-failed {
-  background: linear-gradient(90deg, #ef4444, #f87171);
-}
-
-.batch-btn-reset {
-  border-color: rgba(16, 185, 129, 0.4) !important;
-  color: #34d399 !important;
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+  color: var(--danger-text);
 }
 
 .apk-repo-box {
-  background: var(--bg-sidebar);
+  background: var(--bg-elevated);
   border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
 }
 
 .approved-tpl-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  max-height: 220px;
+  gap: 10px;
+  max-height: 240px;
   overflow-y: auto;
 }
 
 .approved-tpl-card {
   background: var(--bg-elevated);
   border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 9px 11px;
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
 }
 
 [hidden] {

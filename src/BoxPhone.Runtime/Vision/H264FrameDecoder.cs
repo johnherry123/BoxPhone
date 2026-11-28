@@ -47,6 +47,8 @@ public sealed class H264FrameDecoder : IAsyncDisposable
     private IntPtr  _yuv420FramePtr;     // AVFrame*
     private IntPtr  _bgrFramePtr;        // AVFrame*
     private IntPtr  _swsCtxPtr;          // SwsContext*
+    private int     _swsSrcW;
+    private int     _swsSrcH;
     private IntPtr  _packetPtr;          // AVPacket*
     private bool    _stubMode;           // true when codec DLLs unavailable
 
@@ -122,7 +124,16 @@ public sealed class H264FrameDecoder : IAsyncDisposable
     /// </summary>
     public Mat? GetLatestFrameMat()
     {
-        _frameLock.EnterReadLock();
+        if (Volatile.Read(ref _disposed) != 0) return null;
+        try
+        {
+            _frameLock.EnterReadLock();
+        }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
+
         try
         {
             int readSlot = 1 - _writeSlot; // Đọc slot không đang ghi
@@ -281,15 +292,14 @@ public sealed class H264FrameDecoder : IAsyncDisposable
                     continue;
                 }
 
-                // Always feed into codec (needed for keyframe state machine)
+                // Always feed into codec (needed for keyframe state machine) and drain FFmpeg frame queue
                 FeedNalToDecoder(nal);
 
-                // Rate-limited BGR conversion for Vision Engine
                 long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - startMs;
-                if (nowMs >= nextDecodeMs)
+                bool shouldConvert = nowMs >= nextDecodeMs;
+                if (ReceiveAndConvertFrame(shouldConvert) && shouldConvert)
                 {
-                    ReceiveAndConvertFrame();
-                    nextDecodeMs = nowMs + (1000L / VisionFps);
+                    nextDecodeMs = nowMs + (1000L / Math.Max(1, VisionFps));
                 }
             }
         }
@@ -432,57 +442,70 @@ public sealed class H264FrameDecoder : IAsyncDisposable
         ffmpeg.av_packet_unref(packet);
     }
 
-    private unsafe void ReceiveAndConvertFrame()
+    private unsafe bool ReceiveAndConvertFrame(bool convertToBgr)
     {
-        if (_codecCtxPtr == IntPtr.Zero || _yuv420FramePtr == IntPtr.Zero) return;
+        if (_codecCtxPtr == IntPtr.Zero || _yuv420FramePtr == IntPtr.Zero) return false;
 
-        AVCodecContext* ctx        = (AVCodecContext*)_codecCtxPtr;
-        AVFrame*        yuv420     = (AVFrame*)_yuv420FramePtr;
-        AVFrame*        bgrFrame   = (AVFrame*)_bgrFramePtr;
+        AVCodecContext* ctx      = (AVCodecContext*)_codecCtxPtr;
+        AVFrame*        yuv420   = (AVFrame*)_yuv420FramePtr;
+        AVFrame*        bgrFrame = (AVFrame*)_bgrFramePtr;
 
-        int ret = ffmpeg.avcodec_receive_frame(ctx, yuv420);
-        if (ret == ffmpeg.AVERROR(ffmpeg.EAGAIN) || ret == ffmpeg.AVERROR_EOF) return;
-        if (ret < 0)
+        bool convertedAny = false;
+        while (true)
         {
-            _log.LogDebug("[{S}] avcodec_receive_frame: {E}", _deviceSerial, AvErr(ret));
-            return;
-        }
+            int ret = ffmpeg.avcodec_receive_frame(ctx, yuv420);
+            if (ret == ffmpeg.AVERROR(ffmpeg.EAGAIN) || ret == ffmpeg.AVERROR_EOF) break;
+            if (ret < 0)
+            {
+                _log.LogDebug("[{S}] avcodec_receive_frame: {E}", _deviceSerial, AvErr(ret));
+                break;
+            }
 
-        int srcW = yuv420->width;
-        int srcH = yuv420->height;
-        if (srcW == 0 || srcH == 0)
-        {
+            if (!convertToBgr || convertedAny)
+            {
+                ffmpeg.av_frame_unref(yuv420);
+                continue;
+            }
+
+            int srcW = yuv420->width;
+            int srcH = yuv420->height;
+            if (srcW == 0 || srcH == 0)
+            {
+                ffmpeg.av_frame_unref(yuv420);
+                continue;
+            }
+
+            InitOrUpdateSwsContext(srcW, srcH);
+
+            SwsContext* swsCtx = (SwsContext*)_swsCtxPtr;
+            if (swsCtx == null)
+            {
+                ffmpeg.av_frame_unref(yuv420);
+                continue;
+            }
+
+            bgrFrame->format = (int)AVPixelFormat.AV_PIX_FMT_BGR24;
+            bgrFrame->width  = TargetWidth;
+            bgrFrame->height = TargetHeight;
+            ffmpeg.av_frame_get_buffer(bgrFrame, 0);
+
+            ffmpeg.sws_scale(
+                swsCtx,
+                yuv420->data, yuv420->linesize,
+                0, srcH,
+                bgrFrame->data, bgrFrame->linesize);
+
+            int bgrStride = bgrFrame->linesize[0];
+            WriteBgrToSlot((byte*)bgrFrame->data[0], TargetWidth, TargetHeight, bgrStride);
+
             ffmpeg.av_frame_unref(yuv420);
-            return;
+            ffmpeg.av_frame_unref(bgrFrame);
+
+            Interlocked.Increment(ref _decodedFrameCount);
+            convertedAny = true;
         }
 
-        // Lazy-init SwsContext: only recreated when resolution changes
-        InitOrUpdateSwsContext(srcW, srcH);
-
-        SwsContext* swsCtx = (SwsContext*)_swsCtxPtr;
-        if (swsCtx == null) { ffmpeg.av_frame_unref(yuv420); return; }
-
-        // Allocate bgr frame buffer
-        bgrFrame->format = (int)AVPixelFormat.AV_PIX_FMT_BGR24;
-        bgrFrame->width  = TargetWidth;
-        bgrFrame->height = TargetHeight;
-        ffmpeg.av_frame_get_buffer(bgrFrame, 0);
-
-        // YUV420P → BGR24 with scale
-        ffmpeg.sws_scale(
-            swsCtx,
-            yuv420->data, yuv420->linesize,
-            0, srcH,
-            bgrFrame->data, bgrFrame->linesize);
-
-        // Write into the double-buffer slot
-        int bgrStride = bgrFrame->linesize[0];
-        WriteBgrToSlot((byte*)bgrFrame->data[0], TargetWidth, TargetHeight, bgrStride);
-
-        ffmpeg.av_frame_unref(yuv420);
-        ffmpeg.av_frame_unref(bgrFrame);
-
-        Interlocked.Increment(ref _decodedFrameCount);
+        return convertedAny;
     }
 
     private unsafe void InitOrUpdateSwsContext(int srcW, int srcH)
@@ -491,9 +514,7 @@ public sealed class H264FrameDecoder : IAsyncDisposable
 
         if (existing != null)
         {
-            AVFrame* yuv = (AVFrame*)_yuv420FramePtr;
-            // If dimensions unchanged, reuse
-            if (yuv->width == srcW && yuv->height == srcH) return;
+            if (_swsSrcW == srcW && _swsSrcH == srcH) return;
 
             ffmpeg.sws_freeContext(existing);
             _swsCtxPtr = IntPtr.Zero;
@@ -510,6 +531,8 @@ public sealed class H264FrameDecoder : IAsyncDisposable
             return;
         }
 
+        _swsSrcW   = srcW;
+        _swsSrcH   = srcH;
         _swsCtxPtr = new IntPtr(newCtx);
     }
 
@@ -522,16 +545,15 @@ public sealed class H264FrameDecoder : IAsyncDisposable
             if (mat.Width != w || mat.Height != h)
                 mat.Create(h, w, MatType.CV_8UC3);
 
-            // Copy BGR data into Mat
             long rowBytes = w * 3L;
+            long matStep  = mat.Step();
             for (int row = 0; row < h; row++)
             {
                 byte* src  = bgrData + row * stride;
-                nint  dest = mat.Data + row * w * 3;
+                nint  dest = mat.Data + (nint)(row * matStep);
                 Buffer.MemoryCopy(src, (void*)dest, rowBytes, rowBytes);
             }
 
-            // Flip write slot (atomic swap visible to readers)
             _writeSlot = 1 - _writeSlot;
         }
         finally

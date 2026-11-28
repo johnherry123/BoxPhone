@@ -132,10 +132,10 @@ public static class SessionResetEndpoints
                 string s = serial.Trim();
                 q = q.Where(a => a.DeviceSerial == s);
             }
-            var rows = (await q.ToListAsync(ct))
-                .OrderByDescending(a => a.StartedUtc)
+            var rows = await q
+                .OrderByDescending(a => a.Id)
                 .Take(take)
-                .ToList();
+                .ToListAsync(ct);
             return Results.Ok(rows);
         });
 

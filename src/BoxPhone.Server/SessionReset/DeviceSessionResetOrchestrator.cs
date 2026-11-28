@@ -580,50 +580,61 @@ public sealed partial class DeviceSessionResetOrchestrator
                 }
 
                 string remoteDir = $"/data/local/tmp/bp_install/{pkg}";
-                await _hw.ExecuteShellAsync(serial, $"rm -rf {remoteDir} && mkdir -p {remoteDir}", ct);
-
-                for (int i = 0; i < apkFiles.Count; i++)
+                string? activeSessionId = null;
+                try
                 {
-                    var (fileName, bytes) = apkFiles[i];
-                    string safeFileName = SanitizeApkFileName(fileName, i);
-                    await _hw.PushFileAsync(serial, $"{remoteDir}/{safeFileName}", bytes, "0644", ct);
-                }
+                    await _hw.ExecuteShellAsync(serial, $"rm -rf {remoteDir} && mkdir -p {remoteDir}", ct);
 
-                string createOut = await _hw.ExecuteShellAsync(
-                    serial, "input keyevent 224; wm dismiss-keyguard; pm install-create -r -i \"com.android.vending\"", ct);
-                string sessionId = ExtractInstallSessionId(createOut);
+                    for (int i = 0; i < apkFiles.Count; i++)
+                    {
+                        var (fileName, bytes) = apkFiles[i];
+                        string safeFileName = SanitizeApkFileName(fileName, i);
+                        await _hw.PushFileAsync(serial, $"{remoteDir}/{safeFileName}", bytes, "0644", ct);
+                    }
 
-                for (int i = 0; i < apkFiles.Count; i++)
-                {
-                    var (fileName, bytes) = apkFiles[i];
-                    string safeFileName = SanitizeApkFileName(fileName, i);
-                    string writeOut = await _hw.ExecuteShellAsync(
-                        serial,
-                        $"pm install-write -S {bytes.Length} {sessionId} {i}_{safeFileName} {remoteDir}/{safeFileName}",
-                        ct);
-                    if (!writeOut.Contains("Success", StringComparison.OrdinalIgnoreCase))
+                    string createOut = await _hw.ExecuteShellAsync(
+                        serial, "input keyevent 224; wm dismiss-keyguard; pm install-create -r -i \"com.android.vending\"", ct);
+                    string sessionId = ExtractInstallSessionId(createOut);
+                    activeSessionId = sessionId;
+
+                    for (int i = 0; i < apkFiles.Count; i++)
+                    {
+                        var (fileName, bytes) = apkFiles[i];
+                        string safeFileName = SanitizeApkFileName(fileName, i);
+                        string writeOut = await _hw.ExecuteShellAsync(
+                            serial,
+                            $"pm install-write -S {bytes.Length} {sessionId} {i}_{safeFileName} {remoteDir}/{safeFileName}",
+                            ct);
+                        if (!writeOut.Contains("Success", StringComparison.OrdinalIgnoreCase))
+                        {
+                            throw new InvalidOperationException(
+                                $"pm install-write thất bại cho {pkg}/{safeFileName}: {writeOut.Trim()}");
+                        }
+                    }
+
+                    string commitOut = await _hw.ExecuteShellAsync(
+                        serial, $"input keyevent 224; wm dismiss-keyguard; pm install-commit {sessionId}", ct);
+                    activeSessionId = null;
+                    if (!commitOut.Contains("Success", StringComparison.OrdinalIgnoreCase))
                     {
                         throw new InvalidOperationException(
-                            $"pm install-write thất bại cho {pkg}/{safeFileName}: {writeOut.Trim()}");
+                            $"pm install-commit thất bại cho {pkg}: {commitOut.Trim()}");
+                    }
+
+                    string verifyInstallerOut = await _hw.ExecuteShellAsync(serial, $"pm list packages -i {pkg}", ct);
+                    if (!verifyInstallerOut.Contains("installer=com.android.vending", StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException(
+                            $"Xác minh nguồn cài đặt thất bại cho {pkg} (không phải installer=com.android.vending): {verifyInstallerOut.Trim()}");
                     }
                 }
-
-                string commitOut = await _hw.ExecuteShellAsync(
-                    serial, $"input keyevent 224; wm dismiss-keyguard; pm install-commit {sessionId}", ct);
-                if (!commitOut.Contains("Success", StringComparison.OrdinalIgnoreCase))
+                finally
                 {
-                    throw new InvalidOperationException(
-                        $"pm install-commit thất bại cho {pkg}: {commitOut.Trim()}");
+                    string cleanupCmd = activeSessionId is not null
+                        ? $"pm install-abandon {activeSessionId} 2>/dev/null || true; rm -rf {remoteDir}"
+                        : $"rm -rf {remoteDir}";
+                    try { await _hw.ExecuteShellAsync(serial, cleanupCmd, CancellationToken.None); } catch { }
                 }
-
-                string verifyInstallerOut = await _hw.ExecuteShellAsync(serial, $"pm list packages -i {pkg}", ct);
-                if (!verifyInstallerOut.Contains("installer=com.android.vending", StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new InvalidOperationException(
-                        $"Xác minh nguồn cài đặt thất bại cho {pkg} (không phải installer=com.android.vending): {verifyInstallerOut.Trim()}");
-                }
-
-                await _hw.ExecuteShellAsync(serial, $"rm -rf {remoteDir}", ct);
                 reinstalledPackages.Add(pkg);
             }
 
@@ -646,19 +657,27 @@ public sealed partial class DeviceSessionResetOrchestrator
             if (!tunnelOk)
                 throw new InvalidOperationException("Đường hầm USB RootTProxyBootstrapper không thông suốt ở Bước 5.");
 
-            string inDeviceProbeOut = await _hw.ExecuteShellAsync(
-                serial,
-                "(su -c \"curl -sS --max-time 8 https://api.ipify.org 2>/dev/null || " +
-                "curl -sS --max-time 8 http://ip-api.com/line/?fields=query 2>/dev/null || " +
-                "wget -qO- -T 8 http://ip-api.com/line/?fields=query 2>/dev/null || " +
-                "toybox wget -qO- http://ip-api.com/line/?fields=query 2>/dev/null\") 2>/dev/null || " +
-                "curl -sS --max-time 8 https://api.ipify.org 2>/dev/null || " +
-                "curl -sS --max-time 8 http://ip-api.com/line/?fields=query 2>/dev/null || " +
-                "wget -qO- -T 8 http://ip-api.com/line/?fields=query 2>/dev/null || " +
-                "toybox wget -qO- http://ip-api.com/line/?fields=query 2>/dev/null",
-                ct);
+            string inDeviceIp = string.Empty;
+            for (int probeAttempt = 1; probeAttempt <= 3; probeAttempt++)
+            {
+                string inDeviceProbeOut = await _hw.ExecuteShellAsync(
+                    serial,
+                    "(su -c \"curl -sS --max-time 8 https://api.ipify.org 2>/dev/null || " +
+                    "curl -sS --max-time 8 http://ip-api.com/line/?fields=query 2>/dev/null || " +
+                    "wget -qO- -T 8 http://ip-api.com/line/?fields=query 2>/dev/null || " +
+                    "toybox wget -qO- http://ip-api.com/line/?fields=query 2>/dev/null\") 2>/dev/null || " +
+                    "curl -sS --max-time 8 https://api.ipify.org 2>/dev/null || " +
+                    "curl -sS --max-time 8 http://ip-api.com/line/?fields=query 2>/dev/null || " +
+                    "wget -qO- -T 8 http://ip-api.com/line/?fields=query 2>/dev/null || " +
+                    "toybox wget -qO- http://ip-api.com/line/?fields=query 2>/dev/null",
+                    ct);
 
-            string inDeviceIp = ExtractFirstIpv4OrTrimmed(inDeviceProbeOut);
+                inDeviceIp = ExtractFirstIpv4OrTrimmed(inDeviceProbeOut);
+                if (!string.IsNullOrEmpty(inDeviceIp) || probeAttempt == 3)
+                    break;
+
+                await Task.Delay(1_000, ct);
+            }
             if (!string.Equals(inDeviceIp, newIp, StringComparison.Ordinal))
             {
                 throw new InvalidOperationException(

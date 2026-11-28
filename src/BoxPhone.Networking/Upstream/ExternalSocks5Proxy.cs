@@ -272,14 +272,22 @@ public sealed class ExternalSocks5Proxy : IUpstreamProxy, IAsyncDisposable
             {
                 var s = new Socket(SocketType.Stream, ProtocolType.Tcp)
                         { NoDelay = true, DualMode = true };
-                if (IPAddress.TryParse(_opts.Host, out var ip))
-                    await s.ConnectAsync(new IPEndPoint(ip, _opts.Port), token);
-                else
-                    await s.ConnectAsync(_opts.Host, _opts.Port, token);
-                await Socks5UpstreamHandshake.ConnectAsync(
-                    s, ctx.DnsEndPoint.Host, ctx.DnsEndPoint.Port,
-                    _opts.Username, _opts.Password, token);
-                return new NetworkStream(s, ownsSocket: true);
+                try
+                {
+                    if (IPAddress.TryParse(_opts.Host, out var ip))
+                        await s.ConnectAsync(new IPEndPoint(ip, _opts.Port), token);
+                    else
+                        await s.ConnectAsync(_opts.Host, _opts.Port, token);
+                    await Socks5UpstreamHandshake.ConnectAsync(
+                        s, ctx.DnsEndPoint.Host, ctx.DnsEndPoint.Port,
+                        _opts.Username, _opts.Password, token);
+                    return new NetworkStream(s, ownsSocket: true);
+                }
+                catch
+                {
+                    s.Dispose();
+                    throw;
+                }
             }
         };
 

@@ -151,6 +151,7 @@ export class H264Player {
 
   async _connect() {
     if (this._destroyed) return;
+    this._closeWs();
     let url = this.customWsUrl;
     if (!url) {
       let authParam = `access_token=${encodeURIComponent(this.apiKey)}`;
@@ -192,10 +193,11 @@ export class H264Player {
 
   _onClose() {
     this._isConnected = false;
+    this._frameCount = 0;
     this._closeDecoder();
     if (!this._destroyed) {
       this._scheduleRetry();
-      if (this._frameCount === 0) this._startFallbackLoop();
+      this._startFallbackLoop();
     }
   }
 

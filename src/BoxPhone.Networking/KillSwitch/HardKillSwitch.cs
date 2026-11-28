@@ -86,15 +86,15 @@ public sealed class HardKillSwitch : IKillSwitch
         // Ensure bag exists (may be called before EnsureDeviceRegistered)
         var bag = _bags.GetOrAdd(deviceSerial, _ => new DeviceSocketBag());
 
+        // Add to bag BEFORE checking state to eliminate TOCTOU race against Engage()
+        bag.Add(socket);
+
         if (GetState(deviceSerial) == KillSwitchState.Active)
         {
-            // Kill-switch is engaged — reject this connection immediately
+            bag.Remove(socket);
             try { socket.Close(0); } catch { }
             _log.LogDebug("[{S}] Kill-Switch active: rejected new socket.", deviceSerial);
-            return;
         }
-
-        bag.Add(socket);
     }
 
     /// <summary>Removes a socket from the registry when it closes normally.</summary>

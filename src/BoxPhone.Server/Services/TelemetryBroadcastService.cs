@@ -22,8 +22,9 @@ public sealed class TelemetryBroadcastService : BackgroundService
     private readonly IHubContext<TelemetryHub>    _hub;
     private readonly ILogger<TelemetryBroadcastService> _log;
 
-    // Track which actor serials we have already subscribed to alerts for.
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _subscribed = new();
+    // Track which DeviceActor instance is currently subscribed per serial so USB replugs re-subscribe cleanly.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DeviceActor> _subscribed
+        = new(StringComparer.OrdinalIgnoreCase);
 
     public TelemetryBroadcastService(
         DeviceActorSupervisor        supervisor,
@@ -67,13 +68,26 @@ public sealed class TelemetryBroadcastService : BackgroundService
 
     private void EnsureAlertSubscriptions()
     {
+        var activeSerials = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var actor in _supervisor.All)
         {
-            if (_subscribed.TryAdd(actor.Serial, 0))
+            activeSerials.Add(actor.Serial);
+            if (!_subscribed.TryGetValue(actor.Serial, out var prev) || !ReferenceEquals(prev, actor))
             {
-                // Wire OnAlert event — fires from DeviceActor's loop thread
+                if (prev is not null)
+                    prev.OnAlert -= OnActorAlertAsync;
+
+                _subscribed[actor.Serial] = actor;
                 actor.OnAlert += OnActorAlertAsync;
                 _log.LogDebug("[Telemetry] Subscribed to alerts for {S}.", actor.Serial);
+            }
+        }
+
+        foreach (var kv in _subscribed)
+        {
+            if (!activeSerials.Contains(kv.Key) && _subscribed.TryRemove(kv.Key, out var stale))
+            {
+                stale.OnAlert -= OnActorAlertAsync;
             }
         }
     }

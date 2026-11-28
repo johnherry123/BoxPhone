@@ -87,9 +87,20 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
                     throw new SocketException((int)SocketError.NetworkUnreachable, "HardKillSwitch is Active.");
 
                 var sock = await _upstream.ConnectUpstreamAsync(ctx.DnsEndPoint.Host, ctx.DnsEndPoint.Port, token);
-                ConfigureHighThroughputSocket(sock);
-                _killSwitch.Register(DeviceSerial, sock);
-                return new NetworkStream(sock, ownsSocket: true);
+                try
+                {
+                    ConfigureHighThroughputSocket(sock);
+                    _killSwitch.Register(DeviceSerial, sock);
+                    if (_killSwitch.GetState(DeviceSerial) == KillSwitchState.Active)
+                        throw new SocketException((int)SocketError.NetworkUnreachable, "HardKillSwitch is Active.");
+                    return new KillSwitchTrackedStream(sock, _killSwitch, DeviceSerial);
+                }
+                catch
+                {
+                    _killSwitch.Unregister(DeviceSerial, sock);
+                    try { sock.Dispose(); } catch { }
+                    throw;
+                }
             }
         };
 
@@ -108,9 +119,8 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
             throw new InvalidOperationException("Bridge is already running.");
 
         _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        // Listen on IPAddress.Any so both USB reverse (127.0.0.1) and local LAN gateway
-        // (zero-app BoxPhone mode per Phase 3/5 spec) work seamlessly behind HardKillSwitch!
-        _listener = new TcpListener(IPAddress.Any, ListenPort);
+        // Strictly bind 127.0.0.1 so local passwordless USB reverse ports are never exposed on LAN/WAN!
+        _listener = new TcpListener(IPAddress.Loopback, ListenPort);
         _listener.Server.SetSocketOption(SocketOptionLevel.Socket,
                                           SocketOptionName.ReuseAddress, true);
         _listener.Start(backlog: 128);
@@ -126,8 +136,9 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
 
     public async ValueTask StopAsync(CancellationToken ct = default)
     {
-        if (_cts is null) return;
-        await _cts.CancelAsync();
+        var cts = Interlocked.Exchange(ref _cts, null);
+        if (cts is null) return;
+        await cts.CancelAsync();
         _listener?.Stop();
         _listener = null;
 
@@ -136,6 +147,7 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
             try { await _acceptLoop.ConfigureAwait(false); }
             catch (OperationCanceledException) { }
         }
+        cts.Dispose();
 
         _dnsCache.Clear();
         _inflightDns.Clear();
@@ -372,7 +384,11 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
                 return;
 
             int targetPort = uri.IsDefaultPort ? 80 : uri.Port;
-            upstreamSocket = await _upstream.ConnectUpstreamAsync(uri.Host, targetPort, ct);
+            using (var plainConnectCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                plainConnectCts.CancelAfter(UpstreamConnectTimeout);
+                upstreamSocket = await _upstream.ConnectUpstreamAsync(uri.Host, targetPort, plainConnectCts.Token);
+            }
             upstreamSocket.NoDelay = true;
             _killSwitch.Register(DeviceSerial, upstreamSocket);
 
@@ -413,7 +429,8 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
         // Note: In upstream hev-socks5-tunnel C struct, hdrlen = 3 + addrLen (e.g. 10 for IPv4),
         //       whereas some forks pass addrLen (7 for IPv4). Reading exact RFC 1928 ATYP length
         //       handles BOTH conventions seamlessly without ever misaligning the TCP stream!
-        using var writeLock = new SemaphoreSlim(1, 1);
+        // Do NOT wrap writeLock in `using` because fire-and-forget DNS tasks may finish slightly after EOF
+        var writeLock = new SemaphoreSlim(1, 1);
         byte[] prefix = new byte[4]; // [datLenHi, datLenLo, rawHdrLen, atyp]
 
         while (!ct.IsCancellationRequested)
@@ -761,4 +778,25 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
     }
 
     public ValueTask DisposeAsync() => StopAsync();
+
+    private sealed class KillSwitchTrackedStream : NetworkStream
+    {
+        private readonly HardKillSwitch _killSwitch;
+        private readonly string         _deviceSerial;
+        private int _unregistered;
+
+        public KillSwitchTrackedStream(Socket socket, HardKillSwitch killSwitch, string deviceSerial)
+            : base(socket, ownsSocket: true)
+        {
+            _killSwitch   = killSwitch;
+            _deviceSerial = deviceSerial;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (Interlocked.Exchange(ref _unregistered, 1) == 0)
+                _killSwitch.Unregister(_deviceSerial, Socket);
+            base.Dispose(disposing);
+        }
+    }
 }

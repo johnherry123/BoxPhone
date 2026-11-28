@@ -551,27 +551,44 @@ public sealed partial class OrderTrackingBackgroundService : BackgroundService
                 foreach (var order in group)
                 {
                     if (order.IsFinalState) continue;
-                    if (!uiXml.Contains(order.OrderSn, StringComparison.OrdinalIgnoreCase))
-                        continue;
+                    int snIdx = uiXml.IndexOf(order.OrderSn, StringComparison.OrdinalIgnoreCase);
+                    if (snIdx < 0) continue;
 
-                    // Extract any visible tracking number if Shopee generated one
-                    var trkMatch = EmbeddedTrackingRegex().Match(uiXml);
-                    if (trkMatch.Success)
+                    // Restrict parsing strictly to the local XML card window around OrderSn so top tab labels
+                    // ("Chờ xác nhận | Đang giao | Hoàn thành | Đã hủy") NEVER misclassify open orders!
+                    int winStart = Math.Max(0, snIdx - 1200);
+                    int winLen   = Math.Min(uiXml.Length - winStart, 2400);
+                    string cardXml = uiXml.Substring(winStart, winLen);
+
+                    var trkMatch = EmbeddedTrackingRegex().Match(cardXml);
+                    if (trkMatch.Success && !string.Equals(trkMatch.Value, order.OrderSn, StringComparison.OrdinalIgnoreCase))
                     {
                         order.TrackingNumber = trkMatch.Value;
                         order.CarrierCode    = OrderCaptureCoordinator.DetectCarrierCode(trkMatch.Value);
                     }
 
-                    var (mappedStatus, _) = ShopeeStatusMapper.ClassifyStatus(uiXml);
-                    if (ShopeeStatusMapper.TryApplyStatusUpdate(order, mappedStatus, null, DateTimeOffset.UtcNow))
+                    // Only accept unambiguous detail-card status phrases, never short tab labels
+                    if (cardXml.Contains("Giao hàng thành công", StringComparison.OrdinalIgnoreCase) ||
+                        cardXml.Contains("Đơn hàng đã hoàn thành", StringComparison.OrdinalIgnoreCase))
                     {
-                        updated++;
-                        if (_hub is not null)
+                        var (mappedStatus, _) = ShopeeStatusMapper.ClassifyStatus("Giao hàng thành công");
+                        if (ShopeeStatusMapper.TryApplyStatusUpdate(order, mappedStatus, "Giao hàng thành công", DateTimeOffset.UtcNow))
                         {
-                            await _hub.Clients.All.SendAsync(
-                                TelemetryHub.ServerMethods.OnOrderUpdated,
-                                OrderDtoMapper.ToDto(order),
-                                ct);
+                            updated++;
+                            if (_hub is not null)
+                                await _hub.Clients.All.SendAsync(TelemetryHub.ServerMethods.OnOrderUpdated, OrderDtoMapper.ToDto(order), ct);
+                        }
+                    }
+                    else if (cardXml.Contains("Đã hủy đơn hàng", StringComparison.OrdinalIgnoreCase) ||
+                             cardXml.Contains("Đơn hàng đã bị hủy", StringComparison.OrdinalIgnoreCase) ||
+                             cardXml.Contains("Giao hàng không thành công", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var (mappedStatus, _) = ShopeeStatusMapper.ClassifyStatus("Đã hủy đơn hàng");
+                        if (ShopeeStatusMapper.TryApplyStatusUpdate(order, mappedStatus, "Đã hủy đơn hàng", DateTimeOffset.UtcNow))
+                        {
+                            updated++;
+                            if (_hub is not null)
+                                await _hub.Clients.All.SendAsync(TelemetryHub.ServerMethods.OnOrderUpdated, OrderDtoMapper.ToDto(order), ct);
                         }
                     }
                 }

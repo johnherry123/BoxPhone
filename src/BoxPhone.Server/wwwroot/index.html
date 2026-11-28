@@ -1,10 +1,15 @@
 <!DOCTYPE html>
-<html lang="vi" class="dark">
+<html lang="vi">
 
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>BoxPhone Studio — Điều Khiển Dàn Điện Thoại Qua Cáp USB</title>
+  <title>BoxPhone Studio — Hệ Thống Quản Lý &amp; Điều Khiển Dàn Điện Thoại</title>
+  <script>
+    if (localStorage.getItem('bp_ant_theme') === 'dark') {
+      document.documentElement.classList.add('dark');
+    }
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
@@ -297,6 +302,10 @@
               <rect x="5" y="2" width="14" height="20" rx="2.5" />
             </svg>
           </div>
+
+          <button type="button" class="theme-btn" id="btn-theme-toggle" title="Chuyển chế độ giao diện Sáng / Tối">
+            🌙 Tối
+          </button>
         </div>
       </header>
 
@@ -367,13 +376,13 @@
           </div>
 
           <div class="net-option-card">
-            <span class="pill-tag tag-indigo">Kernel Redirect · Tắt sạch 100% WiFi &amp; 4G</span>
-            <h3>2. Đường dẫn vật lý qua Cáp USB (sing-box GID 23333 · Zero VPN Flag)</h3>
-            <p>• <strong>Tắt hẳn 100% Wi-Fi &amp; 4G</strong> (<code>http_proxy :0</code>), định tuyến toàn bộ TCP &amp; DNS qua Kernel Redirect trên cáp USB mà không lộ cờ <code>TRANSPORT_VPN</code>.<br />
-              • Tự động chặn cứng QUIC/UDP rò rỉ và khóa <code>HardKillSwitch</code> nếu ASN thuộc Datacenter/Hosting.</p>
+            <span class="pill-tag tag-indigo">Truyền qua cáp USB · Tắt 100% Wi-Fi &amp; 4G</span>
+            <h3>2. Đường truyền Cáp USB an toàn (Không lộ cờ mạng ảo)</h3>
+            <p>• <strong>Tắt hẳn 100% Wi-Fi &amp; 4G</strong> trên máy, dẫn toàn bộ kết nối mạng và DNS đi qua cáp sạc USB lên máy chủ.<br />
+              • Tự động chặn lưu lượng rò rỉ và khóa mạng ngay lập tức nếu IP thuộc máy chủ ảo (Hosting/Datacenter).</p>
             <div class="net-card-actions">
-              <button class="btn-primary btn-sm" id="btn-all-usb-cable">Kích hoạt Kernel Tunnel USB (Mọi máy chọn)</button>
-              <button class="btn-outline btn-sm" id="btn-open-template-drawer-2">Cấu hình Phê duyệt &amp; Kho APK</button>
+              <button class="btn-primary btn-sm" id="btn-all-usb-cable">Kích hoạt Mạng Cáp USB (Các máy chọn)</button>
+              <button class="btn-outline btn-sm" id="btn-open-template-drawer-2">Mẫu Cấu hình &amp; Kho APK</button>
             </div>
           </div>
 
@@ -493,15 +502,15 @@
           </div>
           <div class="order-kpi-card">
             <div class="order-kpi-label">Hoàn thành (Giao thành công)</div>
-            <div id="kpi-orders-completed" class="order-kpi-val" style="color:var(--emerald)">0</div>
+            <div id="kpi-orders-completed" class="order-kpi-val" style="color:var(--emerald-text)">0</div>
           </div>
           <div class="order-kpi-card">
             <div class="order-kpi-label">Đang vận chuyển / Chờ xử lý</div>
-            <div id="kpi-orders-transit" class="order-kpi-val" style="color:var(--amber)">0</div>
+            <div id="kpi-orders-transit" class="order-kpi-val" style="color:var(--amber-text)">0</div>
           </div>
           <div class="order-kpi-card">
             <div class="order-kpi-label">Đã hủy / Giao thất bại</div>
-            <div id="kpi-orders-cancelled" class="order-kpi-val" style="color:var(--danger)">0</div>
+            <div id="kpi-orders-cancelled" class="order-kpi-val" style="color:var(--danger-text)">0</div>
           </div>
         </div>
 
@@ -615,16 +624,16 @@
           </label>
           <span class="phone-index">#01</span>
           <span class="phone-title" title="Nhấp đúp để đổi tên gợi nhớ">Thiết bị</span>
-          <span class="ready-session-pill" hidden title="Máy đã hoàn tất Reset 6 bước và sẵn sàng cho phiên mới">READY FOR NEXT SESSION</span>
+          <span class="ready-session-pill" hidden title="Máy đã hoàn tất Reset 6 bước và sẵn sàng cho phiên mới">Sẵn sàng</span>
           <span class="sync-pill" hidden>ĐỒNG BỘ</span>
           <span class="live-dot" title="Đang truyền hình trực tiếp qua USB"></span>
         </header>
 
-        <!-- Sub-bar showing explicit KILL-SWITCH LOCKED / TUNNEL SECURE + IP + ISP -->
+        <!-- Sub-bar showing explicit lock / tunnel status + IP + ISP -->
         <div class="phone-net-strip is-locked" title="Nhấp để chọn Proxy riêng hoặc xoay IP mới">
           <span class="net-strip-dot"></span>
-          <span class="net-strip-text">KILL-SWITCH LOCKED · Chưa gắn Proxy</span>
-          <button type="button" class="net-strip-rotate" title="Xoay IP mới ngay (am force-stop + ASN check)">↻</button>
+          <span class="net-strip-text">Khóa bảo vệ IP · Chưa gắn Proxy</span>
+          <button type="button" class="net-strip-rotate" title="Xoay sang IP mới ngay">↻</button>
         </div>
 
         <!-- Inline Shopee Account Quick-Bind & 6-Step Session Reset Strip -->
@@ -1069,10 +1078,10 @@
           <code>tools/apks/{packageName}/</code> với cờ <code>installer=com.android.vending</code> (CH Play).
         </div>
 
-        <label class="field-label">1. Kho APK phát hiện trong <code>tools/apks/</code> trên máy chủ PC</label>
+        <label class="field-label">1. Kho gói cài APK sẵn sàng trong <code>tools/apks/</code> trên máy chủ</label>
         <div id="apk-repo-list" class="apk-repo-box">Đang quét kho APK…</div>
 
-        <label class="field-label" style="margin-top:14px">2. Danh sách Cấu hình Phê duyệt (ApprovedProfileTemplateEntity)</label>
+        <label class="field-label" style="margin-top:14px">2. Danh sách Mẫu cấu hình thiết bị đã phê duyệt</label>
         <div id="approved-templates-list" class="approved-tpl-list"></div>
 
         <hr style="border:none;border-top:1px solid var(--border);margin:14px 0" />

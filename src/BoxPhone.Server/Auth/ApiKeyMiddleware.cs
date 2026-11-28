@@ -87,6 +87,15 @@ public sealed class ApiKeyMiddleware
             !StringValues.IsNullOrEmpty(hdr))
             return hdr.ToString();
 
+        // 1b. Header: Authorization: Bearer <api-key> (non-JWT plain API keys)
+        string authHdr = ctx.Request.Headers.Authorization.ToString();
+        if (authHdr.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+        {
+            string bearerVal = authHdr["Bearer ".Length..].Trim();
+            if (!string.IsNullOrEmpty(bearerVal) && bearerVal.Count(c => c == '.') != 2)
+                return bearerVal;
+        }
+
         // 2. Query string: ?api_key=
         if (ctx.Request.Query.TryGetValue("api_key", out StringValues qry) &&
             !StringValues.IsNullOrEmpty(qry))

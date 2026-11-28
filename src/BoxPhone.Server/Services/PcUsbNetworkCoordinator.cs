@@ -63,7 +63,8 @@ public sealed class PcUsbNetworkCoordinator
         HardKillSwitch                   killSwitch,
         DeviceActorSupervisor            supervisor,
         ILogger<PcUsbNetworkCoordinator> log,
-        IConfiguration?                  config = null)
+        IConfiguration?                  config       = null,
+        IUpstreamProxyFactory?           proxyFactory = null)
     {
         _scopeFactory             = scopeFactory;
         _loggerFactory            = loggerFactory;
@@ -72,7 +73,7 @@ public sealed class PcUsbNetworkCoordinator
         _log                      = log;
         _allowUnrootedVpnFallback = config?.GetValue<bool>("BoxPhone:AllowUnrootedVpnFallback", false) ?? false;
         KeepUnderlyingNetwork     = config?.GetValue<bool>(NetworkLinkPolicy.ConfigKey, false) ?? false;
-        _proxyFactory             = new DatabaseUpstreamProxyFactory(scopeFactory, loggerFactory);
+        _proxyFactory             = proxyFactory ?? new DatabaseUpstreamProxyFactory(scopeFactory, loggerFactory);
     }
 
     internal PcUsbNetworkCoordinator(
