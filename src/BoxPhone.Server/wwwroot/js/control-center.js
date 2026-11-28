@@ -288,7 +288,19 @@ async function connectSignalR() {
 
   const conn = new signalR.HubConnectionBuilder()
     .withUrl(`${STATE.apiBase}/hubs/telemetry`, {
-      accessTokenFactory: () => STATE.token,
+      accessTokenFactory: async () => {
+        try {
+          const res = await fetch(`${STATE.apiBase}/api/auth/ws-ticket`, {
+            method: 'POST',
+            headers: { 'X-Api-Key': STATE.token }
+          });
+          if (res.ok) {
+            const d = await res.json();
+            if (d?.ticket) return d.ticket;
+          }
+        } catch (_) { }
+        return STATE.token;
+      },
       headers: { 'X-Api-Key': STATE.token }
     })
     .withAutomaticReconnect([500, 1000, 2000, 5000])

@@ -149,10 +149,26 @@ export class H264Player {
 
   // ── WebSocket & WebCodecs 60FPS Path ─────────────────────────────────────────
 
-  _connect() {
+  async _connect() {
     if (this._destroyed) return;
-    const url = this.customWsUrl
-      || `${this.wsBase}/ws/stream/${encodeURIComponent(this.serial)}?access_token=${encodeURIComponent(this.apiKey)}`;
+    let url = this.customWsUrl;
+    if (!url) {
+      let authParam = `access_token=${encodeURIComponent(this.apiKey)}`;
+      if (!this.skipAuthHeader && this.apiKey) {
+        try {
+          const res = await fetch(`${this.apiBase}/api/auth/ws-ticket`, {
+            method: 'POST',
+            headers: { 'X-Api-Key': this.apiKey }
+          });
+          if (res.ok) {
+            const body = await res.json();
+            if (body?.ticket) authParam = `ws_ticket=${encodeURIComponent(body.ticket)}`;
+          }
+        } catch (_) { }
+      }
+      if (this._destroyed) return;
+      url = `${this.wsBase}/ws/stream/${encodeURIComponent(this.serial)}?${authParam}`;
+    }
     try {
       const ws = new WebSocket(url);
       ws.binaryType = 'arraybuffer';
@@ -244,9 +260,11 @@ export class H264Player {
 
   _onVideoFrame(frame) {
     try {
-      const { displayWidth: w, displayHeight: h } = frame;
-      this._syncCanvasSize(w, h);
-      this.ctx2d.drawImage(frame, 0, 0, w, h);
+      if (!document.hidden) {
+        const { displayWidth: w, displayHeight: h } = frame;
+        this._syncCanvasSize(w, h);
+        this.ctx2d.drawImage(frame, 0, 0, this.canvas.width, this.canvas.height);
+      }
     } finally {
       frame.close();
     }
@@ -296,6 +314,10 @@ export class H264Player {
     if (this._decoder.state !== 'configured') return;
 
     const chunkIsKey = isKey || hasIdr;
+    if (document.hidden && !chunkIsKey) {
+      this._waitingForKeyframe = true;
+      return;
+    }
     if (this._waitingForKeyframe && !chunkIsKey) return;
 
     // Zero-lag mobile decoder guard: if browser VideoDecoder falls >2 frames behind,

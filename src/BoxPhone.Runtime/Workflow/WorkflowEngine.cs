@@ -54,6 +54,8 @@ public interface IWorkflowDeviceOps
     ValueTask InputTextAsync(string serial, string text, CancellationToken ct);
     /// <summary>True while the HardKillSwitch is engaged for this phone.</summary>
     bool IsNetworkLocked(string serial);
+    /// <summary>Pins proxy rotation during non-idempotent critical sections (e.g. checkout).</summary>
+    IDisposable PinProxyForCriticalSection(string serial) => NullPinLease.Instance;
 }
 
 public sealed class WorkflowStepException(string message) : Exception(message);
@@ -133,6 +135,10 @@ public sealed partial class WorkflowEngine : IWorkflowRunner
             {
                 if (!WorkflowOps.IsPassive(step.Op))
                     await EnsureNetworkAsync(ctx, ct);
+
+                using var pin = !step.Idempotent
+                    ? _ops.PinProxyForCriticalSection(ctx.Serial)
+                    : NullPinLease.Instance;
 
                 await ExecuteStepAsync(ctx, step, ct);
                 done = i + 1;
@@ -268,7 +274,12 @@ public sealed partial class WorkflowEngine : IWorkflowRunner
     // UI helpers
     // -----------------------------------------------------------------------
     private async Task<IReadOnlyList<UiNode>> DumpAsync(RunContext ctx, CancellationToken ct)
-        => UiDump.Parse(await _ops.DumpUiXmlAsync(ctx.Serial, ct));
+    {
+        if (ctx.Def.ProductionStealth)
+            throw new WorkflowStepException(
+                "ProductionStealth mode cấm gọi uiautomator dump (UiDump) để tránh treo trên livestream 60FPS và tránh bật cờ Accessibility.");
+        return UiDump.Parse(await _ops.DumpUiXmlAsync(ctx.Serial, ct));
+    }
 
     private async Task<(int W, int H)> SizeAsync(RunContext ctx, CancellationToken ct)
     {

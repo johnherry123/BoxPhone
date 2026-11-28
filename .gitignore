@@ -34,6 +34,8 @@ src/BoxPhone.Server/appsettings.*.local.json
 # Large native binaries (download separately, see tools/README.md)
 tools/ffmpeg/
 tools/sing-box*
+tools/sockstun.apk
+tools/scrcpy-server.jar
 
 # Publish / IDE
 publish/

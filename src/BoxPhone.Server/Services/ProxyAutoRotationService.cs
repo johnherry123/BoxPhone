@@ -83,6 +83,14 @@ public sealed class ProxyAutoRotationService : BackgroundService
             string? rotUrl = profile.RotationUrl ?? profile.ResetLinkUrl;
             if (profile.AutoRotateMinutes > 0 && !string.IsNullOrWhiteSpace(rotUrl))
             {
+                var upstream = _netCoordinator.ProxyFactory.Create(dev.Serial);
+                if (upstream.IsPinned)
+                {
+                    _log.LogInformation("[ProxyCron] Deferring auto-rotation for {Serial} — proxy is pinned for critical workflow.",
+                        dev.Serial);
+                    continue;
+                }
+
                 var elapsed = DateTimeOffset.UtcNow - (profile.LastRotatedUtc ?? profile.CreatedUtc);
                 if (elapsed >= TimeSpan.FromMinutes(profile.AutoRotateMinutes))
                 {

@@ -65,12 +65,22 @@ public interface IProxyTunnelBridge : IAsyncDisposable
     ValueTask StopAsync(CancellationToken ct = default);
 }
 
+/// <summary>No-op pin lease for upstream proxies that do not support rotation pinning.</summary>
+public sealed class NullPinLease : IDisposable
+{
+    public static readonly NullPinLease Instance = new();
+    public void Dispose() { }
+}
+
 /// <summary>Nguồn proxy thượng nguồn (External SOCKS5 hoặc USB Dcom HiLink).</summary>
 public interface IUpstreamProxy
 {
     ProxyType Type          { get; }
     string    LocalBindIp   { get; }
     int       LocalBindPort { get; }
+
+    bool IsPinned => false;
+    IDisposable PinForCriticalWorkflow() => NullPinLease.Instance;
 
     ValueTask<Socket> ConnectUpstreamAsync(string targetHost, int targetPort, CancellationToken ct);
     ValueTask<IpRotationResult> RotateIpAsync(CancellationToken ct = default);

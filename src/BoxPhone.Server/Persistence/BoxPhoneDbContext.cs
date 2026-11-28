@@ -23,7 +23,10 @@ internal sealed class SqliteWalInterceptor : DbConnectionInterceptor
     public override async Task ConnectionOpenedAsync(DbConnection connection,
         ConnectionEndEventData eventData, CancellationToken ct = default)
     {
-        ApplyWal(connection);
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText =
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-65536; PRAGMA busy_timeout=5000;";
+        await cmd.ExecuteNonQueryAsync(ct);
         await base.ConnectionOpenedAsync(connection, eventData, ct);
     }
 
@@ -31,7 +34,7 @@ internal sealed class SqliteWalInterceptor : DbConnectionInterceptor
     {
         using var cmd = connection.CreateCommand();
         cmd.CommandText =
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-65536;";
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-65536; PRAGMA busy_timeout=5000;";
         cmd.ExecuteNonQuery();
     }
 }

@@ -129,7 +129,7 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         await _adb.PushFileAsync(serial, configBytes, ConfigPath, 0x1A4, ct); // 0644
 
         // 6. Configure dummy route bp0, launch sing-box under GID 23333, and apply atomic iptables rules
-        string setupScript = BuildBootstrapRootScript();
+        string setupScript = BuildBootstrapRootScript(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
 
         string result = await _adb.ShellCommandAsync(serial, setupScript, ct);
         bool success = result.Contains("BP_SINGBOX_SETUP_DONE", StringComparison.Ordinal);
@@ -201,11 +201,65 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         }
         """;
 
-    internal static string BuildBootstrapRootScript() => $$"""
+    public static string BuildStealthTProxyScript(long unixEpochSeconds, int localRedirPort = RedirPort, int localDnsPort = DnsPort) => $$"""
+        su -c '
+        # 1. Sync system UTC clock (fixes SSL Handshake on batteryless boards) & clear static http_proxy
+        date -u @{{unixEpochSeconds}} >/dev/null 2>&1 || true
+        settings put global http_proxy :0
+        settings delete global http_proxy 2>/dev/null || true
+        settings delete global global_http_proxy_host 2>/dev/null || true
+        settings delete global global_http_proxy_port 2>/dev/null || true
+
+        # 2. Ensure the 5 core Google Play / DownloadManager packages are always enabled
+        for pkg in com.google.android.gsf com.google.android.gms com.android.vending com.android.providers.downloads com.android.providers.downloads.ui; do
+            pm enable $pkg >/dev/null 2>&1 || true
+        done
+
+        # 3. Block IPv6 with REJECT (NOT DROP, so Happy Eyeballs falls back to IPv4 in 1ms)
+        ip6tables -F OUTPUT 2>/dev/null || true
+        ip6tables -A OUTPUT -o lo -j ACCEPT 2>/dev/null || true
+        ip6tables -A OUTPUT -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || true
+
+        # 4. Force QUIC (UDP 443/80) to fall back immediately to TCP 443 for CH Play, Shopee and TikTok
+        iptables -F OUTPUT 2>/dev/null || true
+        iptables -A OUTPUT -o lo -j ACCEPT 2>/dev/null || true
+        iptables -A OUTPUT -m owner --gid-owner {{BypassGid}} -j RETURN
+        iptables -A OUTPUT -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable
+        iptables -A OUTPUT -p udp --dport 80 -j REJECT --reject-with icmp-port-unreachable
+        iptables -A OUTPUT -p udp ! --dport 53 -j REJECT --reject-with icmp-port-unreachable
+
+        # 5. Redirect DNS (including netd UID 0 daemon) and all TCP SYN into tunnel
+        iptables -t nat -N BOXPHONE_OUT 2>/dev/null || iptables -t nat -F BOXPHONE_OUT
+        iptables -t nat -A BOXPHONE_OUT -m owner --gid-owner {{BypassGid}} -j RETURN
+        iptables -t nat -A BOXPHONE_OUT -o lo -j RETURN
+        iptables -t nat -A BOXPHONE_OUT -d 127.0.0.0/8 -j RETURN
+        iptables -t nat -A BOXPHONE_OUT -p udp --dport 53 -j REDIRECT --to-ports {{localDnsPort}}
+        iptables -t nat -A BOXPHONE_OUT -p tcp --dport 53 -j REDIRECT --to-ports {{localDnsPort}}
+        iptables -t nat -A BOXPHONE_OUT -p tcp --syn -j REDIRECT --to-ports {{localRedirPort}}
+
+        iptables -t nat -D OUTPUT -j BOXPHONE_OUT 2>/dev/null || true
+        iptables -t nat -A OUTPUT -j BOXPHONE_OUT
+        '
+        """;
+
+    internal static string BuildBootstrapRootScript(long? unixEpochSeconds = null)
+    {
+        long epoch = unixEpochSeconds ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        return $$"""
         su -c '
         set -e
         rm -f {{ReadyMarker}}
         pkill -9 -f {{BinaryPath}} 2>/dev/null || true
+
+        # 0) Sync UTC clock & clear static proxy, ensure 5 core Play Store packages are enabled
+        date -u @{{epoch}} >/dev/null 2>&1 || true
+        settings put global http_proxy :0
+        settings delete global http_proxy 2>/dev/null || true
+        settings delete global global_http_proxy_host 2>/dev/null || true
+        settings delete global global_http_proxy_port 2>/dev/null || true
+        for pkg in com.google.android.gsf com.google.android.gms com.android.vending com.android.providers.downloads com.android.providers.downloads.ui; do
+          pm enable $pkg >/dev/null 2>&1 || true
+        done
 
         # 1) Dummy interface + default route so connect() never fails with ENETUNREACH when wlan0 & rmnet0 are off
         ip link add bp0 type dummy 2>/dev/null || true
@@ -229,6 +283,7 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         iptables -t nat -N BP_NAT_OUT 2>/dev/null || true
         iptables -t nat -F BP_NAT_OUT
         iptables -t nat -A BP_NAT_OUT -m owner --gid-owner {{BypassGid}} -j RETURN
+        iptables -t nat -A BP_NAT_OUT -o lo -j RETURN
         iptables -t nat -A BP_NAT_OUT -d 127.0.0.0/8 -j RETURN
         iptables -t nat -A BP_NAT_OUT -p udp --dport 53 -j REDIRECT --to-ports {{DnsPort}}
         iptables -t nat -A BP_NAT_OUT -p tcp --dport 53 -j REDIRECT --to-ports {{DnsPort}}
@@ -236,16 +291,19 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         while iptables -t nat -D OUTPUT -j BP_NAT_OUT 2>/dev/null; do :; done
         iptables -t nat -I OUTPUT 1 -j BP_NAT_OUT
 
-        # 4) iptables filter OUTPUT -> BP_FLT_OUT (hard-reject all non-53 UDP so QUIC/HTTP3 falls back to TCP 443)
+        # 4) iptables filter OUTPUT -> BP_FLT_OUT (hard-reject QUIC UDP 443/80 & all non-53 UDP so Cronet falls back to TCP 443 in <1ms)
         iptables -t filter -N BP_FLT_OUT 2>/dev/null || true
         iptables -t filter -F BP_FLT_OUT
         iptables -t filter -A BP_FLT_OUT -m owner --gid-owner {{BypassGid}} -j RETURN
+        iptables -t filter -A BP_FLT_OUT -o lo -j RETURN
         iptables -t filter -A BP_FLT_OUT -d 127.0.0.0/8 -j RETURN
+        iptables -t filter -A BP_FLT_OUT -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable
+        iptables -t filter -A BP_FLT_OUT -p udp --dport 80 -j REJECT --reject-with icmp-port-unreachable
         iptables -t filter -A BP_FLT_OUT -p udp ! --dport 53 -j REJECT --reject-with icmp-port-unreachable
         while iptables -t filter -D OUTPUT -j BP_FLT_OUT 2>/dev/null; do :; done
         iptables -t filter -I OUTPUT 1 -j BP_FLT_OUT
 
-        # 5) Block non-loopback IPv6 OUTPUT to prevent IPv6 leaks or stalls
+        # 5) Block non-loopback IPv6 OUTPUT with REJECT (never DROP) to avoid 30s stalls
         ip6tables -t filter -N BP_FLT6_OUT 2>/dev/null || true
         ip6tables -t filter -F BP_FLT6_OUT 2>/dev/null || true
         ip6tables -t filter -A BP_FLT6_OUT -o lo -j RETURN 2>/dev/null || true
@@ -257,4 +315,5 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         echo BP_SINGBOX_SETUP_DONE
         '
         """;
+    }
 }

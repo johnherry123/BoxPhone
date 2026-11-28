@@ -431,4 +431,36 @@ public sealed class WorkflowEngineTests
         var act = () => e.RunAsync("S", """{ "steps": [ { "op": "wait", "ms": 10 } ] }""", 0, false, null, cts.Token);
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
+
+    [Fact]
+    public async Task ProductionStealth_BlocksUiDumpCalls()
+    {
+        var (e, _, _) = Make();
+        var r = await Run(e, """{ "op": "assert_text", "text": "Giỏ hàng" }""",
+            extra: """ "productionStealth": true, """);
+
+        r.Success.Should().BeFalse();
+        r.Error.Should().Contain("ProductionStealth").And.Contain("uiautomator");
+    }
+
+    [Fact]
+    public async Task StealthWorkflowDeviceOps_RoutesUnicodeThroughClipboardPaste_NeverAdbShellInput()
+    {
+        var bridge = Substitute.For<IWorkflowTransportBridge>();
+        bridge.SetClipboardAndPasteAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
+            .Returns(ValueTask.CompletedTask);
+        bridge.InjectTouchAsync(Arg.Any<string>(), Arg.Any<HardwareTouch>(), Arg.Any<CancellationToken>())
+            .Returns(ValueTask.CompletedTask);
+
+        var ops = new StealthWorkflowDeviceOps(new HumanizerEngine(seed: 12), bridge);
+
+        await ops.InputTextAsync("SER-S1", "tai nghe không dây màu đen", CancellationToken.None);
+        await bridge.Received(1).SetClipboardAndPasteAsync(
+            "SER-S1", "tai nghe không dây màu đen", Arg.Is<ulong>(seq => seq > 0), Arg.Any<CancellationToken>());
+        await bridge.DidNotReceiveWithAnyArgs().ShellAsync(default!, default!, default);
+
+        await ops.TapAsync("SER-S1", 540, 1200, 1080, 2340, CancellationToken.None);
+        await bridge.Received(1).InjectTouchAsync("SER-S1", Arg.Is<HardwareTouch>(t => t.Phase == TouchPhase.Begin), Arg.Any<CancellationToken>());
+        await bridge.Received(1).InjectTouchAsync("SER-S1", Arg.Is<HardwareTouch>(t => t.Phase == TouchPhase.End), Arg.Any<CancellationToken>());
+    }
 }

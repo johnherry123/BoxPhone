@@ -226,14 +226,18 @@ public sealed class PcUsbNetworkCoordinator
                     serial,
                     NetworkLinkPolicy.RadioCommand(KeepUnderlyingNetwork) + "; " +
                     "settings put global http_proxy :0; settings delete global http_proxy 2>/dev/null; " +
+                    "settings delete global global_http_proxy_host 2>/dev/null; settings delete global global_http_proxy_port 2>/dev/null; " +
                     "settings put global captive_portal_mode 0; " +
                     "settings put global download_manager_max_bytes_over_mobile 5368709120; " +
                     "settings put global download_manager_recommended_max_bytes_over_mobile 5368709120",
                     ct);
 
+                bool allowVpnFallback = NetworkLinkPolicy.AllowVpnFallbackForDevice(
+                    _allowUnrootedVpnFallback, dev.TargetPackage);
+
                 tunnelOk = _tunnelBootstrapperOverride is not null
                     ? await _tunnelBootstrapperOverride(serial, ct)
-                    : await EnsureUsbCableTunnelAsync(adb!, serial, ct);
+                    : await EnsureUsbCableTunnelAsync(adb!, serial, ct, allowVpnFallback);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -249,7 +253,11 @@ public sealed class PcUsbNetworkCoordinator
                 await db.SaveChangesAsync(ct);
 
                 if (_supervisor.TryGet(serial, out var tAct) && tAct is DeviceActor ctAct)
+                {
                     ctAct.UpdateNetworkTelemetry(string.Empty, 0);
+                    if (NetworkLinkPolicy.IsProtectedTargetApp(dev.TargetPackage))
+                        ctAct.TripCircuitBreaker("Lost Root on protected Shopee/TikTok device — VPN fallback blocked");
+                }
 
                 return new NetworkApplyResult(
                     false, serial, dev.NetworkMode, string.Empty, string.Empty, string.Empty, 0,
@@ -498,14 +506,18 @@ public sealed class PcUsbNetworkCoordinator
     /// Production default (<c>_allowUnrootedVpnFallback == false</c>): ONLY permits <see cref="RootTProxyBootstrapper"/>;
     /// NEVER silently installs or activates <c>sockstun.apk</c> if Root or TProxy fails.
     /// </summary>
-    internal async Task<bool> EnsureUsbCableTunnelAsync(AdbSmartSocketClient adb, string serial, CancellationToken ct)
+    internal Task<bool> EnsureUsbCableTunnelAsync(AdbSmartSocketClient adb, string serial, CancellationToken ct)
+        => EnsureUsbCableTunnelAsync(adb, serial, ct, _allowUnrootedVpnFallback);
+
+    internal async Task<bool> EnsureUsbCableTunnelAsync(
+        AdbSmartSocketClient adb, string serial, CancellationToken ct, bool allowVpnFallback)
     {
         var strategies = new List<IDeviceNetworkBootstrapper>(2)
         {
             new RootTProxyBootstrapper(adb, _log, KeepUnderlyingNetwork)
         };
 
-        if (_allowUnrootedVpnFallback)
+        if (allowVpnFallback)
         {
 #pragma warning disable CS0618 // Obsolete — explicit non-Production test opt-in only
             strategies.Add(new VpnApkBootstrapper(adb, _log));
@@ -524,8 +536,8 @@ public sealed class PcUsbNetworkCoordinator
         }
 
         _log.LogError(
-            "[{S}] Network tunnel bootstrap FAILED (AllowUnrootedVpnFallback={AllowFallback}) — keeping HardKillSwitch ENGAGED.",
-            serial, _allowUnrootedVpnFallback);
+            "[{S}] Network tunnel bootstrap FAILED (AllowVpnFallback={AllowFallback}) — keeping HardKillSwitch ENGAGED.",
+            serial, allowVpnFallback);
         return false;
     }
 }

@@ -1,11 +1,20 @@
 // ===========================================================================
 // BoxPhone.Tests.Hardening — secrets guard, reverse tunnel health, FFmpeg loading
 // ===========================================================================
+using System.Threading.Channels;
 using BoxPhone.Runtime.Vision;
 using BoxPhone.Server.Auth;
+using BoxPhone.Server.Persistence;
+using BoxPhone.Server.Services;
+using BoxPhone.Server.SessionReset;
 using BoxPhone.Tests.Helpers;
+using BoxPhone.Transport.Adb;
+using BoxPhone.Transport.Bootstrapping;
 using BoxPhone.Transport.Port;
+using BoxPhone.Transport.Scrcpy;
 using FFmpeg.AutoGen;
+using Microsoft.Extensions.DependencyInjection;
+using OpenCvSharp;
 
 namespace BoxPhone.Tests.Hardening;
 
@@ -39,6 +48,17 @@ public sealed class SecretGuardTests
     {
         var act = () => SecretGuard.EnsureSafe("short", "admin");
         act.Should().Throw<InvalidOperationException>().WithMessage("*Refusing to start*");
+    }
+}
+
+public sealed class DeviceClockTests
+{
+    [Fact]
+    public void SetTimeCommand_UsesUnixMilliseconds()
+    {
+        var t = new DateTimeOffset(2026, 12, 12, 13, 0, 0, TimeSpan.Zero);
+        DeviceClock.SetTimeCommand(t).Should().Be($"cmd alarm set-time {t.ToUnixTimeMilliseconds()}");
+        DeviceClock.SetTimeCommand(t.ToOffset(TimeSpan.FromHours(7))).Should().Be(DeviceClock.SetTimeCommand(t));
     }
 }
 
@@ -100,5 +120,144 @@ public sealed class FfmpegLoadingTests
         H264FrameDecoder.EnsureFfmpegLibrariesLoaded(TestLoggerFactory.Create<H264FrameDecoder>(), "TEST");
         uint major = ffmpeg.avcodec_version() >> 16;
         major.Should().Be(61, "FFmpeg.AutoGen 7.1.1 binds libavcodec 61 (FFmpeg 7.1)");
+    }
+}
+
+public sealed class StealthAndProductionHardeningTests
+{
+    [Fact]
+    public void BuildStealthTProxyScript_IncludesClockSync_PlayPackages_RejectsAndRedirect()
+    {
+        string script = RootTProxyBootstrapper.BuildStealthTProxyScript(1795851000L, 10888, 10853);
+        script.Should().Contain("date -u @1795851000");
+        script.Should().Contain("settings put global http_proxy :0");
+        script.Should().Contain("settings delete global global_http_proxy_host");
+        script.Should().Contain("com.android.vending");
+        script.Should().Contain("com.google.android.gms");
+        script.Should().Contain("com.google.android.gsf");
+        script.Should().Contain("com.android.providers.downloads");
+        script.Should().Contain("icmp6-adm-prohibited");
+        script.Should().Contain("--dport 443 -j REJECT --reject-with icmp-port-unreachable");
+        script.Should().Contain("--dport 80 -j REJECT --reject-with icmp-port-unreachable");
+        script.Should().Contain("REDIRECT --to-ports 10853");
+        script.Should().Contain("REDIRECT --to-ports 10888");
+    }
+
+    [Fact]
+    public void BuildDeepIdentityResetScript_PreservesGApps_RotatesBootIdAndAbxSsaid()
+    {
+        string script = DeviceSessionResetOrchestrator.BuildDeepIdentityResetScript(
+            ["com.shopee.vn", "com.android.vending", "com.google.android.gms", "com.ss.android.ugc.trill"],
+            "abcdef0123456789",
+            "11111111-2222-3333-4444-555555555555");
+
+        script.Should().Contain("/proc/sys/kernel/random/boot_id");
+        script.Should().Contain("mount --bind /data/local/tmp/.bp_boot_id /proc/sys/kernel/random/boot_id");
+        script.Should().Contain("settings_ssaid.xml");
+        script.Should().Contain("abx2xml");
+        script.Should().Contain("xml2abx");
+        script.Should().Contain("com.shopee.vn");
+        script.Should().NotContain("pm clear com.android.vending");
+        script.Should().NotContain("pm clear com.google.android.gms");
+    }
+
+    [Fact]
+    public void NetworkLinkPolicy_BlocksVpnFallbackForShopeeAndTikTok()
+    {
+        NetworkLinkPolicy.IsProtectedTargetApp("com.shopee.vn").Should().BeTrue();
+        NetworkLinkPolicy.IsProtectedTargetApp("com.ss.android.ugc.trill").Should().BeTrue();
+        NetworkLinkPolicy.AllowVpnFallbackForDevice(true, "com.shopee.vn").Should().BeFalse();
+        NetworkLinkPolicy.AllowVpnFallbackForDevice(true, "com.android.settings").Should().BeTrue();
+        NetworkLinkPolicy.AllowVpnFallbackForDevice(false, "com.android.settings").Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ScrcpyServerManager_UsesRandomizedHwComposerJarPath()
+    {
+        await using var adb = new AdbSmartSocketClient(TestLoggerFactory.Create<AdbSmartSocketClient>(), "127.0.0.1", 5037);
+        var mgr = new ScrcpyServerManager(TestLoggerFactory.Create<ScrcpyServerManager>(), adb, "SER-X");
+        mgr.RemoteJarPath.Should().StartWith("/data/local/tmp/.hw_composer_");
+        mgr.RemoteJarPath.Should().EndWith(".jar");
+        mgr.RemoteJarPath.Should().NotContain("scrcpy-server");
+    }
+
+    [Fact]
+    public void ScrcpyControlSocket_SamplesVariableHumanTouchPressure()
+    {
+        using var sock = new ScrcpyControlSocket(null, new MemoryStream(), TestLoggerFactory.Create<ScrcpyControlSocket>(), "SER-P");
+        var downs = Enumerable.Range(0, 40).Select(_ => sock.NextTouchPressureFloat(TouchPhase.Begin)).ToList();
+        downs.Should().OnlyContain(p => p >= 0.42f && p <= 0.68f);
+        downs.Distinct().Count().Should().BeGreaterThan(5);
+        downs.Should().NotContain(1.0f);
+
+        float move = sock.NextTouchPressureFloat(TouchPhase.Move);
+        move.Should().BeInRange(0.39f, 0.71f);
+        sock.NextTouchPressureFloat(TouchPhase.End).Should().Be(0f);
+    }
+
+    [Fact]
+    public void H264FrameDecoder_ShouldDecodeNalPacket_EnforcesPolicies()
+    {
+        var ch = Channel.CreateUnbounded<H264NalUnit>();
+        var dec = new H264FrameDecoder(TestLoggerFactory.Create<H264FrameDecoder>(), ch, "SER-V");
+        byte[] sps = [0x00, 0x00, 0x00, 0x01, 0x67, 0x64];
+        byte[] idr = [0x00, 0x00, 0x00, 0x01, 0x65, 0x88];
+        byte[] pfr = [0x00, 0x00, 0x00, 0x01, 0x41, 0x9A];
+
+        long tick = 0;
+        dec.ShouldDecodeNalPacket(pfr, VideoDecodePolicy.Paused, ref tick).Should().BeFalse();
+        dec.ShouldDecodeNalPacket(pfr, VideoDecodePolicy.FullRealtime, ref tick).Should().BeTrue();
+        dec.ShouldDecodeNalPacket(sps, VideoDecodePolicy.KeyframeThrottled, ref tick).Should().BeTrue();
+        dec.ShouldDecodeNalPacket(pfr, VideoDecodePolicy.KeyframeThrottled, ref tick).Should().BeFalse();
+        dec.ShouldDecodeNalPacket(idr, VideoDecodePolicy.KeyframeThrottled, ref tick).Should().BeTrue();
+        dec.ShouldDecodeNalPacket(idr, VideoDecodePolicy.KeyframeThrottled, ref tick).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task PaddleOcrOnnxEngine_WithoutModelFile_EntersStubModeSafely()
+    {
+        await using var ocr = new PaddleOcrOnnxEngine(TestLoggerFactory.Create<PaddleOcrOnnxEngine>(), "models/nonexistent.onnx");
+        await ocr.InitializeAsync();
+        ocr.IsStubMode.Should().BeTrue();
+
+        using var mat = new Mat(100, 200, MatType.CV_8UC3, new Scalar(255, 255, 255));
+        var res = ocr.RecognizeText(mat, new Rect(10, 10, 80, 30));
+        res.Text.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void DynamicDeviceUpstreamProxy_PinLease_TracksRefCount()
+    {
+        var sc = new ServiceCollection();
+        sc.AddLogging();
+        using var sp = sc.BuildServiceProvider();
+        var proxy = new DynamicDeviceUpstreamProxy(
+            "SER-PIN",
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance);
+
+        proxy.IsPinned.Should().BeFalse();
+        var pin1 = proxy.PinForCriticalWorkflow();
+        var pin2 = proxy.PinForCriticalWorkflow();
+        proxy.IsPinned.Should().BeTrue();
+        pin1.Dispose();
+        pin1.Dispose(); // idempotent double-dispose must NOT decrement twice
+        proxy.IsPinned.Should().BeTrue();
+        pin2.Dispose();
+        proxy.IsPinned.Should().BeFalse();
+    }
+
+    [Fact]
+    public void WsTicketStore_IssuesSingleUseTicketsWithTtl()
+    {
+        var t0 = DateTimeOffset.UtcNow;
+        string ticket = WsTicketStore.IssueTicket(TimeSpan.FromSeconds(30), t0);
+        ticket.Should().NotBeNullOrWhiteSpace();
+
+        WsTicketStore.TryConsumeTicket(ticket, t0.AddSeconds(10)).Should().BeTrue();
+        WsTicketStore.TryConsumeTicket(ticket, t0.AddSeconds(11)).Should().BeFalse("ticket is single-use");
+
+        string expired = WsTicketStore.IssueTicket(TimeSpan.FromSeconds(30), t0);
+        WsTicketStore.TryConsumeTicket(expired, t0.AddSeconds(31)).Should().BeFalse("expired ticket must be rejected");
     }
 }

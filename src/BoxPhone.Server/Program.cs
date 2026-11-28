@@ -130,7 +130,10 @@ try
         builder.Services.AddSingleton<IDeviceTransportFactory, RealDeviceTransportFactory>();
         builder.Services.AddHostedService<ProxyAutoRotationService>();
         builder.Services.AddHostedService<ReverseTunnelWatchdog>();
-        builder.Services.AddSingleton<IWorkflowDeviceOps, AdbWorkflowDeviceOps>();
+        builder.Services.AddHostedService<DeviceClockSyncService>();
+        builder.Services.AddSingleton<IHumanizerEngine>(sp => sp.GetRequiredService<HumanizerEngine>());
+        builder.Services.AddSingleton<IWorkflowTransportBridge, ScrcpyWorkflowTransportBridge>();
+        builder.Services.AddSingleton<IWorkflowDeviceOps, StealthWorkflowDeviceOps>();
         builder.Services.AddSingleton<IWorkflowRunner, WorkflowEngine>();
     }
     else
@@ -231,7 +234,10 @@ try
         await relay.HandleAsync(ctx, serial, ct)).RequireAuthorization();
 
     app.MapHub<DeviceHub>("/hub/device").RequireAuthorization();
+    app.MapHub<DeviceHub>("/hubs/device").RequireAuthorization();
     app.MapHub<TelemetryHub>("/hubs/telemetry").RequireAuthorization();
+    app.MapPost("/api/auth/ws-ticket", () =>
+        Results.Ok(new { ticket = WsTicketStore.IssueTicket(), expiresInSeconds = 30 })).RequireAuthorization();
     app.MapHealthChecks("/health");
 
     // Ensure DB + WAL on startup, plus non-destructive column migrations for existing boxphone.db

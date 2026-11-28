@@ -25,6 +25,25 @@ public sealed class DynamicDeviceUpstreamProxy : IUpstreamProxy
     private readonly ILoggerFactory       _loggerFactory;
     private volatile ProxyType            _lastKnownType = ProxyType.ExternalSocks5;
     private volatile bool                 _typeResolved;
+    private int                           _criticalSectionPinCount;
+
+    public bool IsPinned => Volatile.Read(ref _criticalSectionPinCount) > 0;
+
+    /// <summary>
+    /// Pins the active proxy IP during critical workflow steps (e.g. Shopee checkout)
+    /// so <see cref="ProxyAutoRotationService"/> defers IP rotation until disposed.
+    /// </summary>
+    public IDisposable PinForCriticalWorkflow()
+    {
+        Interlocked.Increment(ref _criticalSectionPinCount);
+        return new PinLease(() => Interlocked.Decrement(ref _criticalSectionPinCount));
+    }
+
+    private sealed class PinLease(Action onDispose) : IDisposable
+    {
+        private int _disposed;
+        public void Dispose() { if (Interlocked.Exchange(ref _disposed, 1) == 0) onDispose(); }
+    }
 
     public DynamicDeviceUpstreamProxy(
         string               serial,

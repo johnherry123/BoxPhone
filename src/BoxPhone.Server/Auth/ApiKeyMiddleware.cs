@@ -36,6 +36,17 @@ public sealed class ApiKeyMiddleware
             return;
         }
 
+        string? wsTicket = GetWsTicket(ctx);
+        if (!string.IsNullOrEmpty(wsTicket) && WsTicketStore.TryConsumeTicket(wsTicket))
+        {
+            var claims    = new[] { new Claim(ClaimTypes.Name, "ws-ticket-user"),
+                                     new Claim(ClaimTypes.Role, "api") };
+            var identity  = new ClaimsIdentity(claims, "WsTicket");
+            ctx.User      = new ClaimsPrincipal(identity);
+            await _next(ctx);
+            return;
+        }
+
         string? key = GetApiKey(ctx);
         if (!string.IsNullOrEmpty(key) &&
             !string.IsNullOrEmpty(_configuredKey) &&
@@ -51,6 +62,23 @@ public sealed class ApiKeyMiddleware
     }
 
     // -------------------------------------------------------------------------
+
+    private static string? GetWsTicket(HttpContext ctx)
+    {
+        if (ctx.Request.Query.TryGetValue("ws_ticket", out StringValues ticket) &&
+            !StringValues.IsNullOrEmpty(ticket))
+            return ticket.ToString();
+
+        if (ctx.Request.Query.TryGetValue("access_token", out StringValues tokenQry) &&
+            !StringValues.IsNullOrEmpty(tokenQry))
+        {
+            string val = tokenQry.ToString();
+            // Single-use ticket if NOT matching a JWT (3 segments) or raw API key
+            if (!val.Contains('.'))
+                return val;
+        }
+        return null;
+    }
 
     private static string? GetApiKey(HttpContext ctx)
     {

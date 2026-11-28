@@ -24,6 +24,13 @@ using OpenCvSharp;
 
 namespace BoxPhone.Runtime.Vision;
 
+public enum VideoDecodePolicy
+{
+    FullRealtime,
+    KeyframeThrottled,
+    Paused
+}
+
 /// <summary>
 /// Giải mã luồng raw H.264 NAL units sang khung hình OpenCV Mat (BGR24).
 /// Implements IAsyncDisposable — phải gọi await DisposeAsync() để giải phóng
@@ -68,6 +75,13 @@ public sealed class H264FrameDecoder : IAsyncDisposable
 
     // Decode-on-demand throttle: only decode at this FPS for Vision Engine
     public  int VisionFps    { get; init; } = 8;
+
+    /// <summary>
+    /// Live decoding policy: FullRealtime (all frames), KeyframeThrottled (SPS/PPS + 1 IDR/3s),
+    /// or Paused (no decode — saves ~85-100% CPU when dozens of devices idle on live streams).
+    /// </summary>
+    public VideoDecodePolicy DecodePolicy { get; set; } = VideoDecodePolicy.FullRealtime;
+    private long _lastIdrDecodedTick;
 
     public long DecodedFrameCount => Interlocked.Read(ref _decodedFrameCount);
 
@@ -200,6 +214,42 @@ public sealed class H264FrameDecoder : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Byte-level H.264 Annex-B filter for low-CPU farm mode (40-100 devices on TikTok/Shopee Live).
+    /// Always keeps SPS(7)/PPS(8), throttles IDR(5) to once every 3000ms, and drops P-frames(1).
+    /// </summary>
+    public bool ShouldDecodeNalPacket(
+        ReadOnlySpan<byte> annexBPacket,
+        VideoDecodePolicy policy,
+        ref long lastIdrDecodedTick)
+    {
+        if (policy == VideoDecodePolicy.Paused) return false;
+        if (policy == VideoDecodePolicy.FullRealtime) return true;
+
+        for (int i = 0; i < annexBPacket.Length - 4; i++)
+        {
+            int nalOffset = (annexBPacket[i] == 0 && annexBPacket[i + 1] == 0 && annexBPacket[i + 2] == 1) ? i + 3
+                          : (annexBPacket[i] == 0 && annexBPacket[i + 1] == 0 && annexBPacket[i + 2] == 0 && annexBPacket[i + 3] == 1) ? i + 4
+                          : -1;
+            if (nalOffset == -1 || nalOffset >= annexBPacket.Length) continue;
+
+            int nalType = annexBPacket[nalOffset] & 0x1F;
+            if (nalType is 7 or 8) return true;
+
+            if (nalType == 5)
+            {
+                long now = Environment.TickCount64;
+                if (lastIdrDecodedTick == 0 || now - lastIdrDecodedTick >= 3000)
+                {
+                    lastIdrDecodedTick = now;
+                    return true;
+                }
+                return false;
+            }
+        }
+        return false;
+    }
+
     // -------------------------------------------------------------------------
     // Decode loop (runs in background Task — NOT unsafe)
     // -------------------------------------------------------------------------
@@ -223,6 +273,11 @@ public sealed class H264FrameDecoder : IAsyncDisposable
                 if (_stubMode)
                 {
                     // Drain NAL units without FFmpeg Mat conversion — stub mode
+                    continue;
+                }
+
+                if (!ShouldDecodeNalPacket(nal.Data.Span, DecodePolicy, ref _lastIdrDecodedTick))
+                {
                     continue;
                 }
 

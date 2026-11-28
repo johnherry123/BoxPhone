@@ -63,6 +63,12 @@ public sealed class WorkflowDefinition
     /// <summary>Insert a human think-time before taps / swipes (ignored for steps with "fast": true).</summary>
     public bool AutoThink   { get; set; } = true;
 
+    /// <summary>
+    /// When true, uiautomator dump (UiDump) is forbidden during live execution to avoid
+    /// 60FPS live-stream hangs and Accessibility bot flags.
+    /// </summary>
+    public bool ProductionStealth { get; set; } = false;
+
     public Dictionary<string, string> Vars { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<WorkflowStep>         Steps { get; set; } = [];
 }

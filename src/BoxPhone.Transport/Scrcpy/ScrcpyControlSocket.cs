@@ -51,7 +51,33 @@ public sealed class ScrcpyControlSocket : IDisposable
     private const ushort UhidVid = 0x05D5; // Mirage/scrcpy vendor id
     private const ushort UhidPid = 0x2080;
 
-    private bool _uhidCreated;
+    private bool  _uhidCreated;
+    private float _currentTouchPressure = 0.55f;
+
+    /// <summary>
+    /// Samples human-like normalized touch pressure:
+    ///   • Begin: Normal around 0.55f clamped to [0.42f .. 0.68f]
+    ///   • Move:  Previous pressure jittered by ±0.03f within [0.39f .. 0.71f]
+    ///   • End:   0.0f
+    /// Never emits a constant 1.0f (0xFFFF) signature.
+    /// </summary>
+    public float NextTouchPressureFloat(TouchPhase phase)
+    {
+        if (phase == TouchPhase.End) return 0f;
+
+        if (phase == TouchPhase.Begin)
+        {
+            double u1 = 1.0 - Random.Shared.NextDouble();
+            double u2 = 1.0 - Random.Shared.NextDouble();
+            double z  = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
+            _currentTouchPressure = Math.Clamp(0.55f + (float)(z * 0.045), 0.42f, 0.68f);
+            return _currentTouchPressure;
+        }
+
+        float delta = (float)(Random.Shared.NextDouble() * 0.06 - 0.03);
+        _currentTouchPressure = Math.Clamp(_currentTouchPressure + delta, 0.39f, 0.71f);
+        return _currentTouchPressure;
+    }
 
     public string Serial => _serial;
 
@@ -148,9 +174,10 @@ public sealed class ScrcpyControlSocket : IDisposable
         ushort contactId = (ushort)touch.SlotId;
         ushort absX = (ushort)Math.Clamp((int)(touch.NormX * 32767), 0, 32767);
         ushort absY = (ushort)Math.Clamp((int)(touch.NormY * 32767), 0, 32767);
+        float pFloat = NextTouchPressureFloat(touch.Phase);
         ushort pressure = touch.Phase == TouchPhase.End
             ? (ushort)0
-            : (ushort)Math.Clamp((int)(touch.PressureRaw / 255.0f * 1023f), 1, 1023);
+            : (ushort)Math.Clamp((int)MathF.Round(pFloat * 1022f), 1, 1022);
 
         const int reportSize = 9;
         byte[] report = new byte[reportSize];
@@ -202,9 +229,10 @@ public sealed class ScrcpyControlSocket : IDisposable
 
         int    absX         = Math.Clamp((int)(touch.NormX * screenWidth),  0, Math.Max(0, screenWidth  - 1));
         int    absY         = Math.Clamp((int)(touch.NormY * screenHeight), 0, Math.Max(0, screenHeight - 1));
+        float  pFloat       = NextTouchPressureFloat(touch.Phase);
         ushort pressure     = touch.Phase == TouchPhase.End
                                 ? (ushort)0
-                                : (ushort)Math.Clamp((int)(touch.PressureRaw / 255.0f * 65535f), 1, 65535);
+                                : (ushort)Math.Clamp((int)MathF.Round(pFloat * 65535f), 1, 65534);
         int    actionButton = touch.Phase == TouchPhase.Move ? 0 : ButtonPrimary;
         int    buttons      = touch.Phase == TouchPhase.End  ? 0 : ButtonPrimary;
 
@@ -315,18 +343,20 @@ public sealed class ScrcpyControlSocket : IDisposable
     /// SC_CONTROL_MSG_TYPE_SET_CLIPBOARD (type=9).
     /// </summary>
     public async ValueTask SetClipboardAsync(string text, bool paste = false,
-                                              CancellationToken ct = default)
+                                              CancellationToken ct = default,
+                                              ulong sequence = 0)
     {
         // [1]  type = 9
-        // [8]  sequence (long BE) — correlation id, we use 0
+        // [8]  sequence (long BE)
         // [1]  paste (bool)
         // [4]  text length (uint BE)
         // [N]  text (UTF-8)
+        ulong effectiveSeq = sequence != 0 ? sequence : (paste ? (ulong)Random.Shared.NextInt64(1, long.MaxValue) : 0UL);
         byte[] textBytes = Encoding.UTF8.GetBytes(text);
         byte[] msg = new byte[1 + 8 + 1 + 4 + textBytes.Length];
         int i = 0;
         msg[i++] = AdbConstants.MsgSetClipboard;
-        WriteInt64Be(msg, i, 0L); i += 8; // sequence
+        WriteInt64Be(msg, i, unchecked((long)effectiveSeq)); i += 8; // sequence
         msg[i++] = paste ? (byte)1 : (byte)0;
         WriteInt32Be(msg, i, textBytes.Length); i += 4;
         textBytes.CopyTo(msg, i);

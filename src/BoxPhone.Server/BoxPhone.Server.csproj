@@ -24,7 +24,7 @@
     <ProjectReference Include="..\BoxPhone.Networking\BoxPhone.Networking.csproj" />
     <ProjectReference Include="..\BoxPhone.Transport\BoxPhone.Transport.csproj" />
   </ItemGroup>
-  <ItemGroup>
+  <ItemGroup Condition="Exists('..\..\tools\scrcpy-server.jar')">
     <Content Include="..\..\tools\scrcpy-server.jar" Link="tools\scrcpy-server.jar" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <!-- FFmpeg 7.x shared DLLs (not in git, see tools/README.md) → ./ffmpeg next to the server exe -->

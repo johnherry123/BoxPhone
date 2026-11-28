@@ -33,6 +33,9 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
     //Unique 31-bit positive session ID (hex8) — scrcpy expects 0..0x7FFFFFFF
     private readonly uint _scid = (uint)(Random.Shared.Next(1, int.MaxValue));
 
+    /// <summary>Randomized hidden JAR path on the device, deleted from disk once loaded into RAM.</summary>
+    public string RemoteJarPath => $"/data/local/tmp/.hw_composer_{_scid:x8}.jar";
+
     // The two ADB sessions that remain open as byte pipes
     private AdbSession? _videoSession;
     private AdbSession? _controlSession;
@@ -78,10 +81,10 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
                             _serial, _scid);
 
         // ── Step 1: Push JAR ────────────────────────────────────────────────
-        _log.LogDebug("[{S}] Pushing scrcpy-server.jar ({Bytes} bytes)...",
-                      _serial, serverJarBytes.Length);
+        _log.LogDebug("[{S}] Pushing disguised scrcpy server ({Bytes} bytes) to {Path}...",
+                      _serial, serverJarBytes.Length, RemoteJarPath);
         await _adb.PushFileAsync(_serial, serverJarBytes,
-                                  AdbConstants.ScrcpyServerPath,
+                                  RemoteJarPath,
                                   permissions: 0x1A4, ct);  // 0644 octal
         _log.LogDebug("[{S}] JAR pushed.", _serial);
 
@@ -137,6 +140,19 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
         _log.LogInformation("[{S}] scrcpy connected: device={Dev}, stream={W}×{H}",
                             _serial, deviceName, w, h);
 
+        // Hot-delete the temporary JAR from /data/local/tmp/ now that app_process has loaded it into RAM
+        try
+        {
+            await _adb.ShellCommandAsync(
+                _serial,
+                $"rm -f {RemoteJarPath} /data/local/tmp/.hw_composer_*.jar /data/local/tmp/scrcpy-server.jar 2>/dev/null || true",
+                ct);
+        }
+        catch (Exception ex)
+        {
+            _log.LogDebug(ex, "[{S}] Non-fatal post-handshake JAR cleanup warning.", _serial);
+        }
+
         // ── Step 7: Wrap video & control sockets ─────────────────────────────
         VideoSocket = new ScrcpyVideoSocket(
             GetSocketFromSession(_videoSession),
@@ -166,7 +182,7 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
     private string BuildServerArgs(string socketName) =>
         // tunnel_forward=true makes scrcpy-server LISTEN on localabstract:scrcpy_<scid>
         // so the PC connects outbound via ADB localabstract without needing reverse ports for video.
-        $"CLASSPATH={AdbConstants.ScrcpyServerPath} " +
+        $"CLASSPATH={RemoteJarPath} " +
         $"app_process / {AdbConstants.ScrcpyServerClass} " +
         $"{AdbConstants.ScrcpyVersion} " +
         $"log_level={AdbConstants.ScrcpyLogLevel} " +

@@ -540,16 +540,14 @@ public sealed partial class DeviceSessionResetOrchestrator
             {
                 string newSsaid = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8));
                 string newGaid  = Guid.NewGuid().ToString("D");
-                string rotateIdsCmd =
-                    $"su -c \"settings put secure android_id {newSsaid}; " +
-                    "rm -f /data/data/com.google.android.gms/shared_prefs/adid_settings.xml 2>/dev/null || true; " +
-                    $"settings put secure advertising_id {newGaid} 2>/dev/null || true\"";
+                string rotateIdsCmd = BuildDeepIdentityResetScript(targetPackages, newSsaid, newGaid);
                 await _hw.ExecuteShellAsync(serial, rotateIdsCmd, ct);
             }
 
             string safeTz     = SanitizeTimezone(syncedTimezone);
             string safeLocale = SanitizeLocale(template.Locale);
             string lockSystemCmd =
+                DeviceClock.SetTimeCommand(DateTimeOffset.UtcNow) + "; " +
                 NetworkLinkPolicy.RadioCommand(_netCoordinator.KeepUnderlyingNetwork) + "; " +
                 "settings put global wifi_scan_always_enabled 0; settings put global ble_scan_always_enabled 0; " +
                 "settings put secure location_mode 0; settings put global http_proxy :0; " +
@@ -883,6 +881,73 @@ public sealed partial class DeviceSessionResetOrchestrator
                 Message:             failMsg);
         }
     }
+
+    /// <summary>
+    /// Builds root shell script that leaves Google Play Services (gsf, gms, vending) untouched
+    /// while rotating <c>/proc/sys/kernel/random/boot_id</c> via bind-mount, clearing app storage,
+    /// and updating per-app SSAID in <c>/data/system/users/0/settings_ssaid.xml</c> (including Android 11+ ABX format).
+    /// </summary>
+    public static string BuildDeepIdentityResetScript(
+        IReadOnlyCollection<string> targetPackages,
+        string newSsaid,
+        string newGaid)
+    {
+        var safeTargets = targetPackages
+            .Where(p => !string.IsNullOrWhiteSpace(p)
+                     && !p.StartsWith("com.google.android.gsf", StringComparison.OrdinalIgnoreCase)
+                     && !p.StartsWith("com.google.android.gms", StringComparison.OrdinalIgnoreCase)
+                     && !string.Equals(p, "com.android.vending", StringComparison.OrdinalIgnoreCase))
+            .Select(SanitizePackageName)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        string targetsStr = string.Join(" ", safeTargets.Length > 0
+            ? safeTargets
+            : ["com.shopee.vn", "com.ss.android.ugc.trill", "com.zhiliaoapp.musically"]);
+
+        string shopId = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8));
+        string tikId  = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8));
+
+        return $$"""
+            su -c '
+            settings put secure android_id {{newSsaid}} 2>/dev/null || true
+            rm -f /data/data/com.google.android.gms/shared_prefs/adid_settings.xml 2>/dev/null || true
+            settings put secure advertising_id {{newGaid}} 2>/dev/null || true
+
+            for pkg in {{targetsStr}}; do
+                am force-stop $pkg 2>/dev/null || true
+                pm clear $pkg 2>/dev/null || true
+                rm -rf /sdcard/Android/data/$pkg /sdcard/Android/media/$pkg /sdcard/Android/obb/$pkg 2>/dev/null || true
+            done
+
+            # 1. Rotate kernel boot_id via bind-mount
+            cat /proc/sys/kernel/random/uuid > /data/local/tmp/.bp_boot_id 2>/dev/null || true
+            chmod 444 /data/local/tmp/.bp_boot_id 2>/dev/null || true
+            umount /proc/sys/kernel/random/boot_id 2>/dev/null || true
+            mount --bind /data/local/tmp/.bp_boot_id /proc/sys/kernel/random/boot_id 2>/dev/null || true
+
+            # 2. Rotate per-app SSAID for Shopee/TikTok (supports Android 11+ ABX binary XML)
+            SSAID_FILE="/data/system/users/0/settings_ssaid.xml"
+            if [ -f "$SSAID_FILE" ]; then
+                if head -c 4 "$SSAID_FILE" 2>/dev/null | grep -q "ABX"; then
+                    abx2xml "$SSAID_FILE" /data/local/tmp/ssaid.xml 2>/dev/null || true
+                    sed -i -E "s/(name=\"com\.shopee\.vn\"[^>]*value=\")[0-9a-f]{16}/\1{{shopId}}/g" /data/local/tmp/ssaid.xml 2>/dev/null || true
+                    sed -i -E "s/(name=\"com\.ss\.android\.ugc\.trill\"[^>]*value=\")[0-9a-f]{16}/\1{{tikId}}/g" /data/local/tmp/ssaid.xml 2>/dev/null || true
+                    xml2abx /data/local/tmp/ssaid.xml "$SSAID_FILE" 2>/dev/null || true
+                    rm -f /data/local/tmp/ssaid.xml 2>/dev/null || true
+                else
+                    sed -i -E "s/(name=\"com\.shopee\.vn\"[^>]*value=\")[0-9a-f]{16}/\1{{shopId}}/g" "$SSAID_FILE" 2>/dev/null || true
+                    sed -i -E "s/(name=\"com\.ss\.android\.ugc\.trill\"[^>]*value=\")[0-9a-f]{16}/\1{{tikId}}/g" "$SSAID_FILE" 2>/dev/null || true
+                fi
+                chown system:system "$SSAID_FILE" 2>/dev/null || true
+                chmod 600 "$SSAID_FILE" 2>/dev/null || true
+            fi
+            '
+            """;
+    }
+
+    private static string SanitizePackageName(string raw)
+        => new(raw.Where(c => char.IsLetterOrDigit(c) || c is '.' or '_').ToArray());
 
     private void EnsureKillSwitchRemainsLocked(string serial, int step)
     {

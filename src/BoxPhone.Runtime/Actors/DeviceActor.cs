@@ -259,6 +259,12 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
         }
     }
 
+    /// <summary>Trips the per-device circuit breaker immediately on critical security/root loss.</summary>
+    public void TripCircuitBreaker(string reason) => _circuitBreaker.Trip(reason);
+
+    /// <summary>Pins the active proxy lease during critical checkout actions.</summary>
+    public IDisposable PinProxyForCriticalWorkflow() => _proxy.PinForCriticalWorkflow();
+
     public async ValueTask PostAsync(ActorMessage message, CancellationToken ct = default)
     {
         await _mailbox.Writer.WriteAsync(message, ct);

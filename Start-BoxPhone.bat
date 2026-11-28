@@ -1,5 +1,10 @@
 @echo off
 chcp 65001 >nul
+if not exist "%~dp0tools\scrcpy-server.jar" (
+    echo [WARN] Thieu tools\scrcpy-server.jar - Dang tai tu ban phat hanh...
+    if not exist "%~dp0tools" mkdir "%~dp0tools"
+    powershell -NoProfile -Command "Invoke-WebRequest -Uri 'https://github.com/Genymobile/scrcpy/releases/download/v2.7/scrcpy-server-v2.7' -OutFile '%~dp0tools\scrcpy-server.jar'"
+)
 title BoxPhone Studio Server (http://localhost:5215)
 cd /d "%~dp0src\BoxPhone.Server"
 set ASPNETCORE_ENVIRONMENT=Development
