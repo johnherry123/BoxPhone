@@ -1,15 +1,14 @@
 /**
- * h264-player.js — Zero-Freeze Low-Latency WebCodecs H.264 + Sub-ms RAM JPEG Fallback
+ * h264-player.js — Instant-Start WebCodecs H.264 + Sub-10ms RAM JPEG Hybrid Player
  *
- * Key optimizations for Cloudflare Tunnel & Mobile 4G:
- *   1. Static-Screen DPB Re-Priming: When Android's screen is static on connect, flushing
- *      Frame #1 out of hardware VideoDecoder clears the DPB; we immediately re-feed the IDR
- *      access unit so the very first delta P-frame on user touch decodes in 16ms (0ms freeze!).
- *   2. VSync Frame Coalescing (requestAnimationFrame): Bursts of 3-5 frames over Wi-Fi/4G
- *      paint only the freshest frame per display refresh, eliminating main-thread jank.
- *   3. Instant Keyframe Request (OP_REQUEST_KEYFRAME = 0x05): If severe network loss drops a
- *      reference frame, asks scrcpy-server for an immediate IDR (<25ms) instead of waiting 1s.
- *   4. Sub-ms In-RAM JPEG Fallback (~22KB/frame) for WebViews without WebCodecs (e.g. Zalo).
+ * Architecture:
+ *   1. Instant First Paint (0ms wait): Immediately paints 1 compact in-RAM JPEG frame (<10ms)
+ *      on start() so static screens appear instantaneously with zero VideoDecoder.flush() hacks.
+ *   2. Contiguous H.264 Stream: Server VideoRelayService aligns live streaming on clean IDR
+ *      boundaries (never sending orphan mid-GOP P-frames), keeping hardware VideoDecoder rock-solid.
+ *   3. VSync Coalescing: Coalesces burst frames via requestAnimationFrame for silky-smooth UI.
+ *   4. Resilient Fallback: Automatically renders live RAM JPEGs on WebViews without WebCodecs
+ *      (e.g. Zalo in-app browser) and self-heals VideoDecoder if GPU context resets.
  */
 
 export const OP_TOUCH_BEGIN = 0x01;
@@ -27,6 +26,9 @@ export function buildControlPacket(opCode, normX = 0, normY = 0) {
     dv.setFloat32(5, normY, true /* LE */);
   } else {
     dv.setFloat32(1, Math.max(0, Math.min(1, normX)), true /* LE */);
+    dv.setFloat32(5, Math.max(1e-6, Math.min(1, normY === 0 ? 0 : normY)), true /* LE */);
+  }
+  if (opCode !== OP_KEY_PRESS && opCode !== OP_REQUEST_KEYFRAME) {
     dv.setFloat32(5, Math.max(0, Math.min(1, normY)), true /* LE */);
   }
   return buf;
@@ -35,8 +37,7 @@ export function buildControlPacket(opCode, normX = 0, normY = 0) {
 export class H264Player {
   constructor(canvas, serial, wsBase, apiKey, customRoutes = null) {
     this.canvas = canvas;
-    this.ctx2d = canvas.getContext('2d', { alpha: false, desynchronized: true })
-      || canvas.getContext('2d', { alpha: false });
+    this.ctx2d = canvas.getContext('2d', { alpha: false });
     this.serial = serial;
     this.wsBase = wsBase;
     this.apiBase = wsBase.replace(/^ws/i, 'http');
@@ -53,7 +54,6 @@ export class H264Player {
     this._retryTimer = null;
     this._fallbackStartTimer = null;
     this._fallbackLoopTimer = null;
-    this._staticFlushTimer = null;
     this._fallbackBusy = false;
     this._destroyed = false;
     this._isConnected = false;
@@ -63,7 +63,7 @@ export class H264Player {
     this._frameCount = 0;
     this._pendingFrame = null;
     this._rafId = 0;
-    this._lastKeyframeReqTs = 0;
+    this._swFallbackMode = typeof VideoDecoder === 'undefined';
 
     this.onStateChange = null;
     this.onResolution = null;
@@ -73,16 +73,20 @@ export class H264Player {
   start() {
     if (this._destroyed) return;
     this._setState('connecting');
+
+    // 1. Paint immediate live RAM JPEG (<10ms) so static phones show up right away!
+    this._pullFallbackFrame();
+
+    // 2. Open real-time WebSocket for H.264 stream + 0.5ms binary touch control
     this._connect();
 
-    // Fast fallback if WebCodecs is unsupported (e.g. embedded Zalo WebView) or delayed
-    const fallbackDelay = typeof VideoDecoder === 'undefined' ? 80 : 1400;
+    // 3. Keep fast RAM JPEG loop active ONLY if WebCodecs hasn't emitted live video frames yet
     clearTimeout(this._fallbackStartTimer);
     this._fallbackStartTimer = setTimeout(() => {
       if (!this._destroyed && this._frameCount === 0) {
         this._startFallbackLoop();
       }
-    }, fallbackDelay);
+    }, this._swFallbackMode ? 120 : 900);
   }
 
   destroy() {
@@ -90,7 +94,6 @@ export class H264Player {
     clearTimeout(this._retryTimer);
     clearTimeout(this._fallbackStartTimer);
     clearTimeout(this._fallbackLoopTimer);
-    clearTimeout(this._staticFlushTimer);
     if (this._rafId) {
       cancelAnimationFrame(this._rafId);
       this._rafId = 0;
@@ -104,11 +107,11 @@ export class H264Player {
   }
 
   requestKeyframe() {
-    const now = performance.now();
-    if (now - this._lastKeyframeReqTs < 220) return;
-    this._lastKeyframeReqTs = now;
     if (this._ws && this._ws.readyState === WebSocket.OPEN) {
       try { this._ws.send(buildControlPacket(OP_REQUEST_KEYFRAME, 0, 0)); } catch (_) { }
+    }
+    if (this._frameCount === 0) {
+      this._pullFallbackFrame();
     }
   }
 
@@ -117,17 +120,17 @@ export class H264Player {
       this._ws.send(pkt);
     }
     if (this._frameCount === 0 && !this._destroyed) {
-      setTimeout(() => this._pullFallbackFrame(), 65);
+      setTimeout(() => this._pullFallbackFrame(), 55);
     }
   }
 
-  // ── Sub-ms In-RAM JPEG Fallback Renderer (for WebViews without WebCodecs) ──
+  // ── Sub-10ms In-RAM JPEG Renderer (Instant Initial Paint & Non-WebCodecs Fallback) ──
 
   _startFallbackLoop() {
     if (this._destroyed || this._frameCount > 0) return;
     this._pullFallbackFrame().finally(() => {
       if (!this._destroyed && this._frameCount === 0) {
-        this._fallbackLoopTimer = setTimeout(() => this._startFallbackLoop(), 150);
+        this._fallbackLoopTimer = setTimeout(() => this._startFallbackLoop(), 140);
       }
     });
   }
@@ -174,7 +177,7 @@ export class H264Player {
     }
   }
 
-  // ── WebSocket & Zero-Freeze WebCodecs Path ──────────────────────────────────
+  // ── WebSocket & WebCodecs Path ──────────────────────────────────────────────
 
   async _connect() {
     if (this._destroyed) return;
@@ -260,13 +263,18 @@ export class H264Player {
     this._decoder = new VideoDecoder({
       output: (frame) => this._onVideoFrame(frame),
       error: (err) => {
-        console.warn(`[H264Player:${this.serial}] WebCodecs recover:`, err);
+        console.warn(`[H264Player:${this.serial}] WebCodecs recover (${hwMode}):`, err);
         this._closeDecoder();
-        if (hwMode === 'no-preference') {
-          this._initDecoder(this._codec, 'prefer-software');
-          this.requestKeyframe();
+        if (hwMode !== 'prefer-software') {
+          setTimeout(() => {
+            if (!this._destroyed) this._initDecoder(this._codec, 'prefer-software');
+          }, 30);
         } else {
+          this._frameCount = 0;
           this._startFallbackLoop();
+          setTimeout(() => {
+            if (!this._destroyed) this._initDecoder(this._codec, 'prefer-software');
+          }, 1000);
         }
       },
     });
@@ -305,7 +313,6 @@ export class H264Player {
       return;
     }
 
-    // Coalesce burst frames: keep only the newest decoded frame for next VSync paint
     if (this._pendingFrame) {
       try { this._pendingFrame.close(); } catch (_) { }
     }
@@ -369,15 +376,10 @@ export class H264Player {
       this._waitingForKeyframe = true;
       return;
     }
-    if (this._waitingForKeyframe && !chunkIsKey) {
-      this.requestKeyframe();
-      return;
-    }
+    if (this._waitingForKeyframe && !chunkIsKey) return;
 
-    // Tolerate normal 3-8 frame bursts over Cloudflare/Wi-Fi; only skip if genuinely >10 frames queued
     if (!chunkIsKey && this._decoder.decodeQueueSize > 10) {
       this._waitingForKeyframe = true;
-      this.requestKeyframe();
       return;
     }
     if (chunkIsKey) this._waitingForKeyframe = false;
@@ -390,38 +392,8 @@ export class H264Player {
 
     try {
       this._decoder.decode(chunk);
-
-      // If screen is static right on connect and hardware DPB holds Frame #1 waiting for a 2nd frame,
-      // flush after 75ms to paint Frame #1 AND immediately re-prime the IDR into DPB so the very
-      // first delta P-frame on user touch decodes with ZERO freeze!
-      if (this._frameCount === 0 && chunkIsKey) {
-        const savedData = nalData;
-        const savedPts = pts;
-        clearTimeout(this._staticFlushTimer);
-        this._staticFlushTimer = setTimeout(async () => {
-          if (!this._destroyed && this._frameCount === 0 && this._decoder && this._decoder.state === 'configured') {
-            try {
-              await this._decoder.flush();
-              if (!this._destroyed && this._decoder && this._decoder.state === 'configured') {
-                this._decoder.decode(new EncodedVideoChunk({
-                  type: 'key',
-                  timestamp: savedPts + 1,
-                  data: savedData,
-                }));
-                this._waitingForKeyframe = false;
-              }
-            } catch (_) {
-              this._waitingForKeyframe = true;
-              this.requestKeyframe();
-            }
-          }
-        }, 75);
-      } else if (!chunkIsKey) {
-        clearTimeout(this._staticFlushTimer);
-      }
     } catch (_) {
       this._waitingForKeyframe = true;
-      this.requestKeyframe();
     }
   }
 

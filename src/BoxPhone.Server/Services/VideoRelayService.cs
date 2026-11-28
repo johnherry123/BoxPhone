@@ -68,25 +68,6 @@ public sealed class VideoRelayService
     // Main WebSocket handler
     // -------------------------------------------------------------------------
 
-    private readonly ConcurrentDictionary<string, long> _lastResetVideoTick = new(StringComparer.OrdinalIgnoreCase);
-
-    private void RequestFreshIdrThrottled(string serial, int minIntervalMs = 400)
-    {
-        long now = Environment.TickCount64;
-        long prev = _lastResetVideoTick.GetOrAdd(serial, 0L);
-        if (now - prev < minIntervalMs) return;
-        _lastResetVideoTick[serial] = now;
-
-        if (ScrcpyControlRegistry.TryGet(serial, out var ctrl) && ctrl is not null)
-        {
-            _ = Task.Run(async () =>
-            {
-                try { await ctrl.ResetVideoAsync(CancellationToken.None); }
-                catch { }
-            });
-        }
-    }
-
     public async Task HandleAsync(
         HttpContext ctx,
         string serial,
@@ -113,18 +94,14 @@ public sealed class VideoRelayService
 
         try
         {
-            // 0. Replay cached keyframe immediately (<5ms), then nudge scrcpy to emit a fresh live IDR
+            // 0. Replay cached SPS+PPS+IDR keyframe immediately (<5ms)
             await SendKeyframeReplayAsync(ws, serial, linked.Token);
 
             if (ScrcpyControlRegistry.TryGet(serial, out var ctrl) && ctrl is not null)
             {
                 _ = Task.Run(async () =>
                 {
-                    try
-                    {
-                        await ctrl.WakeScreenAsync(CancellationToken.None);
-                        await ctrl.ResetVideoAsync(CancellationToken.None);
-                    }
+                    try { await ctrl.WakeScreenAsync(CancellationToken.None); }
                     catch { }
                 });
             }
@@ -202,7 +179,11 @@ public sealed class VideoRelayService
         using var subscription = VideoFrameRegistry.Subscribe(serial, out var reader);
         if (reader is null) return;
 
-        bool pendingBackpressure = false;
+        // Start true so we never feed orphan mid-GOP P-frames right after the replayed cached IDR
+        // (feeding frame_num=22 right after replayed IDR frame_num=0 faults hardware VideoDecoder!).
+        // As soon as the next live IDR arrives (<= 1s, or immediately on screen motion), contiguous
+        // IDR -> P1 -> P2 -> P3... flows with zero gaps!
+        bool pendingBackpressure = DecoderRegistry.TryGet(serial, out _);
         var sendSw = System.Diagnostics.Stopwatch.StartNew();
 
         while (await reader.WaitToReadAsync(ct))
@@ -231,9 +212,8 @@ public sealed class VideoRelayService
             }
             else if (pendingBatch.Count > 12)
             {
-                // Client network fell >12 frames (~350ms) behind without a keyframe — request fresh IDR immediately!
+                // Client network fell >12 frames (~350ms) behind without a keyframe — wait cleanly for next 1s IDR
                 pendingBackpressure = true;
-                RequestFreshIdrThrottled(serial);
                 continue;
             }
 
@@ -257,7 +237,6 @@ public sealed class VideoRelayService
                     if (sendSw.ElapsedMilliseconds > 120 && !nal.IsKeyFrame && reader.Count > 4)
                     {
                         pendingBackpressure = true;
-                        RequestFreshIdrThrottled(serial);
                         break;
                     }
                 }
@@ -310,8 +289,8 @@ public sealed class VideoRelayService
             byte  opCode = buf[0];
             if (opCode == 0x05)
             {
-                // Viewer requested an immediate fresh IDR keyframe (safe even in View-Only mode)
-                RequestFreshIdrThrottled(serial, minIntervalMs: 200);
+                // Safe keyframe replay on viewer request (NEVER call ResetVideoAsync, which alters scrcpy framing!)
+                await SendKeyframeReplayAsync(ws, serial, ct);
                 continue;
             }
 

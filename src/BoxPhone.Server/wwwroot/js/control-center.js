@@ -11,7 +11,7 @@
 import {
   H264Player, buildControlPacket,
   OP_TOUCH_BEGIN, OP_TOUCH_MOVE, OP_TOUCH_END, OP_KEY_PRESS
-} from '/js/h264-player.js';
+} from '/js/h264-player.js?v=ant-m3';
 
 const STATE = {
   token: '',

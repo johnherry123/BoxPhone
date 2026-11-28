@@ -356,10 +356,10 @@ public static class ShareEndpoints
             }
 
             var (ok, err, share, serials) = await ValidateCustomerAccessAsync(db, id, k, ct);
-            if ( ok && share is not null && string.Equals((req.Type ?? string.Empty).Trim(), "refresh-video", StringComparison.OrdinalIgnoreCase))
+            if (ok && share is not null && string.Equals((req.Type ?? string.Empty).Trim(), "refresh-video", StringComparison.OrdinalIgnoreCase))
             {
                 if (ScrcpyControlRegistry.TryGet(serial, out var vCtrl) && vCtrl is not null)
-                    await vCtrl.ResetVideoAsync(ct);
+                    await vCtrl.WakeScreenAsync(ct);
                 return Results.Ok(new { ok = true });
             }
 
