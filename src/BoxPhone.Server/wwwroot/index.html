@@ -3,7 +3,7 @@
 
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>BoxPhone Studio — Hệ Thống Quản Lý &amp; Điều Khiển Dàn Điện Thoại</title>
   <script>
     if (localStorage.getItem('bp_ant_theme') === 'dark') {
@@ -15,7 +15,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/css/app.css" />
+  <link rel="stylesheet" href="/css/app.css?v=ant-m1" />
   <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.0/signalr.min.js" crossorigin="anonymous"
     referrerpolicy="no-referrer"></script>
 </head>
@@ -59,9 +59,10 @@
      MAIN WORKSPACE
 ════════════════════════════════════════════════════════════════════════ -->
   <div id="app" class="workspace" hidden>
+    <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
 
     <!-- ── LEFT NAVIGATION SIDEBAR ──────────────────────────────────────── -->
-    <aside class="sidebar">
+    <aside id="sidebar" class="sidebar">
       <div class="sidebar-brand">
         <div class="brand-mark">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
@@ -76,6 +77,7 @@
             <span class="pill-label">Tự quét USB bật</span>
           </span>
         </div>
+        <button type="button" id="btn-sidebar-close" class="sidebar-close-btn" aria-label="Đóng menu">✕</button>
       </div>
 
       <div class="sidebar-section-label">KHÔNG GIAN ĐIỀU KHIỂN</div>
@@ -180,6 +182,14 @@
       <!-- ── TOP COMMAND BAR ────────────────────────────────────────────── -->
       <header class="CommandBar">
         <div class="cmd-left">
+          <button type="button" class="mobile-menu-btn" id="btn-mobile-menu" title="Mở danh mục điều hướng" aria-label="Mở menu">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
+              <line x1="3" y1="6" x2="21" y2="6" />
+              <line x1="3" y1="12" x2="21" y2="12" />
+              <line x1="3" y1="18" x2="21" y2="18" />
+            </svg>
+          </button>
+
           <!-- 1-Click Scan New Devices -->
           <button class="scan-btn" id="btn-scan-devices"
             title="Quét ngay các thiết bị mới cắm cáp USB (hệ thống cũng tự động quét liên tục mỗi giây)">
@@ -607,6 +617,54 @@
           </div>
         </div>
       </section>
+
+      <!-- ── MOBILE BOTTOM TAB BAR (Ant Design Mobile TabBar) ───────────── -->
+      <nav class="mobile-bottom-nav" aria-label="Điều hướng di động">
+        <button type="button" class="mobile-tab-btn active" data-tab="devices">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+            <rect x="3" y="3" width="7" height="9" rx="1.5" />
+            <rect x="14" y="3" width="7" height="9" rx="1.5" />
+            <rect x="3" y="15" width="7" height="6" rx="1.5" />
+            <rect x="14" y="15" width="7" height="6" rx="1.5" />
+          </svg>
+          <span>Màn hình</span>
+        </button>
+        <button type="button" class="mobile-tab-btn" data-tab="table">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+            <line x1="8" y1="6" x2="21" y2="6" />
+            <line x1="8" y1="12" x2="21" y2="12" />
+            <line x1="8" y1="18" x2="21" y2="18" />
+            <line x1="3" y1="6" x2="3.01" y2="6" />
+            <line x1="3" y1="12" x2="3.01" y2="12" />
+            <line x1="3" y1="18" x2="3.01" y2="18" />
+          </svg>
+          <span>Danh sách</span>
+        </button>
+        <button type="button" class="mobile-tab-btn" data-tab="proxies">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          </svg>
+          <span>Proxy USB</span>
+        </button>
+        <button type="button" class="mobile-tab-btn" data-tab="orders">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+            <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z" />
+            <line x1="3" y1="6" x2="21" y2="6" />
+            <path d="M16 10a4 4 0 0 1-8 0" />
+          </svg>
+          <span>Đơn T3</span>
+        </button>
+        <button type="button" class="mobile-tab-btn" data-tab="shares">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+            <circle cx="18" cy="5" r="3" />
+            <circle cx="6" cy="12" r="3" />
+            <circle cx="18" cy="19" r="3" />
+            <line x1="8.59" y1="13.51" x2="15.42" y2="17.49" />
+            <line x1="15.41" y1="6.51" x2="8.59" y2="10.49" />
+          </svg>
+          <span>Chia sẻ</span>
+        </button>
+      </nav>
 
     </div>
   </div>
@@ -1144,7 +1202,7 @@
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script type="module" src="/js/h264-player.js"></script>
-  <script type="module" src="/js/control-center.js"></script>
+  <script type="module" src="/js/control-center.js?v=ant-m1"></script>
 </body>
 
 </html>

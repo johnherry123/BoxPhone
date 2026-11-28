@@ -1366,22 +1366,50 @@ function renderProxyTable() {
 // ============================================================================
 // ── Navigation, Captcha & Logs ───────────────────────────────────────────────
 // ============================================================================
-function wireNavigation() {
-  document.querySelectorAll('.nav-item[data-tab]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const tab = btn.dataset.tab;
-      document.querySelectorAll('.nav-item').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      document.querySelectorAll('.view-pane').forEach(p => { p.classList.remove('active'); p.hidden = true; });
-      const pane = document.getElementById(`tab-${tab}`);
-      pane.classList.add('active'); pane.hidden = false;
-      if (tab === 'logs') loadIpLogs();
-      if (tab === 'table') renderDeviceTable();
-      if (tab === 'proxies') loadProxies();
-      if (tab === 'shares') loadShares();
-      if (tab === 'orders') loadOrders();
-    });
+function closeMobileSidebar() {
+  document.getElementById('sidebar')?.classList.remove('is-open');
+  const bd = document.getElementById('sidebar-backdrop');
+  if (bd) bd.hidden = true;
+}
+
+function openMobileSidebar() {
+  document.getElementById('sidebar')?.classList.add('is-open');
+  const bd = document.getElementById('sidebar-backdrop');
+  if (bd) bd.hidden = false;
+}
+
+function activateWorkspaceTab(tab) {
+  if (!tab) return;
+  document.querySelectorAll('.nav-item[data-tab], .mobile-tab-btn[data-tab]').forEach(b => {
+    b.classList.toggle('active', b.dataset.tab === tab);
   });
+  document.querySelectorAll('.view-pane').forEach(p => { p.classList.remove('active'); p.hidden = true; });
+  const pane = document.getElementById(`tab-${tab}`);
+  if (pane) {
+    pane.classList.add('active');
+    pane.hidden = false;
+    pane.scrollTop = 0;
+  }
+  closeMobileSidebar();
+  if (tab === 'logs') loadIpLogs();
+  if (tab === 'table') renderDeviceTable();
+  if (tab === 'proxies') loadProxies();
+  if (tab === 'shares') loadShares();
+  if (tab === 'orders') loadOrders();
+}
+
+function wireNavigation() {
+  document.querySelectorAll('.nav-item[data-tab], .mobile-tab-btn[data-tab]').forEach(btn => {
+    btn.addEventListener('click', () => activateWorkspaceTab(btn.dataset.tab));
+  });
+
+  document.getElementById('btn-mobile-menu')?.addEventListener('click', () => {
+    const sb = document.getElementById('sidebar');
+    if (sb?.classList.contains('is-open')) closeMobileSidebar();
+    else openMobileSidebar();
+  });
+  document.getElementById('btn-sidebar-close')?.addEventListener('click', closeMobileSidebar);
+  document.getElementById('sidebar-backdrop')?.addEventListener('click', closeMobileSidebar);
 }
 
 // ============================================================================

@@ -3,8 +3,13 @@
 
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Cổng Đối Soát Đơn Hàng T3 — BoxPhone</title>
+  <script>
+    if (localStorage.getItem('bp_ant_theme') === 'dark') {
+      document.documentElement.classList.add('dark');
+    }
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
@@ -126,6 +131,21 @@
     }
     a.proof-link { color: var(--primary); text-decoration: none; font-size: 12px; }
     a.proof-link:hover { text-decoration: underline; }
+    @media (max-width: 640px) {
+      body { padding: 12px 10px calc(28px + env(safe-area-inset-bottom, 0px)); }
+      .topbar { padding: 14px; gap: 10px; flex-direction: column; align-items: stretch; }
+      .title { font-size: 16px; }
+      .sub { font-size: 12px; }
+      .toolbar { width: 100%; gap: 8px; }
+      .toolbar .inp { flex: 1 1 100%; height: 38px; font-size: 16px; }
+      .toolbar .btn { flex: 1 1 auto; justify-content: center; height: 36px; font-size: 12.5px; padding: 0 10px; }
+      .kpi-grid { grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 12px; }
+      .kpi-card { padding: 12px 14px; }
+      .kpi-label { font-size: 12px; }
+      .kpi-val { font-size: 22px; margin-top: 4px; }
+      .table-wrap { -webkit-overflow-scrolling: touch; }
+      th, td { padding: 9px 11px; font-size: 12.5px; }
+    }
     [hidden] { display: none !important; }
   </style>
 </head>

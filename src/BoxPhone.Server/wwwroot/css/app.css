@@ -230,7 +230,16 @@ textarea {
   display: flex;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
+  position: relative;
+}
+
+.sidebar-backdrop,
+.mobile-menu-btn,
+.sidebar-close-btn,
+.mobile-bottom-nav {
+  display: none;
 }
 
 .sidebar {
@@ -2099,6 +2108,365 @@ html.dark .switch-slider {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   padding: 12px 14px;
+}
+
+/* =========================================================================
+   Ant Design Mobile & Tablet Responsive System (iOS Safari / Android / Zalo)
+   ========================================================================= */
+
+/* 1. Tablet & Mobile Off-Canvas Sidebar Drawer (<= 960px) */
+@media (max-width: 960px) {
+  .sidebar-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.45);
+    z-index: 970;
+    display: block;
+  }
+
+  .sidebar {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 278px;
+    max-width: 84vw;
+    z-index: 980;
+    transform: translateX(-100%);
+    transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+    box-shadow: var(--shadow-modal);
+    overflow-y: auto;
+    padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .sidebar.is-open {
+    transform: translateX(0);
+  }
+
+  .sidebar-close-btn {
+    margin-left: auto;
+    width: 30px;
+    height: 30px;
+    border-radius: var(--radius-sm);
+    display: grid;
+    place-items: center;
+    color: var(--text-mute);
+    font-size: 15px;
+  }
+
+  .sidebar-close-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-pri);
+  }
+
+  .mobile-menu-btn {
+    width: 34px;
+    height: 32px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-hi);
+    background: var(--bg-surface);
+    color: var(--text-pri);
+    display: inline-grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+
+  .mobile-menu-btn:active {
+    background: var(--primary-soft);
+    border-color: var(--primary);
+    color: var(--primary);
+  }
+
+  .size-slider-wrap {
+    display: none;
+  }
+}
+
+/* 2. Smartphone Portrait & Compact Mobile UX (<= 768px) */
+@media (max-width: 768px) {
+  /* Prevent iOS Safari / Zalo automatic page zoom when focusing inputs */
+  input[type="text"],
+  input[type="password"],
+  input[type="date"],
+  select,
+  textarea,
+  .text-input,
+  .text-area,
+  .select-clean,
+  .quick-text-input,
+  .card-account-input {
+    font-size: 16px !important;
+  }
+
+  .login-card {
+    padding: 26px 20px;
+  }
+
+  /* Two-row sleek mobile CommandBar with horizontal chip swipe */
+  .CommandBar {
+    padding: 8px 10px;
+    gap: 7px;
+    align-items: center;
+  }
+
+  .cmd-left {
+    flex: 1 1 auto;
+    min-width: 0;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .cmd-left::-webkit-scrollbar {
+    display: none;
+  }
+
+  .cmd-right {
+    margin-left: auto;
+    gap: 6px;
+  }
+
+  .search-box {
+    width: 128px;
+  }
+
+  .cmd-center {
+    order: 3;
+    flex: 1 1 100%;
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+    gap: 6px;
+  }
+
+  .cmd-center::-webkit-scrollbar {
+    display: none;
+  }
+
+  .scan-btn,
+  .select-all-pill,
+  .batch-btn,
+  .theme-btn {
+    height: 32px;
+    padding: 0 9px;
+    font-size: 12.5px;
+    flex-shrink: 0;
+  }
+
+  .mode-seg {
+    flex-shrink: 0;
+  }
+
+  .mode-seg-btn {
+    padding: 0 8px;
+    font-size: 12px;
+  }
+
+  .pending-banner {
+    padding: 8px 12px;
+    font-size: 12px;
+  }
+
+  .view-pane {
+    padding: 12px 10px 18px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* Bottom Ant Design Mobile TabBar */
+  .mobile-bottom-nav {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    flex-shrink: 0;
+    background: var(--bg-surface);
+    border-top: 1px solid var(--border);
+    padding: 4px 4px calc(4px + env(safe-area-inset-bottom, 0px));
+    box-shadow: 0 -2px 8px rgba(0, 0, 0, 0.04);
+    z-index: 40;
+  }
+
+  .mobile-tab-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 5px 2px;
+    border-radius: var(--radius-sm);
+    color: var(--text-mute);
+    font-size: 11px;
+    font-weight: 500;
+    transition: color 0.15s ease, background 0.15s ease;
+  }
+
+  .mobile-tab-btn.active {
+    color: var(--primary);
+    font-weight: 600;
+  }
+
+  .mobile-tab-btn.active svg {
+    stroke: var(--primary);
+  }
+
+  /* Studio Focus Modal stacked vertically for mobile */
+  .modal-backdrop {
+    padding: 10px;
+  }
+
+  .studio-dialog {
+    flex-direction: column;
+    padding: 14px 12px;
+    gap: 14px;
+    max-height: 94dvh;
+    overflow-y: auto;
+  }
+
+  .studio-phone-col {
+    justify-content: center;
+  }
+
+  .studio-canvas-wrap {
+    height: 48dvh;
+    max-height: 410px;
+  }
+
+  .studio-deck-col {
+    overflow-y: visible;
+  }
+
+  /* Drawers & Dialogs fit mobile viewport cleanly */
+  .drawer-panel {
+    width: 100vw !important;
+    max-width: 100vw !important;
+  }
+
+  .drawer-header {
+    padding: 14px 16px;
+  }
+
+  .drawer-body {
+    padding: 14px 16px;
+  }
+
+  .drawer-footer {
+    padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .dialog-box {
+    width: 100%;
+    max-width: calc(100vw - 20px);
+    max-height: 90dvh;
+    overflow-y: auto;
+    padding: 18px 15px;
+  }
+
+  /* Surface Cards, KPI Grids & Horizontal Swipe Tables */
+  .surface-header {
+    padding: 13px 14px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .table-wrap {
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .clean-table th,
+  .clean-table td {
+    padding: 10px 12px;
+    font-size: 12.5px;
+  }
+
+  .orders-kpi-grid {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 10px;
+  }
+
+  .order-kpi-card {
+    padding: 12px 14px;
+  }
+
+  .order-kpi-label {
+    font-size: 12px;
+  }
+
+  .order-kpi-val {
+    font-size: 22px;
+  }
+
+  #orders-manual-capture-form,
+  #viewer-url-form,
+  #batch-url-form,
+  #focus-text-form,
+  #focus-url-form {
+    flex-wrap: wrap;
+  }
+
+  #orders-manual-serial {
+    max-width: 100% !important;
+    flex: 1 1 100%;
+  }
+}
+
+/* 3. Narrow Smartphone Phone-Wall Card Optimization (<= 640px) */
+@media (max-width: 640px) {
+  .search-box {
+    display: none;
+  }
+
+  .phone-wall {
+    justify-content: center;
+    gap: 14px;
+  }
+
+  .phone-unit {
+    flex-direction: column;
+    width: min(100%, 342px);
+    gap: 6px;
+  }
+
+  .phone-bezel {
+    width: 100% !important;
+  }
+
+  /* Cap canvas height so vertical thumb-scrolling between phones is never trapped */
+  .phone-unit .canvas-wrap {
+    max-height: 58dvh;
+  }
+
+  .phone-chin {
+    height: 38px;
+  }
+
+  /* Convert right side-rail into a horizontal thumb dock below each phone */
+  .phone-side-rail {
+    width: 100%;
+    flex-direction: row;
+    justify-content: space-around;
+    margin-top: 0;
+    padding: 5px 6px;
+  }
+
+  .rail-btn {
+    width: 32px;
+    height: 32px;
+  }
+
+  .app-Tiles {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .net-cards-row {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .net-option-card {
+    padding: 15px;
+  }
 }
 
 [hidden] {
