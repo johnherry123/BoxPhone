@@ -361,7 +361,15 @@ public sealed class SmartAutoUpstreamProxy : IUpstreamProxy, IAsyncDisposable
 
     public async ValueTask<IpRotationResult> RotateIpAsync(CancellationToken ct = default)
     {
+        if (_preferred == 0)
+        {
+            try { _ = await GetCurrentPublicIpAsync(ct); }
+            catch when (!ct.IsCancellationRequested) { }
+        }
+
+        if (_preferred == 1) return await _socks5.RotateIpAsync(ct);
         if (_preferred == 2) return await _http.RotateIpAsync(ct);
+
         try
         {
             var res = await _socks5.RotateIpAsync(ct);
@@ -376,6 +384,7 @@ public sealed class SmartAutoUpstreamProxy : IUpstreamProxy, IAsyncDisposable
 
     public async ValueTask<string> GetCurrentPublicIpAsync(CancellationToken ct = default)
     {
+        if (_preferred == 1) return await _socks5.GetCurrentPublicIpAsync(ct);
         if (_preferred == 2) return await _http.GetCurrentPublicIpAsync(ct);
         try
         {

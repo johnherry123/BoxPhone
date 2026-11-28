@@ -37,6 +37,8 @@ tools/sing-box*
 tools/sockstun.apk
 tools/scrcpy-server.jar
 tools/bp_unmetered_net.jar
+tools/apks/
+src/BoxPhone.Server/wwwroot/order-proofs/
 
 # Publish / IDE
 publish/

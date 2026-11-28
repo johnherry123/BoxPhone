@@ -590,7 +590,7 @@ public sealed partial class DeviceSessionResetOrchestrator
                 }
 
                 string createOut = await _hw.ExecuteShellAsync(
-                    serial, "pm install-create -r -i \"com.android.vending\"", ct);
+                    serial, "input keyevent 224; wm dismiss-keyguard; pm install-create -r -i \"com.android.vending\"", ct);
                 string sessionId = ExtractInstallSessionId(createOut);
 
                 for (int i = 0; i < apkFiles.Count; i++)
@@ -608,7 +608,8 @@ public sealed partial class DeviceSessionResetOrchestrator
                     }
                 }
 
-                string commitOut = await _hw.ExecuteShellAsync(serial, $"pm install-commit {sessionId}", ct);
+                string commitOut = await _hw.ExecuteShellAsync(
+                    serial, $"input keyevent 224; wm dismiss-keyguard; pm install-commit {sessionId}", ct);
                 if (!commitOut.Contains("Success", StringComparison.OrdinalIgnoreCase))
                 {
                     throw new InvalidOperationException(
@@ -647,9 +648,14 @@ public sealed partial class DeviceSessionResetOrchestrator
 
             string inDeviceProbeOut = await _hw.ExecuteShellAsync(
                 serial,
-                "su -c \"curl -sS --max-time 8 http://ip-api.com/line/?fields=query 2>/dev/null || " +
+                "(su -c \"curl -sS --max-time 8 https://api.ipify.org 2>/dev/null || " +
+                "curl -sS --max-time 8 http://ip-api.com/line/?fields=query 2>/dev/null || " +
                 "wget -qO- -T 8 http://ip-api.com/line/?fields=query 2>/dev/null || " +
-                "toybox wget -qO- http://ip-api.com/line/?fields=query 2>/dev/null\"",
+                "toybox wget -qO- http://ip-api.com/line/?fields=query 2>/dev/null\") 2>/dev/null || " +
+                "curl -sS --max-time 8 https://api.ipify.org 2>/dev/null || " +
+                "curl -sS --max-time 8 http://ip-api.com/line/?fields=query 2>/dev/null || " +
+                "wget -qO- -T 8 http://ip-api.com/line/?fields=query 2>/dev/null || " +
+                "toybox wget -qO- http://ip-api.com/line/?fields=query 2>/dev/null",
                 ct);
 
             string inDeviceIp = ExtractFirstIpv4OrTrimmed(inDeviceProbeOut);

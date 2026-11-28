@@ -91,6 +91,12 @@ public sealed class ExternalSocks5Proxy : IUpstreamProxy, IAsyncDisposable
     /// </summary>
     public async ValueTask<IpRotationResult> RotateIpAsync(CancellationToken ct = default)
     {
+        if (string.IsNullOrWhiteSpace(_currentIp))
+        {
+            try { _currentIp = await GetCurrentPublicIpAsync(ct); }
+            catch when (!ct.IsCancellationRequested) { }
+        }
+
         string oldIp = _currentIp;
         if (string.IsNullOrWhiteSpace(_opts.ResetLinkUrl))
         {
@@ -103,6 +109,8 @@ public sealed class ExternalSocks5Proxy : IUpstreamProxy, IAsyncDisposable
         }
         _log.LogInformation("[ExtSocks5] Rotating IP via reset link: {Url}", _opts.ResetLinkUrl);
 
+        string lastProviderNote = string.Empty;
+
         for (int attempt = 1; attempt <= _opts.MaxRotationRetries; attempt++)
         {
             try
@@ -110,16 +118,48 @@ public sealed class ExternalSocks5Proxy : IUpstreamProxy, IAsyncDisposable
                 // ── 1. Gọi link reset ─────────────────────────────────────────
                 using HttpResponseMessage resp = await SharedRotationHttp.GetAsync(
                     _opts.ResetLinkUrl, ct);
-                resp.EnsureSuccessStatusCode();
+                string resetBody = (await resp.Content.ReadAsStringAsync(ct)).Trim();
+                if (!string.IsNullOrWhiteSpace(resetBody))
+                    lastProviderNote = resetBody.Length > 200 ? resetBody[..200] : resetBody;
 
-                // ── 2. Chờ proxy provider xoay xong ──────────────────────────
+                if (!resp.IsSuccessStatusCode)
+                {
+                    _log.LogWarning(
+                        "[ExtSocks5] Reset link HTTP {Code} on attempt {A}: {Body}",
+                        (int)resp.StatusCode, attempt, lastProviderNote);
+                }
+
+                // ── 2. Chờ proxy provider xoay xong & poll tới khi IP mới lên ─
                 await Task.Delay(_opts.RotationWaitMs, ct);
 
-                // ── 3. Lấy IP mới (đi qua proxy để tránh rò rỉ) ──────────────
-                string newIp = await GetCurrentPublicIpAsync(ct);
-                _currentIp   = newIp;
+                int subPolls = _opts.RotationWaitMs >= 1_000 ? 4 : 1;
+                string newIp = string.Empty;
+                for (int p = 0; p < subPolls; p++)
+                {
+                    try
+                    {
+                        newIp = await GetCurrentPublicIpAsync(ct);
+                        if (!string.IsNullOrWhiteSpace(newIp))
+                        {
+                            _currentIp = newIp;
+                            if (string.IsNullOrWhiteSpace(oldIp) ||
+                                !string.Equals(newIp, oldIp, StringComparison.Ordinal))
+                            {
+                                break;
+                            }
+                        }
+                    }
+                    catch when (!ct.IsCancellationRequested && p < subPolls - 1)
+                    {
+                        // Modem PPPoE/4G đang reconnect ngắn — chờ nhịp tiếp theo
+                    }
 
-                bool changed = !string.Equals(newIp, oldIp, StringComparison.Ordinal);
+                    if (p < subPolls - 1)
+                        await Task.Delay(2_000, ct);
+                }
+
+                bool changed = !string.IsNullOrWhiteSpace(newIp) &&
+                               (string.IsNullOrWhiteSpace(oldIp) || !string.Equals(newIp, oldIp, StringComparison.Ordinal));
                 _log.LogInformation(
                     "[ExtSocks5] Attempt {A}/{Max}: IP rotation {Old} → {New} ({Status})",
                     attempt, _opts.MaxRotationRetries, oldIp, newIp,
@@ -140,9 +180,12 @@ public sealed class ExternalSocks5Proxy : IUpstreamProxy, IAsyncDisposable
                     );
                 }
 
-                // IP chưa đổi — chờ thêm trước khi retry
+                // IP chưa đổi (có thể đang vướng cooldown ngắn của nhà mạng proxy) — chờ thêm trước khi retry
                 if (attempt < _opts.MaxRotationRetries)
-                    await Task.Delay(_opts.RotationStabilizationMs, ct);
+                {
+                    int cooldownWaitMs = TryExtractCooldownWaitMs(lastProviderNote) ?? _opts.RotationStabilizationMs;
+                    await Task.Delay(cooldownWaitMs, ct);
+                }
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)
@@ -158,10 +201,33 @@ public sealed class ExternalSocks5Proxy : IUpstreamProxy, IAsyncDisposable
             }
         }
 
+        string detail = string.IsNullOrWhiteSpace(lastProviderNote) ? string.Empty : $" (API: {lastProviderNote})";
         return new IpRotationResult(
             false, _currentIp, oldIp,
             string.Empty, string.Empty, false, 0, string.Empty,
-            $"IP unchanged after {_opts.MaxRotationRetries} rotation attempt(s)");
+            $"IP unchanged after {_opts.MaxRotationRetries} rotation attempt(s){detail}");
+    }
+
+    private static int? TryExtractCooldownWaitMs(string providerBody)
+    {
+        if (string.IsNullOrWhiteSpace(providerBody)) return null;
+        // Tìm số giây chờ nhỏ (1..35s) trong phản hồi JSON của các hãng proxy xoay VN
+        for (int i = 0; i < providerBody.Length; i++)
+        {
+            if (!char.IsDigit(providerBody[i])) continue;
+            int start = i;
+            while (i < providerBody.Length && char.IsDigit(providerBody[i])) i++;
+            if (int.TryParse(providerBody.AsSpan(start, i - start), out int sec) && sec is >= 2 and <= 35)
+            {
+                string lower = providerBody.ToLowerInvariant();
+                if (lower.Contains("wait") || lower.Contains("next") || lower.Contains("cooldown") ||
+                    lower.Contains("giây") || lower.Contains("giay") || lower.Contains("đợi") || lower.Contains("doi") || lower.Contains("chờ"))
+                {
+                    return (sec + 1) * 1_000;
+                }
+            }
+        }
+        return null;
     }
 
     // -------------------------------------------------------------------------
@@ -170,15 +236,40 @@ public sealed class ExternalSocks5Proxy : IUpstreamProxy, IAsyncDisposable
 
     /// <summary>
     /// Lấy IP công cộng hiện tại bằng cách đi qua chính upstream SOCKS5 proxy.
-    /// Dùng ip-api.com (trả về JSON) truy vấn trường "query" để lấy IP string.
+    /// Ưu tiên api.ipify.org (không bị giới hạn 45 req/phút) và dự phòng ip-api.com.
     /// </summary>
     public async ValueTask<string> GetCurrentPublicIpAsync(CancellationToken ct = default)
     {
+        try
+        {
+            using var fastCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            fastCts.CancelAfter(8_000);
+            using var socket = await ConnectUpstreamAsync("api.ipify.org", 80, fastCts.Token);
+            await using var stream = new NetworkStream(socket, ownsSocket: false);
+            byte[] req = Encoding.ASCII.GetBytes(
+                "GET /?format=text HTTP/1.1\r\nHost: api.ipify.org\r\nUser-Agent: curl/8.5.0\r\nConnection: close\r\n\r\n");
+            await stream.WriteAsync(req, fastCts.Token);
+            await stream.FlushAsync(fastCts.Token);
+
+            (int statusCode, string body) = await IpMetadataProbe.ReadHttpResponseFastAsync(stream, fastCts.Token);
+            if (statusCode is >= 200 and < 300)
+            {
+                foreach (string line in body.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    if (IPAddress.TryParse(line, out _))
+                    {
+                        _currentIp = line;
+                        return line;
+                    }
+                }
+            }
+        }
+        catch when (!ct.IsCancellationRequested) { }
+
         var handler = new SocketsHttpHandler
         {
             ConnectCallback = async (ctx, token) =>
             {
-                // Mọi HTTP connection đều đi qua upstream SOCKS5
                 var s = new Socket(SocketType.Stream, ProtocolType.Tcp)
                         { NoDelay = true, DualMode = true };
                 if (IPAddress.TryParse(_opts.Host, out var ip))
@@ -192,14 +283,12 @@ public sealed class ExternalSocks5Proxy : IUpstreamProxy, IAsyncDisposable
             }
         };
 
-        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
-
-        // fields=query → chỉ trả về IP, giảm payload
-        string json = await http.GetStringAsync(
-            "http://ip-api.com/json/?fields=query", ct);
-
-        // Parse thủ công — tránh thêm JSON package dependency
-        return ExtractJsonStringField(json, "query");
+        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(12) };
+        string json = await http.GetStringAsync("http://ip-api.com/json/?fields=query", ct);
+        string parsed = ExtractJsonStringField(json, "query");
+        if (!string.IsNullOrWhiteSpace(parsed))
+            _currentIp = parsed;
+        return parsed;
     }
 
     // -------------------------------------------------------------------------
