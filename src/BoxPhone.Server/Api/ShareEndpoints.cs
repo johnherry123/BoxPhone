@@ -374,9 +374,9 @@ public static class ShareEndpoints
             {
                 string appCmd = (req.Text ?? string.Empty).Trim().ToLowerInvariant() switch
                 {
-                    "shopee"     => "monkey -p com.shopee.vn -c android.intent.category.LAUNCHER 1",
+                    "shopee"     => "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.shopee.vn/com.shopee.app.biz.home.ui.home.HomeActivity 2>/dev/null || am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.shopee.vn",
                     "browser"    => "am start -a android.intent.action.VIEW -d 'https://www.google.com'",
-                    "playstore"  => "monkey -p com.android.vending -c android.intent.category.LAUNCHER 1",
+                    "playstore"  => "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.android.vending/com.android.vending.AssetBrowserActivity 2>/dev/null || am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.android.vending",
                     "clear-apps" => PcUsbNetworkCoordinator.SafeClearUserAppsCommand,
                     _            => string.Empty
                 };

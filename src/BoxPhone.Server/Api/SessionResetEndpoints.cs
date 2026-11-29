@@ -147,10 +147,9 @@ public static class SessionResetEndpoints
         app.MapPost("/api/devices/{serial}/reset-session", async (
             string serial,
             [FromBody] SessionResetRequest? req,
-            DeviceSessionResetOrchestrator orchestrator,
-            CancellationToken ct) =>
+            DeviceSessionResetOrchestrator orchestrator) =>
         {
-            var outcome = await orchestrator.ExecuteResetAsync(serial, req, ct);
+            var outcome = await orchestrator.ExecuteResetAsync(serial, req, CancellationToken.None);
             return Results.Ok(outcome);
         }).RequireAuthorization();
 

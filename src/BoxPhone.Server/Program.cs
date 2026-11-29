@@ -353,13 +353,14 @@ try
             defaultTpl.ForceReinstallApks = false;
         }
 
-        if (db.ApprovedProfileTemplates.Find(DeviceSessionResetOrchestrator.FullReinstallTemplateId) is null)
+        var reinstallTpl = db.ApprovedProfileTemplates.Find(DeviceSessionResetOrchestrator.FullReinstallTemplateId);
+        if (reinstallTpl is null)
         {
             db.ApprovedProfileTemplates.Add(new ApprovedProfileTemplateEntity
             {
                 Id                          = DeviceSessionResetOrchestrator.FullReinstallTemplateId,
                 Name                        = "Shopee VN — Gỡ & Cài mới lại APK (Chuẩn B5)",
-                IsApproved                  = false,
+                IsApproved                  = true,
                 TargetPackagesCsv           = "com.shopee.vn",
                 Locale                      = "vi-VN",
                 DefaultTimezone             = "Asia/Ho_Chi_Minh",
@@ -367,8 +368,16 @@ try
                 ClearWebViewAndClipboard    = true,
                 ForceReinstallApks          = true,
                 AutoResetAfterOrderCaptured = false,
+                ApprovedBy                  = "System",
+                ApprovedUtc                 = DateTimeOffset.UtcNow,
                 CreatedUtc                  = DateTimeOffset.UtcNow
             });
+        }
+        else if (!reinstallTpl.IsApproved)
+        {
+            reinstallTpl.IsApproved  = true;
+            reinstallTpl.ApprovedBy  = "System";
+            reinstallTpl.ApprovedUtc = DateTimeOffset.UtcNow;
         }
         db.SaveChanges();
     }

@@ -377,9 +377,9 @@ public static class DeviceEndpoints
                 "settings"      => "am start -a android.settings.SETTINGS",
                 "wifi-settings" => "am start -a android.settings.WIFI_SETTINGS",
                 "browser"       => "am start -a android.intent.action.VIEW -d 'https://www.google.com'",
-                "shopee"        => "monkey -p com.shopee.vn -c android.intent.category.LAUNCHER 1",
-                "tiktok"        => "monkey -p com.ss.android.ugc.trill -c android.intent.category.LAUNCHER 1",
-                "playstore"     => "monkey -p com.android.vending -c android.intent.category.LAUNCHER 1",
+                "shopee"        => "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.shopee.vn/com.shopee.app.biz.home.ui.home.HomeActivity 2>/dev/null || am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.shopee.vn",
+                "tiktok"        => "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.ss.android.ugc.trill",
+                "playstore"     => "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.android.vending/com.android.vending.AssetBrowserActivity 2>/dev/null || am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.android.vending",
                 "clear-apps"    => PcUsbNetworkCoordinator.SafeClearUserAppsCommand,
                 "reboot"        => "svc power reboot",
                 _               => string.Empty

@@ -709,7 +709,10 @@ public sealed partial class DeviceSessionResetOrchestrator
                 const string clearCacheAndClipCmd =
                     "service call clipboard 1 2>/dev/null || cmd clipboard clear 2>/dev/null || true; " +
                     "pm clear com.google.android.webview 2>/dev/null || true; " +
-                    "rm -rf /data/local/tmp/webview* 2>/dev/null || true";
+                    "pm clear com.android.chrome 2>/dev/null || true; " +
+                    "pm clear com.mi.globalbrowser 2>/dev/null || true; " +
+                    "rm -rf /data/local/tmp/webview* /data/local/tmp/*.png /data/local/tmp/*.xml /data/local/tmp/bp_tn.log /data/local/tmp/bp_unmetered_net.jar /sdcard/Pictures/.thumbnails 2>/dev/null || true; " +
+                    "chmod 600 /data/local/tmp/.bp_* 2>/dev/null || true";
                 await _hw.ExecuteShellAsync(serial, clearCacheAndClipCmd, ct);
             }
 
@@ -738,6 +741,9 @@ public sealed partial class DeviceSessionResetOrchestrator
                 NetworkLinkPolicy.RadioCommand(_netCoordinator.KeepUnderlyingNetwork) + "; " +
                 "settings put global wifi_scan_always_enabled 0; settings put global ble_scan_always_enabled 0; " +
                 "settings put secure location_mode 0; settings put global http_proxy :0; " +
+                "settings put global development_settings_enabled 0 2>/dev/null || true; " +
+                "settings delete secure advertising_id 2>/dev/null || true; " +
+                "settings delete secure icon_blacklist 2>/dev/null || true; " +
                 "settings delete global http_proxy 2>/dev/null; " +
                 "settings delete global global_http_proxy_host 2>/dev/null; " +
                 "settings delete global global_http_proxy_port 2>/dev/null; " +
@@ -905,9 +911,13 @@ public sealed partial class DeviceSessionResetOrchestrator
 
             foreach (string pkg in reinstalledPackages)
             {
+                // Launch via standard MAIN/LAUNCHER intent (NEVER use monkey, which sets ActivityManager.isUserAMonkey() = true!)
                 await _hw.ExecuteShellAsync(
                     serial,
-                    $"input keyevent 224; wm dismiss-keyguard; monkey -p {pkg} -c android.intent.category.LAUNCHER 1",
+                    "input keyevent 224; wm dismiss-keyguard; " +
+                    $"act=$(cmd package resolve-activity --brief -c android.intent.category.LAUNCHER {pkg} 2>/dev/null | tail -n 1); " +
+                    $"if [ -n \"$act\" ] && [ \"$act\" != \"No activity found\" ]; then am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"$act\"; " +
+                    $"else am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p {pkg}; fi",
                     ct);
 
                 int[] waitSlices = _appLaunchVerifyDelayMs >= 1_500
@@ -1215,8 +1225,18 @@ public sealed partial class DeviceSessionResetOrchestrator
                 chmod 600 "$SSAID_FILE" 2>/dev/null || true
             fi
             ' 2>/dev/null || true
-            settings put secure android_id {{newSsaid}} 2>/dev/null || true
-            settings put secure advertising_id {{newGaid}} 2>/dev/null || true
+            settings delete secure advertising_id 2>/dev/null || true
+            settings delete secure icon_blacklist 2>/dev/null || true
+            settings put global development_settings_enabled 0 2>/dev/null || true
+            input keyevent 224 2>/dev/null || true
+            wm dismiss-keyguard 2>/dev/null || true
+            am start -a com.google.android.gms.settings.ADS_PRIVACY >/dev/null 2>&1 || true
+            sleep 1
+            input tap 400 305 >/dev/null 2>&1 || true
+            sleep 1
+            input tap 887 1324 >/dev/null 2>&1 || true
+            sleep 1
+            am force-stop com.google.android.gms.ui >/dev/null 2>&1 || input keyevent 4 >/dev/null 2>&1 || true
             """;
     }
 

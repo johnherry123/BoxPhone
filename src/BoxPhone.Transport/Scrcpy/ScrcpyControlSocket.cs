@@ -233,8 +233,9 @@ public sealed class ScrcpyControlSocket : IDisposable
         ushort pressure     = touch.Phase == TouchPhase.End
                                 ? (ushort)0
                                 : (ushort)Math.Clamp((int)MathF.Round(pFloat * 65535f), 1, 65534);
-        int    actionButton = touch.Phase == TouchPhase.Move ? 0 : ButtonPrimary;
-        int    buttons      = touch.Phase == TouchPhase.End  ? 0 : ButtonPrimary;
+        // Physical touchscreen finger events NEVER set MotionEvent.BUTTON_PRIMARY (mouse button state = 0)
+        int    actionButton = 0;
+        int    buttons      = 0;
 
         byte[] msg = new byte[32];
         int i = 0;
@@ -325,12 +326,22 @@ public sealed class ScrcpyControlSocket : IDisposable
 
         if (isPureAscii)
         {
-            byte[] utf8 = Encoding.UTF8.GetBytes(text);
-            byte[] msg  = new byte[1 + 4 + utf8.Length];
-            msg[0] = 1; // SC_CONTROL_MSG_TYPE_INJECT_TEXT
-            WriteInt32Be(msg, 1, utf8.Length);
-            utf8.CopyTo(msg, 5);
-            await SendRawAsync(msg, ct);
+            // Inject each ASCII character with natural human inter-keystroke cadence (55..125ms)
+            // so multi-char pastes/inputs never trigger 1.4ms/key bot velocity detection.
+            for (int idx = 0; idx < text.Length; idx++)
+            {
+                byte[] utf8 = Encoding.UTF8.GetBytes(text.Substring(idx, 1));
+                byte[] msg  = new byte[1 + 4 + utf8.Length];
+                msg[0] = 1; // SC_CONTROL_MSG_TYPE_INJECT_TEXT
+                WriteInt32Be(msg, 1, utf8.Length);
+                utf8.CopyTo(msg, 5);
+                await SendRawAsync(msg, ct);
+
+                if (idx + 1 < text.Length)
+                {
+                    await Task.Delay(Random.Shared.Next(55, 126), ct);
+                }
+            }
         }
         else
         {

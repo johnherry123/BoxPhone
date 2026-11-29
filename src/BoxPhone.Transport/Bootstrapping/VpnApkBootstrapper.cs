@@ -105,7 +105,8 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
             "settings delete global global_http_proxy_port 2>/dev/null || true; " +
             "settings put secure accessibility_enabled 0 2>/dev/null || true; " +
             "settings delete secure enabled_accessibility_services 2>/dev/null || true; " +
-            "settings put secure icon_blacklist vpn 2>/dev/null || true; " +
+            "settings delete secure icon_blacklist 2>/dev/null || true; " +
+            "settings delete secure advertising_id 2>/dev/null || true; " +
             "settings put global captive_portal_mode 0; " +
             "settings put global captive_portal_detection_enabled 0 2>/dev/null; " +
             "settings put global download_manager_max_bytes_over_mobile 5368709120; " +
@@ -235,11 +236,13 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
 
         await _adb.ShellCommandAsync(
             serial,
-            "rm -f /data/local/tmp/bp_st.xml /data/local/tmp/bp_vpn.xml; " +
+            "rm -f /data/local/tmp/bp_st.xml /data/local/tmp/bp_vpn.xml /data/local/tmp/bp_tn.log; " +
+            "chmod 600 /data/local/tmp/.bp_* 2>/dev/null || true; " +
             "settings put secure accessibility_enabled 0 2>/dev/null || true; " +
             "settings delete secure enabled_accessibility_services 2>/dev/null || true; " +
             "settings put global development_settings_enabled 0 2>/dev/null || true; " +
-            "settings put secure icon_blacklist vpn 2>/dev/null || true",
+            "settings delete secure icon_blacklist 2>/dev/null || true; " +
+            "settings delete secure advertising_id 2>/dev/null || true",
             ct);
         if (tunnelHealthy)
         {
