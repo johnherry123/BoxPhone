@@ -115,7 +115,8 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
             "dumpsys deviceidle whitelist +hev.sockstun >/dev/null 2>&1 || true; " +
             "cmd appops set hev.sockstun RUN_IN_BACKGROUND allow 2>/dev/null || true; " +
             "cmd appops set hev.sockstun RUN_ANY_IN_BACKGROUND allow 2>/dev/null || true; " +
-            "for pkg in com.android.vending com.google.android.gms com.google.android.gsf com.google.android.gm com.android.providers.downloads com.google.android.webview; do " +
+            "am force-stop com.android.vending 2>/dev/null || true; " +
+            "for pkg in com.google.android.gms com.google.android.gsf com.google.android.gm com.android.providers.downloads com.google.android.webview; do " +
             "pm enable $pkg >/dev/null 2>&1 || true; " +
             "uid=$(pm list packages -U $pkg 2>/dev/null | sed -n 's/.*uid:\\([0-9]*\\).*/\\1/p' | head -n1); " +
             "[ -n \"$uid\" ] && cmd netpolicy add restrict-background-whitelist $uid >/dev/null 2>&1; done",

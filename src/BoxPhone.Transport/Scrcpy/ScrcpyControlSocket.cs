@@ -141,6 +141,9 @@ public sealed class ScrcpyControlSocket : IDisposable
     /// Injects a touch event using UHID_INPUT (type=13) 6-byte HID report.
     /// Produces real /dev/input/eventX hardware events with deviceId &gt; 0 and zero FLAG_IS_GENERATED_EVENT.
     /// </summary>
+    private ushort _lastUhidX = 16383;
+    private ushort _lastUhidY = 16383;
+
     public async ValueTask InjectTouchViaUhidAsync(HardwareTouch touch,
                                                     int screenWidth, int screenHeight,
                                                     CancellationToken ct = default)
@@ -151,6 +154,16 @@ public sealed class ScrcpyControlSocket : IDisposable
         byte   flags    = touch.Phase == TouchPhase.End ? (byte)0x00 : (byte)0x03; // bit0=TipSwitch, bit1=InRange
         ushort absX     = (ushort)Math.Clamp((int)MathF.Round(touch.NormX * 32767f), 0, 32767);
         ushort absY     = (ushort)Math.Clamp((int)MathF.Round(touch.NormY * 32767f), 0, 32767);
+        if (touch.Phase == TouchPhase.End && absX == 0 && absY == 0)
+        {
+            absX = _lastUhidX;
+            absY = _lastUhidY;
+        }
+        else
+        {
+            _lastUhidX = absX;
+            _lastUhidY = absY;
+        }
         float  pFloat   = NextTouchPressureFloat(touch.Phase);
         byte   pressure = touch.Phase == TouchPhase.End
             ? (byte)0

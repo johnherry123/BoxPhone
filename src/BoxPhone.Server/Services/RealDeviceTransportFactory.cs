@@ -338,17 +338,36 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
         if (transport.ControlSocket is not null)
             ScrcpyControlRegistry.Register(serial, transport.ControlSocket, getScreenSize);
 
+        transport.OnScrcpyReconnected += (_, newCtrl) =>
+        {
+            ScrcpyControlRegistry.Register(serial, newCtrl, getScreenSize);
+        };
+
         var pumpCts  = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var pumpTask = Task.Run(async () =>
         {
             try
             {
-                if (transport.VideoSocket is null) return;
-                await foreach (var nal in transport.VideoSocket.NalUnits.ReadAllAsync(pumpCts.Token))
+                while (!pumpCts.Token.IsCancellationRequested)
                 {
-                    decoderChannel.Writer.TryWrite(nal);
-                    broadcaster.Publish(nal);
-                    actorChannel.Writer.TryWrite(nal);
+                    var currentVideo = transport.VideoSocket;
+                    if (currentVideo is null)
+                    {
+                        await Task.Delay(200, pumpCts.Token);
+                        continue;
+                    }
+
+                    await foreach (var nal in currentVideo.NalUnits.ReadAllAsync(pumpCts.Token))
+                    {
+                        decoderChannel.Writer.TryWrite(nal);
+                        broadcaster.Publish(nal);
+                        actorChannel.Writer.TryWrite(nal);
+                    }
+
+                    if (!pumpCts.Token.IsCancellationRequested)
+                    {
+                        await Task.Delay(200, pumpCts.Token);
+                    }
                 }
             }
             catch (OperationCanceledException) { }
@@ -365,7 +384,7 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
         }, CancellationToken.None);
 
         var inputSink = new ScrcpyHardwareInputSink(
-            transport.ControlSocket!,
+            () => transport.ControlSocket!,
             () =>
             {
                 int vw = transport.VideoSocket?.Width  ?? width;

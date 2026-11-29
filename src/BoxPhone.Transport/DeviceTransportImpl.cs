@@ -54,6 +54,9 @@ public sealed class DeviceTransportImpl : IDeviceTransport
     public ScrcpyVideoSocket?   VideoSocket   => _scrcpy?.VideoSocket;
     public ScrcpyControlSocket? ControlSocket => _scrcpy?.ControlSocket;
 
+    /// <summary>Fired when scrcpy-server is automatically restarted after an unexpected video stream exit.</summary>
+    public event Action<ScrcpyVideoSocket, ScrcpyControlSocket>? OnScrcpyReconnected;
+
     public DeviceTransportImpl(
         ILogger<DeviceTransportImpl> log,
         AdbSmartSocketClient         adb,
@@ -137,10 +140,10 @@ public sealed class DeviceTransportImpl : IDeviceTransport
             await _scrcpy.StartAsync(_serverJar, ct);
             _fsm.Fire(TransportTrigger.ScrcpyOk);
 
-            // ── 4. Start video read loop ──────────────────────────────────────
+            // ── 4. Start video read loop with automatic self-healing ──────────
             _readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             _readLoopTask = Task.Run(
-                () => VideoSocket!.ReadLoopAsync(_readCts.Token),
+                () => RunVideoAndAutoHealLoopAsync(screenW, screenH, _readCts.Token),
                 _readCts.Token);
 
             _fsm.Fire(TransportTrigger.ReadLoopStarted);
@@ -203,6 +206,58 @@ public sealed class DeviceTransportImpl : IDeviceTransport
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
+
+    private async Task RunVideoAndAutoHealLoopAsync(int screenW, int screenH, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested && Volatile.Read(ref _disposed) == 0)
+        {
+            var video = VideoSocket;
+            if (video is not null)
+            {
+                await video.ReadLoopAsync(ct);
+            }
+
+            if (ct.IsCancellationRequested || Volatile.Read(ref _disposed) != 0)
+                break;
+
+            _log.LogWarning("[{S}] scrcpy video loop exited unexpectedly — auto-restarting scrcpy-server in 1s...",
+                Descriptor.Serial);
+
+            try
+            {
+                await Task.Delay(1000, ct);
+                if (_scrcpy is not null)
+                {
+                    await _scrcpy.DisposeAsync();
+                    _scrcpy = null;
+                }
+
+                var nextScrcpy = new ScrcpyServerManager(
+                    _log.As<ScrcpyServerManager>(),
+                    _adb,
+                    Descriptor.Serial,
+                    screenW, screenH);
+
+                await nextScrcpy.StartAsync(_serverJar, ct);
+                _scrcpy = nextScrcpy;
+
+                if (nextScrcpy.VideoSocket is not null && nextScrcpy.ControlSocket is not null)
+                {
+                    OnScrcpyReconnected?.Invoke(nextScrcpy.VideoSocket, nextScrcpy.ControlSocket);
+                    _log.LogInformation("[{S}] scrcpy-server auto-restarted and stream recovered.", Descriptor.Serial);
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning(ex, "[{S}] scrcpy auto-restart attempt failed; retrying in 2s...", Descriptor.Serial);
+                try { await Task.Delay(1000, ct); } catch { break; }
+            }
+        }
+    }
 
     /// <summary>Fires a trigger only if the FSM can accept it in the current state.</summary>
     private void SafeFire(TransportTrigger trigger)

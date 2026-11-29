@@ -70,15 +70,15 @@ public static class ScrcpyControlRegistry
 }
 
 internal sealed class ScrcpyHardwareInputSink(
-    ScrcpyControlSocket control,
+    Func<ScrcpyControlSocket> getControl,
     Func<(int Width, int Height)> getDimensions) : IHardwareInputSink
 {
     public ValueTask InjectTouchAsync(HardwareTouch touch, CancellationToken ct = default)
     {
         var (w, h) = getDimensions();
-        return control.InjectTouchAsync(touch, w, h, ct);
+        return getControl().InjectTouchAsync(touch, w, h, ct);
     }
 
     public ValueTask InjectKeyAsync(HardwareKey key, CancellationToken ct = default)
-        => control.InjectKeyAsync(key, ct);
+        => getControl().InjectKeyAsync(key, ct);
 }

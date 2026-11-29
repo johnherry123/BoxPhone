@@ -72,10 +72,28 @@ public sealed class ScrcpyVideoSocket : IDisposable
                 await ReadExactAsync(metaBuf.AsMemory(), ct);
 
                 ulong ptsFull   = ReadUInt64Be(metaBuf, 0);
+                uint  high32    = (uint)(ptsFull >> 32);
+                int   low32     = (int)(ptsFull & 0xFFFF_FFFFUL);
+                int   size      = (int)ReadUInt32Be(metaBuf, 8);
+
+                // scrcpy 5.x Streamer.writeSessionMeta(reset, width, height) writes a standalone
+                // 12-byte header ([0x80000000|0x80000001][width:int32][height:int32]) with ZERO payload bytes
+                // whenever MediaCodec resets or the display reconfigures.
+                if ((high32 == 0x8000_0000U || high32 == 0x8000_0001U) &&
+                    low32 is > 0 and <= 8192 &&
+                    size  is > 0 and <= 8192)
+                {
+                    _width  = low32;
+                    _height = size;
+                    _log.LogInformation(
+                        "scrcpy: session meta received (reset={Reset}, resolution={W}×{H}).",
+                        high32 == 0x8000_0001U, _width, _height);
+                    continue;
+                }
+
                 bool  isConfig  = (ptsFull & AdbConstants.ScrcpyConfigPacketMask) != 0;
                 bool  isKeyFlag = (ptsFull & AdbConstants.ScrcpyKeyFramePacketMask) != 0;
                 long  pts       = isConfig ? -1L : (long)(ptsFull & AdbConstants.ScrcpyPtsMask);
-                int   size      = (int)ReadUInt32Be(metaBuf, 8);
 
                 if (size == 0)
                     continue;
