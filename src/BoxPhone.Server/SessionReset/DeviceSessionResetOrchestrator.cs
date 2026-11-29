@@ -449,6 +449,8 @@ public sealed partial class DeviceSessionResetOrchestrator
             ApprovedProfileTemplateEntity? template;
             ProxyProfileEntity? assignedProxy;
             List<string> targetPackages;
+            bool canReuseFreshlyRotatedUnusedIp = false;
+            string recentPreRotationBaselineIp  = string.Empty;
 
             using (var scope1 = _scopeFactory.CreateScope())
             {
@@ -497,7 +499,35 @@ public sealed partial class DeviceSessionResetOrchestrator
                 if (_netCoordinator.TryGetRecentManualRotationBaselineIp(serial, TimeSpan.FromSeconds(75), out string preManualRotateIp) &&
                     !string.IsNullOrWhiteSpace(preManualRotateIp))
                 {
-                    oldIp = preManualRotateIp;
+                    canReuseFreshlyRotatedUnusedIp = true;
+                    recentPreRotationBaselineIp    = preManualRotateIp;
+                    oldIp                          = preManualRotateIp;
+                }
+                else if (assignedProxy?.LastRotatedUtc is DateTimeOffset lastRotUtc &&
+                         DateTimeOffset.UtcNow - lastRotUtc <= TimeSpan.FromSeconds(65))
+                {
+                    // Check if the user triggered two consecutive resets within 65s (provider cooldown window)
+                    // with zero new orders placed on the freshly-rotated IP.
+                    bool hasOrderSinceLastRotate = (await db.ShopeeOrders.AsNoTracking()
+                        .Where(o => o.DeviceSerial == serial)
+                        .ToListAsync(ct))
+                        .Any(o => o.CreatedUtc >= lastRotUtc);
+
+                    if (!hasOrderSinceLastRotate)
+                    {
+                        var prevSuccessAudit = await db.SessionResetAudits.AsNoTracking()
+                            .Where(a => a.DeviceSerial == serial && a.Success && !string.IsNullOrEmpty(a.OldIp))
+                            .OrderByDescending(a => a.Id)
+                            .FirstOrDefaultAsync(ct);
+
+                        if (prevSuccessAudit is not null &&
+                            !string.Equals(prevSuccessAudit.OldIp, oldIp, StringComparison.Ordinal))
+                        {
+                            canReuseFreshlyRotatedUnusedIp = true;
+                            recentPreRotationBaselineIp    = prevSuccessAudit.OldIp;
+                            oldIp                          = prevSuccessAudit.OldIp;
+                        }
+                    }
                 }
 
                 targetPackages = ParsePackagesCsv(template?.TargetPackagesCsv, dev.TargetPackage);
@@ -522,6 +552,10 @@ public sealed partial class DeviceSessionResetOrchestrator
             // =================================================================
             currentStep = 2;
             EnsureKillSwitchRemainsLocked(serial, 2);
+            await PublishProgressAsync(
+                serial, 2, "Đang xoay & kiểm định IP sạch mới...", "Running",
+                oldIp, newIp, newIsp, false,
+                "Bước 2/6: Đang xoay sang IP sạch mới (giữ khóa HardKillSwitch)...", ct);
 
             var proxy = _proxyFactory.Create(serial);
             if (assignedProxy is null && proxy.Type != ProxyType.PcVpnAdapter)
@@ -532,17 +566,16 @@ public sealed partial class DeviceSessionResetOrchestrator
                 : await _netCoordinator.GetPcRealWanIpAsync(ct);
 
             IpMetadataProbe.IpMeta? preRotatedMeta = null;
-            if (_netCoordinator.TryGetRecentManualRotationBaselineIp(serial, TimeSpan.FromSeconds(75), out string recentBaselineIp) &&
-                !string.IsNullOrWhiteSpace(recentBaselineIp))
+            if (canReuseFreshlyRotatedUnusedIp && !string.IsNullOrWhiteSpace(recentPreRotationBaselineIp))
             {
                 try
                 {
                     var candidateMeta = await IpMetadataProbe.QueryViaProxyAsync(proxy, ct);
                     if (!string.IsNullOrWhiteSpace(candidateMeta.Ip) &&
-                        !string.Equals(candidateMeta.Ip, recentBaselineIp, StringComparison.Ordinal))
+                        !string.Equals(candidateMeta.Ip, recentPreRotationBaselineIp, StringComparison.Ordinal))
                     {
                         preRotatedMeta = candidateMeta;
-                        oldIp = recentBaselineIp;
+                        oldIp          = recentPreRotationBaselineIp;
                     }
                 }
                 catch when (!ct.IsCancellationRequested) { }

@@ -127,6 +127,15 @@ public sealed class ExternalSocks5Proxy : IUpstreamProxy, IAsyncDisposable
                     _log.LogWarning(
                         "[ExtSocks5] Reset link HTTP {Code} on attempt {A}: {Body}",
                         (int)resp.StatusCode, attempt, lastProviderNote);
+
+                    // Nếu API xoay IP trả về HTTP 400 kèm số giây cooldown ("Bạn cần đợi sau XX giây"),
+                    // không lãng phí 11s poll IP cũ mà chờ đúng thời gian cooldown rồi gọi lại ngay.
+                    if (attempt < _opts.MaxRotationRetries &&
+                        TryExtractCooldownWaitMs(lastProviderNote) is int directCooldownMs)
+                    {
+                        await Task.Delay(directCooldownMs, ct);
+                        continue;
+                    }
                 }
 
                 // ── 2. Chờ proxy provider xoay xong & poll tới khi IP mới lên ─
