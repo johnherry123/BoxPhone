@@ -47,10 +47,11 @@ public sealed class ScrcpyControlSocket : IDisposable
     // Button mask: primary touch
     private const int ButtonPrimary = 1;
 
-    // UHID device IDs for the virtual touchscreen created via /dev/uhid (FocalTech hardware VID/PID)
+    // UHID device IDs: VID=0x0000, PID=0x0000, name="qwerty2" matches /system/usr/idc/qwerty2.idc
+    // which exists on every stock Android ROM and forces `touch.deviceType = touchScreen` (mode - direct)!
     private const ushort UhidDeviceId = 1;
-    private const ushort UhidVid      = 0x2808;
-    private const ushort UhidPid      = 0x5015;
+    private const ushort UhidVid      = 0x0000;
+    private const ushort UhidPid      = 0x0000;
 
     private bool  _uhidCreated;
     private float _currentTouchPressure = 0.55f;
@@ -115,7 +116,7 @@ public sealed class ScrcpyControlSocket : IDisposable
     {
         if (_uhidCreated) return;
 
-        byte[] name       = Encoding.UTF8.GetBytes("fts_ts");
+        byte[] name       = Encoding.UTF8.GetBytes("qwerty2");
         byte[] descriptor = AdbConstants.UhidTouchscreenDescriptor;
 
         int totalLen = 1 + 2 + 2 + 2 + 1 + name.Length + 2 + descriptor.Length;

@@ -29,7 +29,7 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
 {
     private const int SocketBufferBytes = 262_144; // 256 KB send/recv buffers for fast APK downloads
     private static readonly TimeSpan UpstreamConnectTimeout = TimeSpan.FromSeconds(15);
-    private static readonly TimeSpan DnsCacheTtl            = TimeSpan.FromSeconds(90);
+    private static readonly TimeSpan DnsCacheTtl            = TimeSpan.FromMinutes(5);
 
     private readonly ILogger<Socks5TunnelBridge> _log;
     private readonly IUpstreamProxy              _upstream;
@@ -273,6 +273,14 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
 
             _log.LogDebug("[{S}] SOCKS5 CONNECT → {Host}:{Port} (domain={D})",
                           DeviceSerial, target.Host, target.Port, target.IsDomainName);
+
+            // Fast-fail stale hev-socks5-tunnel MapDns bogon IPs (240.0.0.0/4) in 0ms so apps immediately re-resolve DNS
+            // instead of waiting 15s for the upstream SOCKS5 proxy to time out on an unroutable Class-E address.
+            if (target.Host.StartsWith("240.", StringComparison.Ordinal))
+            {
+                await Socks5Handshake.SendFailResponse(clientStream, ct);
+                return;
+            }
 
             // ── 2. Connect upstream (domain NOT resolved locally) ─────────
             try
@@ -662,12 +670,21 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
 
     private async Task<byte[]?> QueryDnsViaUpstreamAsync(byte[] dnsQuery, CancellationToken ct)
     {
-        // 1. Fast path for SOCKS5/Dcom upstreams: 1-RTT RFC 1035 DNS-over-TCP to 8.8.8.8:53 (~60ms, zero leak!)
-        //    Skip port 53 when upstream is ExternalHttp since HTTP proxies reject port-53 CONNECT.
+        // 1. For ExternalSocks5 / ExternalHttp upstreams, use the persistent Keep-Alive HTTP/2 DoH pool first
+        //    (reuses warm TLS socket on port 443 in ~50ms without opening a new SOCKS5 port-53 connection).
+        if (_upstream.Type is ProxyType.ExternalSocks5 or ProxyType.ExternalHttp)
+        {
+            byte[]? dohFast = await QueryDohEndpointAsync("https://cloudflare-dns.com/dns-query", dnsQuery, ct)
+                           ?? await QueryDohEndpointAsync("https://dns.google/dns-query", dnsQuery, ct);
+            if (dohFast is { Length: >= 12 })
+                return dohFast;
+        }
+
+        // 2. Direct RFC 1035 DNS-over-TCP to 8.8.8.8:53 (primary for LocalDcom/PcVpnAdapter, fallback for ExternalSocks5)
         if (_upstream.Type != ProxyType.ExternalHttp)
         {
             using var tcpCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            tcpCts.CancelAfter(1_500);
+            tcpCts.CancelAfter(1_200);
             Socket? dnsSock = null;
             try
             {
@@ -697,7 +714,7 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
                     }
                 }
             }
-            catch { /* Fallback to pooled HTTP/2 DoH over port 443 below */ }
+            catch { /* Fallback below */ }
             finally
             {
                 if (dnsSock is not null)
@@ -708,7 +725,6 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
             }
         }
 
-        // 2. Pooled Keep-Alive HTTP/2 RFC 8484 DNS-over-HTTPS via upstream proxy (~80ms on warm connection!)
         return await QueryDohEndpointAsync("https://cloudflare-dns.com/dns-query", dnsQuery, ct)
             ?? await QueryDohEndpointAsync("https://dns.google/dns-query", dnsQuery, ct);
     }

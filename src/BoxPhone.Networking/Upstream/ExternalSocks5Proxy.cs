@@ -30,6 +30,8 @@ public sealed class ExternalSocks5Proxy : IUpstreamProxy, IAsyncDisposable
     public int       LocalBindPort => 0;
 
     private string _currentIp = string.Empty;
+    private IPAddress? _cachedProxyHostIp;
+    private long _cachedProxyHostTicks;
 
     public ExternalSocks5Proxy(ILogger<ExternalSocks5Proxy> log, ExternalSocks5Options opts)
     {
@@ -48,18 +50,26 @@ public sealed class ExternalSocks5Proxy : IUpstreamProxy, IAsyncDisposable
     public async ValueTask<Socket> ConnectUpstreamAsync(
         string targetHost, int targetPort, CancellationToken ct)
     {
-        var socket = new Socket(SocketType.Stream, ProtocolType.Tcp)
-        {
-            NoDelay           = true,
-            DualMode          = true,
-            ReceiveBufferSize = 262_144,
-            SendBufferSize    = 262_144
-        };
+        IPAddress? proxyIp = await ResolveProxyHostCachedAsync(ct);
+        var socket = proxyIp is not null
+            ? new Socket(proxyIp.AddressFamily, SocketType.Stream, ProtocolType.Tcp)
+            {
+                NoDelay           = true,
+                ReceiveBufferSize = 262_144,
+                SendBufferSize    = 262_144
+            }
+            : new Socket(SocketType.Stream, ProtocolType.Tcp)
+            {
+                NoDelay           = true,
+                DualMode          = true,
+                ReceiveBufferSize = 262_144,
+                SendBufferSize    = 262_144
+            };
 
         try
         {
-            if (IPAddress.TryParse(_opts.Host, out var ip))
-                await socket.ConnectAsync(new IPEndPoint(ip, _opts.Port), ct);
+            if (proxyIp is not null)
+                await socket.ConnectAsync(new IPEndPoint(proxyIp, _opts.Port), ct);
             else
                 await socket.ConnectAsync(_opts.Host, _opts.Port, ct);
 
@@ -74,6 +84,31 @@ public sealed class ExternalSocks5Proxy : IUpstreamProxy, IAsyncDisposable
             socket.Dispose();
             throw;
         }
+    }
+
+    private async ValueTask<IPAddress?> ResolveProxyHostCachedAsync(CancellationToken ct)
+    {
+        if (IPAddress.TryParse(_opts.Host, out var literalIp))
+            return literalIp;
+
+        long now = Environment.TickCount64;
+        if (_cachedProxyHostIp is { } cached && (now - Interlocked.Read(ref _cachedProxyHostTicks)) < 60_000)
+            return cached;
+
+        try
+        {
+            IPAddress[] addrs = await Dns.GetHostAddressesAsync(_opts.Host, ct);
+            IPAddress? chosen = addrs.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork)
+                             ?? addrs.FirstOrDefault();
+            if (chosen is not null)
+            {
+                _cachedProxyHostIp = chosen;
+                Interlocked.Exchange(ref _cachedProxyHostTicks, now);
+                return chosen;
+            }
+        }
+        catch { }
+        return _cachedProxyHostIp;
     }
 
     // -------------------------------------------------------------------------
@@ -406,18 +441,31 @@ internal static class Socks5UpstreamHandshake
         }
 
         // ── CONNECT request (domain — KHÔNG resolve cục bộ) ──────────────────
-        // Luôn dùng ATYP=0x03 kể cả khi targetHost là IP string — upstream sẽ giải quyết.
-        // Lý do: upstream proxy thường chấp nhận IP string trong trường domain.
-        byte[] domain  = Encoding.ASCII.GetBytes(targetHost);
-        byte[] connReq = new byte[7 + domain.Length];
-        connReq[0] = 0x05;                     // VER
-        connReq[1] = 0x01;                     // CMD = CONNECT
-        connReq[2] = 0x00;                     // RSV
-        connReq[3] = 0x03;                     // ATYP = DOMAINNAME
-        connReq[4] = (byte)domain.Length;
-        domain.CopyTo(connReq, 5);
-        connReq[5 + domain.Length]     = (byte)(targetPort >> 8);
-        connReq[5 + domain.Length + 1] = (byte)targetPort;
+        byte[] connReq;
+        if (IPAddress.TryParse(targetHost, out var literalTargetIp) &&
+            literalTargetIp.AddressFamily == AddressFamily.InterNetwork)
+        {
+            byte[] ipv4 = literalTargetIp.GetAddressBytes();
+            connReq =
+            [
+                0x05, 0x01, 0x00, 0x01,
+                ipv4[0], ipv4[1], ipv4[2], ipv4[3],
+                (byte)(targetPort >> 8), (byte)targetPort
+            ];
+        }
+        else
+        {
+            byte[] domain = Encoding.ASCII.GetBytes(targetHost);
+            connReq = new byte[7 + domain.Length];
+            connReq[0] = 0x05;                     // VER
+            connReq[1] = 0x01;                     // CMD = CONNECT
+            connReq[2] = 0x00;                     // RSV
+            connReq[3] = 0x03;                     // ATYP = DOMAINNAME
+            connReq[4] = (byte)domain.Length;
+            domain.CopyTo(connReq, 5);
+            connReq[5 + domain.Length]     = (byte)(targetPort >> 8);
+            connReq[5 + domain.Length + 1] = (byte)targetPort;
+        }
 
         await stream.WriteAsync(connReq, ct);
         await stream.FlushAsync(ct);
