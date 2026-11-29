@@ -32,6 +32,7 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
     }
 
     public const string ReadyMarker = "/data/local/tmp/.bp_usb_tun_v6";
+    private const string ApkInstalledMarker = "/data/local/tmp/.bp_sockstun_apk_v6";
 
     public const string HealthProbeCommand =
         "[ -f /data/local/tmp/.bp_usb_tun_v6 ] && echo BP_TUN_V6_READY; " +
@@ -108,7 +109,7 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
         // granting NOT_METERED + non-null getActiveNetworkInfo() for Gmail/GMS without triggering restrictCapabilitesForTestNetwork!
         await EnsureUnmeteredTestNetworkAsync(serial, ct);
 
-        // Install/upgrade patched sockstun.apk (v6: post-establish VpnService.setUnderlyingNetworks) whenever v6 marker is missing
+        // Install/upgrade patched sockstun.apk (v6: post-establish VpnService.setUnderlyingNetworks) once per v6 upgrade
         string[] apkCandidates =
         [
             Path.Combine(AppContext.BaseDirectory, "tools", "sockstun.apk"),
@@ -116,8 +117,14 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
             Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "tools", "sockstun.apk"))
         ];
         string? apkPath = apkCandidates.FirstOrDefault(File.Exists);
-        string pmOut = await _adb.ShellCommandAsync(serial, "pm path hev.sockstun 2>/dev/null", ct);
-        if (apkPath is not null && !checkOut.Contains("BP_TUN_V6_READY", StringComparison.Ordinal))
+        string pmOut = await _adb.ShellCommandAsync(
+            serial,
+            $"[ -f {ApkInstalledMarker} ] && echo APK_V6_INSTALLED; pm path hev.sockstun 2>/dev/null",
+            ct);
+        bool hasPkg = pmOut.Contains("package:", StringComparison.Ordinal);
+        bool hasV6Apk = pmOut.Contains("APK_V6_INSTALLED", StringComparison.Ordinal) && hasPkg;
+
+        if (apkPath is not null && !hasV6Apk)
         {
             byte[] apkBytes = await File.ReadAllBytesAsync(apkPath, ct);
             string remoteApk = $"/data/local/tmp/bp_st_{Guid.NewGuid():N}.apk";
@@ -125,18 +132,18 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
             string installOut = await _adb.ShellCommandAsync(serial, $"pm install -r -g {remoteApk}", ct);
             if (!installOut.Contains("Success", StringComparison.OrdinalIgnoreCase))
             {
-                await _adb.ShellCommandAsync(serial, $"pm uninstall hev.sockstun >/dev/null 2>&1; pm install -r -g {remoteApk}", ct);
+                installOut = await _adb.ShellCommandAsync(serial, $"pm uninstall hev.sockstun >/dev/null 2>&1; pm install -r -g {remoteApk}", ct);
             }
-            await _adb.ShellCommandAsync(serial, $"rm -f {remoteApk}", ct);
+            if (installOut.Contains("Success", StringComparison.OrdinalIgnoreCase))
+            {
+                await _adb.ShellCommandAsync(serial, $"touch {ApkInstalledMarker}; rm -f {remoteApk}", ct);
+            }
+            else
+            {
+                await _adb.ShellCommandAsync(serial, $"rm -f {remoteApk}", ct);
+            }
         }
-        else if (!pmOut.Contains("package:", StringComparison.Ordinal) && apkPath is not null)
-        {
-            byte[] apkBytes = await File.ReadAllBytesAsync(apkPath, ct);
-            string remoteApk = $"/data/local/tmp/bp_st_{Guid.NewGuid():N}.apk";
-            await _adb.PushFileAsync(serial, apkBytes, remoteApk, 0x1A4, ct);
-            await _adb.ShellCommandAsync(serial, $"pm install -r -g {remoteApk}; rm -f {remoteApk}", ct);
-        }
-        else if (!pmOut.Contains("package:", StringComparison.Ordinal))
+        else if (!hasPkg)
         {
             _log.LogWarning("[{S}] tools/sockstun.apk not found and hev.sockstun not installed.", serial);
         }
@@ -152,7 +159,7 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
             "cmd appops set hev.sockstun RUN_ANY_IN_BACKGROUND allow 2>/dev/null; " +
             "am start -n hev.sockstun/.MainActivity",
             ct);
-        await Task.Delay(900, ct);
+        await Task.Delay(1400, ct);
 
         string xml = await DumpUiXmlWithRetryAsync(serial, "/data/local/tmp/bp_st.xml", ct);
 
@@ -165,9 +172,14 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
         bool globalChecked = Regex.IsMatch(
             xml, @"resource-id=""hev\.sockstun:id/global""[^>]*checked=""true""");
 
+        // Re-probe live tunnel health AFTER EnsureUnmeteredTestNetwork + MainActivity launch
+        // (MainActivity auto-starts TProxyService if Preferences.enable==true!)
+        string liveProbe = await _adb.ShellCommandAsync(serial, $"echo BP_TUN_V6_READY; {HealthProbeCommand}", ct);
+        bool vpnHealthyNow = IsVpnTunnelHealthy(liveProbe);
+
         // Enforce ALL FOUR: udp_in_tcp=TRUE, ipv4=TRUE, ipv6=FALSE, and global=TRUE,
-        // OR bounce VPN if tun0 did not yet carry healthy NOT_METERED + underlying TEST_NETWORK!
-        if (!udpInTcpChecked || !ipv4Checked || ipv6Checked || !globalChecked || !vpnHealthyBefore)
+        // OR bounce VPN if tun0 still does not carry healthy NOT_METERED + underlying TEST_NETWORK!
+        if (!udpInTcpChecked || !ipv4Checked || ipv6Checked || !globalChecked || !vpnHealthyNow)
         {
             var disableMatch = Regex.Match(
                 xml,
@@ -177,8 +189,13 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
                 int dx = (int.Parse(disableMatch.Groups[1].Value) + int.Parse(disableMatch.Groups[3].Value)) / 2;
                 int dy = (int.Parse(disableMatch.Groups[2].Value) + int.Parse(disableMatch.Groups[4].Value)) / 2;
                 await _adb.ShellCommandAsync(serial, $"input tap {dx} {dy}", ct);
-                await Task.Delay(600, ct);
-                xml = await DumpUiXmlWithRetryAsync(serial, "/data/local/tmp/bp_st.xml", ct);
+                for (int w = 0; w < 4; w++)
+                {
+                    await Task.Delay(550, ct);
+                    xml = await DumpUiXmlWithRetryAsync(serial, "/data/local/tmp/bp_st.xml", ct);
+                    if (Regex.IsMatch(xml, @"text=""Enable""[^>]*resource-id=""hev\.sockstun:id/control"""))
+                        break;
+                }
             }
 
             var udpBoxMatch = Regex.Match(
@@ -262,7 +279,7 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
             }
         }
 
-        await Task.Delay(500, ct);
+        await Task.Delay(1000, ct);
         await _adb.ShellCommandAsync(serial, $"touch {ReadyMarker}", ct);
 
         string verifyProbe = await _adb.ShellCommandAsync(serial, HealthProbeCommand, ct);
@@ -313,7 +330,15 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
             const string RemoteJar = "/data/local/tmp/.bp_unmetered_net.jar";
             await _adb.PushFileAsync(serial, jarBytes, RemoteJar, 0x1A4, ct);
 
-            await _adb.ShellCommandAsync(serial, BuildStartUnmeteredTestNetCommand(RemoteJar), ct);
+            await _adb.ShellCommandAsync(serial, BuildCleanupUnmeteredTestNetCommand(), ct);
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await _adb.ShellCommandAsync(serial, BuildStartUnmeteredTestNetCommand(RemoteJar), CancellationToken.None);
+                }
+                catch { /* detached daemon holds shell fd until killed */ }
+            });
 
             for (int i = 0; i < 6; i++)
             {
@@ -335,14 +360,16 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
         }
     }
 
-    public static string BuildStartUnmeteredTestNetCommand(string remoteJar) =>
+    public static string BuildCleanupUnmeteredTestNetCommand() =>
         "rm -f /data/local/tmp/bp_tn.log; " +
         "for p in /proc/[0-9]*/cmdline; do " +
         "pid=${p#/proc/}; pid=${pid%/cmdline}; " +
         "[ \"$pid\" = \"$$\" ] && continue; " +
         "tr '\\0' ' ' < \"$p\" 2>/dev/null | grep -q '^app_process / bp\\.UnmeteredNet' && kill -9 \"$pid\" 2>/dev/null; " +
-        "done; " +
-        $"CLASSPATH={remoteJar} nohup setsid app_process / bp.UnmeteredNet </dev/null >/data/local/tmp/bp_tn.log 2>&1 &";
+        "done";
+
+    public static string BuildStartUnmeteredTestNetCommand(string remoteJar) =>
+        $"CLASSPATH={remoteJar} setsid app_process / bp.UnmeteredNet </dev/null >/data/local/tmp/bp_tn.log 2>&1";
 
     private async ValueTask<string> DumpUiXmlWithRetryAsync(string serial, string remotePath, CancellationToken ct)
     {

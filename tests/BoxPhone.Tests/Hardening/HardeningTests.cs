@@ -283,10 +283,11 @@ public sealed class StealthAndProductionHardeningTests
         VpnApkBootstrapper.IsVpnTunnelHealthy(healthy.Replace("RULE:13000:", "")).Should().BeFalse();
         VpnApkBootstrapper.IsVpnTunnelHealthy(healthy.Replace("CFG:106", "CFG:999")).Should().BeFalse();
         VpnApkBootstrapper.IsVpnTunnelHealthy(healthy + "\ninet6 fc00::1/128").Should().BeFalse();
+        string cleanupTnCmd = VpnApkBootstrapper.BuildCleanupUnmeteredTestNetCommand();
+        cleanupTnCmd.Should().StartWith("rm -f /data/local/tmp/bp_tn.log;");
+        cleanupTnCmd.Should().Contain("[ \"$pid\" = \"$$\" ] && continue");
         string startTnCmd = VpnApkBootstrapper.BuildStartUnmeteredTestNetCommand("/data/local/tmp/.bp_unmetered_net.jar");
-        startTnCmd.Should().StartWith("rm -f /data/local/tmp/bp_tn.log;");
-        startTnCmd.Should().Contain("[ \"$pid\" = \"$$\" ] && continue");
-        startTnCmd.Should().Contain("nohup setsid app_process / bp.UnmeteredNet");
+        startTnCmd.Should().Contain("setsid app_process / bp.UnmeteredNet");
 #pragma warning restore CS0618
 
         PcUsbNetworkCoordinator.SafeClearUserAppsCommand.Should().NotContain("am kill-all");
