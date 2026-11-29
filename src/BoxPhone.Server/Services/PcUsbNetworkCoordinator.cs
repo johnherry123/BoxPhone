@@ -242,8 +242,9 @@ public sealed class PcUsbNetworkCoordinator
                     "settings put global download_manager_recommended_max_bytes_over_mobile 5368709120",
                     ct);
 
+                bool requireZeroTun = NetworkLinkPolicy.RequireZeroTunStealth && !_allowUnrootedVpnFallback;
                 bool allowVpnFallback = NetworkLinkPolicy.AllowVpnFallbackForDevice(
-                    _allowUnrootedVpnFallback, dev.TargetPackage);
+                    _allowUnrootedVpnFallback, dev.TargetPackage, requireZeroTun);
 
                 tunnelOk = _tunnelBootstrapperOverride is not null
                     ? await _tunnelBootstrapperOverride(serial, ct)
@@ -265,8 +266,8 @@ public sealed class PcUsbNetworkCoordinator
                 if (_supervisor.TryGet(serial, out var tAct) && tAct is DeviceActor ctAct)
                 {
                     ctAct.UpdateNetworkTelemetry(string.Empty, 0);
-                    if (NetworkLinkPolicy.IsProtectedTargetApp(dev.TargetPackage))
-                        ctAct.TripCircuitBreaker("Lost Root on protected Shopee/TikTok device — VPN fallback blocked");
+                    if (NetworkLinkPolicy.RequireZeroTunStealth || NetworkLinkPolicy.IsProtectedTargetApp(dev.TargetPackage))
+                        ctAct.TripCircuitBreaker("RequireZeroTunStealth: Lost Root on protected device — VpnApkBootstrapper fallback strictly blocked");
                 }
 
                 return new NetworkApplyResult(

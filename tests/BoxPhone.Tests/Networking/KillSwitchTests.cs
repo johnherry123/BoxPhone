@@ -188,4 +188,20 @@ public sealed class HardKillSwitchTests
 
         foreach (var s in sockets) { try { s.Dispose(); } catch { } }
     }
+
+    [Fact]
+    public void BuildAndroidFilterFailClosedScript_BlocksDirectWlan0EgressOutsideLocalRedirectPort()
+    {
+        string script = HardKillSwitch.BuildAndroidFilterFailClosedScript(
+            localRedirPort: 10888,
+            localDnsPort:   10853,
+            bypassGid:      23333,
+            physicalIface:  "wlan0");
+
+        script.Should().Contain("127.0.0.1/32 -p tcp --dport 10888 -j ACCEPT");
+        script.Should().Contain("127.0.0.1/32 -p udp --dport 10853 -j ACCEPT");
+        script.Should().Contain("--gid-owner 23333");
+        script.Should().Contain("-o wlan0 -p tcp ! -d 127.0.0.1/32 -j REJECT --reject-with tcp-reset");
+        script.Should().Contain("-o wlan0 -p udp ! -d 127.0.0.1/32 -j REJECT --reject-with icmp-port-unreachable");
+    }
 }

@@ -55,12 +55,11 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
 
     public async ValueTask<bool> EnsureTunnelAsync(string serial, CancellationToken ct = default)
     {
-        // 1. Force disable Wi-Fi + Mobile Data and clear any leftover Android global http_proxy
+        // 1. Configure underlying radio and clear any leftover Android global http_proxy
         await _adb.ShellCommandAsync(
             serial,
             NetworkLinkPolicy.RadioCommand(_keepUnderlyingNetwork) + "; " +
-            "settings put global http_proxy :0; settings delete global http_proxy 2>/dev/null; " +
-            "settings delete global global_http_proxy_host 2>/dev/null; settings delete global global_http_proxy_port 2>/dev/null",
+            NetworkLinkPolicy.ClearSystemHttpProxyCommand,
             ct);
 
         // 2. Fast check if sing-box + bp0 dummy route + iptables REDIRECT + UDP filter are already active
@@ -90,6 +89,9 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
             _log.LogWarning("[{S}] Root access unavailable — refusing unrooted tunnel in RootTProxyBootstrapper.", serial);
             return false;
         }
+
+        // 3b. Uninstall any third-party VPN packages (sockstun) once Root is confirmed
+        await _adb.ShellCommandAsync(serial, NetworkLinkPolicy.CleanupLegacyVpnPackagesCommand, ct);
 
         // 4. Push sing-box binary to /data/local/tmp/sing-box if not yet present on device
         string binaryCheck = await _adb.ShellCommandAsync(
@@ -203,8 +205,11 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
 
     public static string BuildStealthTProxyScript(long unixEpochSeconds, int localRedirPort = RedirPort, int localDnsPort = DnsPort) => $$"""
         su -c '
-        # 1. Sync system UTC clock (fixes SSL Handshake on batteryless boards) & clear static http_proxy
+        # 1. Sync system UTC clock (fixes SSL Handshake on batteryless boards), uninstall third-party VPN APKs & clear static http_proxy
         date -u @{{unixEpochSeconds}} >/dev/null 2>&1 || true
+        for vp in hev.sockstun moe.zhs.sockstun; do
+            pm uninstall $vp >/dev/null 2>&1 || cmd package uninstall $vp >/dev/null 2>&1 || true
+        done
         settings put global http_proxy :0
         settings delete global http_proxy 2>/dev/null || true
         settings delete global global_http_proxy_host 2>/dev/null || true
@@ -220,15 +225,20 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         ip6tables -A OUTPUT -o lo -j ACCEPT 2>/dev/null || true
         ip6tables -A OUTPUT -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || true
 
-        # 4. Force QUIC (UDP 443/80) to fall back immediately to TCP 443 for CH Play, Shopee and TikTok
+        # 4. Force QUIC (UDP 443/80) to fall back immediately to TCP 443 and prevent direct wlan0 bypass
         iptables -F OUTPUT 2>/dev/null || true
         iptables -A OUTPUT -o lo -j ACCEPT 2>/dev/null || true
+        iptables -A OUTPUT -d 127.0.0.1/32 -p tcp --dport {{localRedirPort}} -j ACCEPT 2>/dev/null || true
+        iptables -A OUTPUT -d 127.0.0.1/32 -p tcp --dport {{localDnsPort}} -j ACCEPT 2>/dev/null || true
+        iptables -A OUTPUT -d 127.0.0.1/32 -p udp --dport {{localDnsPort}} -j ACCEPT 2>/dev/null || true
         iptables -A OUTPUT -m owner --gid-owner {{BypassGid}} -j RETURN
         iptables -A OUTPUT -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable
         iptables -A OUTPUT -p udp --dport 80 -j REJECT --reject-with icmp-port-unreachable
         iptables -A OUTPUT -p udp ! --dport 53 -j REJECT --reject-with icmp-port-unreachable
+        iptables -A OUTPUT -o wlan0 -p tcp ! -d 127.0.0.1/32 -j REJECT --reject-with tcp-reset 2>/dev/null || true
+        iptables -A OUTPUT -o wlan0 -p udp ! -d 127.0.0.1/32 -j REJECT --reject-with icmp-port-unreachable 2>/dev/null || true
 
-        # 5. Redirect DNS (including netd UID 0 daemon) and all TCP SYN into tunnel
+        # 5. Redirect DNS (including netd UID 0 daemon) and all TCP SYN into tunnel via BOXPHONE_OUT
         iptables -t nat -N BOXPHONE_OUT 2>/dev/null || iptables -t nat -F BOXPHONE_OUT
         iptables -t nat -A BOXPHONE_OUT -m owner --gid-owner {{BypassGid}} -j RETURN
         iptables -t nat -A BOXPHONE_OUT -o lo -j RETURN
@@ -239,6 +249,10 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
 
         iptables -t nat -D OUTPUT -j BOXPHONE_OUT 2>/dev/null || true
         iptables -t nat -A OUTPUT -j BOXPHONE_OUT
+
+        # 6. Clamp TCP MSS to PMTU to avoid MTU blackholes when nested inside PC VPN tunnels
+        iptables -t mangle -D POSTROUTING -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || true
+        iptables -t mangle -A POSTROUTING -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || true
         '
         """;
 
@@ -251,8 +265,11 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         rm -f {{ReadyMarker}}
         pkill -9 -f {{BinaryPath}} 2>/dev/null || true
 
-        # 0) Sync UTC clock & clear static proxy, ensure 5 core Play Store packages are enabled
+        # 0) Sync UTC clock, remove third-party VPN packages, clear static proxy & enable 5 core Play Store packages
         date -u @{{epoch}} >/dev/null 2>&1 || true
+        for vp in hev.sockstun moe.zhs.sockstun; do
+          pm uninstall $vp >/dev/null 2>&1 || cmd package uninstall $vp >/dev/null 2>&1 || true
+        done
         settings put global http_proxy :0
         settings delete global http_proxy 2>/dev/null || true
         settings delete global global_http_proxy_host 2>/dev/null || true
@@ -279,7 +296,7 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         sleep 0.4
         pgrep -f {{BinaryPath}} >/dev/null 2>&1
 
-        # 3) iptables nat OUTPUT -> BP_NAT_OUT (bypass GID {{BypassGid}} & loopback, redirect TCP->{{RedirPort}}, DNS->{{DnsPort}})
+        # 3) iptables nat OUTPUT -> BP_NAT_OUT & BOXPHONE_OUT (bypass GID {{BypassGid}} & loopback, redirect TCP->{{RedirPort}}, DNS->{{DnsPort}})
         iptables -t nat -N BP_NAT_OUT 2>/dev/null || true
         iptables -t nat -F BP_NAT_OUT
         iptables -t nat -A BP_NAT_OUT -m owner --gid-owner {{BypassGid}} -j RETURN
@@ -287,11 +304,16 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         iptables -t nat -A BP_NAT_OUT -d 127.0.0.0/8 -j RETURN
         iptables -t nat -A BP_NAT_OUT -p udp --dport 53 -j REDIRECT --to-ports {{DnsPort}}
         iptables -t nat -A BP_NAT_OUT -p tcp --dport 53 -j REDIRECT --to-ports {{DnsPort}}
+        iptables -t nat -A BP_NAT_OUT -p tcp --syn -j REDIRECT --to-ports {{RedirPort}}
         iptables -t nat -A BP_NAT_OUT -p tcp -j REDIRECT --to-ports {{RedirPort}}
         while iptables -t nat -D OUTPUT -j BP_NAT_OUT 2>/dev/null; do :; done
         iptables -t nat -I OUTPUT 1 -j BP_NAT_OUT
 
-        # 4) iptables filter OUTPUT -> BP_FLT_OUT (hard-reject QUIC UDP 443/80 & all non-53 UDP so Cronet falls back to TCP 443 in <1ms)
+        # 3b) Clamp TCP MSS in mangle POSTROUTING to prevent MTU blackhole over nested PC VPN tunnels
+        iptables -t mangle -D POSTROUTING -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || true
+        iptables -t mangle -A POSTROUTING -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || true
+
+        # 4) iptables filter OUTPUT -> BP_FLT_OUT (hard-reject QUIC UDP 443/80, non-53 UDP, and any direct wlan0 leak)
         iptables -t filter -N BP_FLT_OUT 2>/dev/null || true
         iptables -t filter -F BP_FLT_OUT
         iptables -t filter -A BP_FLT_OUT -m owner --gid-owner {{BypassGid}} -j RETURN
@@ -300,6 +322,8 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         iptables -t filter -A BP_FLT_OUT -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable
         iptables -t filter -A BP_FLT_OUT -p udp --dport 80 -j REJECT --reject-with icmp-port-unreachable
         iptables -t filter -A BP_FLT_OUT -p udp ! --dport 53 -j REJECT --reject-with icmp-port-unreachable
+        iptables -t filter -A BP_FLT_OUT -o wlan0 -p tcp ! -d 127.0.0.1/32 -j REJECT --reject-with tcp-reset 2>/dev/null || true
+        iptables -t filter -A BP_FLT_OUT -o wlan0 -p udp ! -d 127.0.0.1/32 -j REJECT --reject-with icmp-port-unreachable 2>/dev/null || true
         while iptables -t filter -D OUTPUT -j BP_FLT_OUT 2>/dev/null; do :; done
         iptables -t filter -I OUTPUT 1 -j BP_FLT_OUT
 

@@ -163,7 +163,7 @@ if ($tz -eq "Asia/Ho_Chi_Minh") {
 }
 
 # ===========================================================================
-# CRITERION 8 -- No 'adb shell input' injector process running
+# CRITERION 8 -- Touch input routed via scrcpy/UHID (not adb shell input)
 # ===========================================================================
 Write-Host "[ C8 ] Touch input routed via scrcpy/UHID (not adb shell input)" -ForegroundColor White
 $inputProc = AdbShell "pgrep -af 'adb shell input' 2>/dev/null"
@@ -171,6 +171,73 @@ if ([string]::IsNullOrWhiteSpace($inputProc)) {
     $results.Add((Pass "C8: Touch path" "No 'adb shell input' process -> binary control socket active"))
 } else {
     $results.Add((Fail "C8: Touch path" "Process found: $inputProc"))
+}
+
+# ===========================================================================
+# CRITERION 9 -- ConnectivityService reports NOT_VPN and zero TRANSPORT_VPN
+# ===========================================================================
+Write-Host "[ C9 ] ConnectivityService NOT_VPN capability & zero TRANSPORT_VPN" -ForegroundColor White
+$connDump = AdbShell "dumpsys connectivity 2>/dev/null"
+$hasNotVpn = $connDump -match "\bNOT_VPN\b"
+$hasTransportVpn = $connDump -match "Transports:\s*VPN\b|TRANSPORT_VPN|type:\s*VPN\[[^\]]*\],\s*state:\s*CONNECTED/CONNECTED"
+if ($hasNotVpn -and (-not $hasTransportVpn)) {
+    $results.Add((Pass "C9: Zero TRANSPORT_VPN" "NOT_VPN present, no active TRANSPORT_VPN in dumpsys connectivity"))
+} else {
+    $results.Add((Fail "C9: Zero TRANSPORT_VPN" "NOT_VPN=$hasNotVpn  ActiveTransportVpn=$hasTransportVpn"))
+}
+
+# ===========================================================================
+# CRITERION 10 -- /proc/net/dev has zero tun*, tap*, ppp*, wg* interfaces
+# ===========================================================================
+Write-Host "[ C10 ] Zero tunnel interfaces in /proc/net/dev (tun/tap/ppp/wg)" -ForegroundColor White
+$procNetDev = AdbShell "cat /proc/net/dev 2>/dev/null"
+$leakedIfaces = @()
+foreach ($line in ($procNetDev -split "\r?\n")) {
+    if ($line -match "^\s*(tun\d*|tap\d*|ppp\d*|wg\d*):") {
+        $leakedIfaces += $Matches[1]
+    }
+}
+if ($leakedIfaces.Count -eq 0) {
+    $results.Add((Pass "C10: /proc/net/dev clean" "0 tun*/tap*/ppp*/wg* interfaces found"))
+} else {
+    $results.Add((Fail "C10: /proc/net/dev clean" ("Found forbidden tunnel interface(s): " + ($leakedIfaces -join ", "))))
+}
+
+# ===========================================================================
+# CRITERION 11 -- Global http_proxy is :0/null and third-party sockstun absent
+# ===========================================================================
+Write-Host "[ C11 ] Clean global http_proxy & zero third-party sockstun package" -ForegroundColor White
+$globalProxy = (AdbShell "settings get global http_proxy 2>/dev/null").Trim()
+$thirdPartyPkgs = AdbShell "pm list packages -3 2>/dev/null"
+$proxyClean = ($globalProxy -eq ":0" -or $globalProxy -eq "null" -or [string]::IsNullOrWhiteSpace($globalProxy))
+$hasSockstun = $thirdPartyPkgs -match "sockstun"
+if ($proxyClean -and (-not $hasSockstun)) {
+    $results.Add((Pass "C11: Proxy & Package stealth" "http_proxy='$globalProxy', sockstun not in pm list packages -3"))
+} else {
+    $results.Add((Fail "C11: Proxy & Package stealth" "http_proxy='$globalProxy' (clean=$proxyClean), hasSockstun=$hasSockstun"))
+}
+
+# ===========================================================================
+# CRITERION 12 -- In-device egress IP matches PC VPN/Proxy & passes ASN check
+# ===========================================================================
+Write-Host "[ C12 ] In-device egress IP & ASN/Hosting verification" -ForegroundColor White
+try {
+    $inDevJson = AdbShell "curl -sS --max-time 8 'http://ip-api.com/json/?fields=status,query,as,isp,org,hosting' 2>/dev/null"
+    if ($inDevJson -match '"query"\s*:\s*"([^"]+)"') {
+        $egressIp = $Matches[1]
+        $isHosting = $inDevJson -match '"hosting"\s*:\s*true'
+        $asnText = if ($inDevJson -match '"as"\s*:\s*"([^"]*)"') { $Matches[1] } else { "" }
+        $isDcAsn = $asnText -match "AS16509|AS14618|AS15169|AS8075|AS13335|AS14061|AS20473|AS63949|AS24940|AS16276|Amazon|Google Cloud|Microsoft|DigitalOcean|Vultr|Linode|Hetzner|OVH|Choopa|Contabo"
+        if ((-not $isHosting) -and (-not $isDcAsn)) {
+            $results.Add((Pass "C12: Egress IP & ASN" "ip=$egressIp  asn='$asnText'  hosting=false"))
+        } else {
+            $results.Add((Fail "C12: Egress IP & ASN" "ip=$egressIp  asn='$asnText'  hosting=$isHosting  datacenterAsn=$isDcAsn"))
+        }
+    } else {
+        $results.Add((Warn "C12: Egress IP & ASN" "Could not parse ip-api JSON from device: $inDevJson"))
+    }
+} catch {
+    $results.Add((Warn "C12: Egress IP & ASN" "Error querying in-device ASN metadata: $_"))
 }
 
 Write-Host ""

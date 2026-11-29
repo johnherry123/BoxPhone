@@ -20,6 +20,7 @@ using System.Collections.Concurrent;
 using System.Net.Http;
 using System.Net.Security;
 using BoxPhone.Networking.KillSwitch;
+using BoxPhone.Networking.Upstream;
 
 namespace BoxPhone.Networking.Tunnel;
 
@@ -86,7 +87,8 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
                 if (_killSwitch.GetState(DeviceSerial) == KillSwitchState.Active)
                     throw new SocketException((int)SocketError.NetworkUnreachable, "HardKillSwitch is Active.");
 
-                var sock = await _upstream.ConnectUpstreamAsync(ctx.DnsEndPoint.Host, ctx.DnsEndPoint.Port, token);
+                EnsureUpstreamAdapterHealthyOrEngageKillSwitch();
+                var sock = await ConnectUpstreamWithFailClosedGuardAsync(ctx.DnsEndPoint.Host, ctx.DnsEndPoint.Port, token);
                 try
                 {
                     ConfigureHighThroughputSocket(sock);
@@ -264,9 +266,10 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
             // ── 2. Connect upstream (domain NOT resolved locally) ─────────
             try
             {
+                EnsureUpstreamAdapterHealthyOrEngageKillSwitch();
                 using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 connectCts.CancelAfter(UpstreamConnectTimeout);
-                upstreamSocket = await _upstream.ConnectUpstreamAsync(
+                upstreamSocket = await ConnectUpstreamWithFailClosedGuardAsync(
                     target.Host, target.Port, connectCts.Token);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -355,9 +358,10 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
 
                 try
                 {
+                    EnsureUpstreamAdapterHealthyOrEngageKillSwitch();
                     using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     connectCts.CancelAfter(UpstreamConnectTimeout);
-                    upstreamSocket = await _upstream.ConnectUpstreamAsync(host, port, connectCts.Token);
+                    upstreamSocket = await ConnectUpstreamWithFailClosedGuardAsync(host, port, connectCts.Token);
                 }
                 catch when (!ct.IsCancellationRequested)
                 {
@@ -384,10 +388,11 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
                 return;
 
             int targetPort = uri.IsDefaultPort ? 80 : uri.Port;
+            EnsureUpstreamAdapterHealthyOrEngageKillSwitch();
             using (var plainConnectCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
                 plainConnectCts.CancelAfter(UpstreamConnectTimeout);
-                upstreamSocket = await _upstream.ConnectUpstreamAsync(uri.Host, targetPort, plainConnectCts.Token);
+                upstreamSocket = await ConnectUpstreamWithFailClosedGuardAsync(uri.Host, targetPort, plainConnectCts.Token);
             }
             upstreamSocket.NoDelay = true;
             _killSwitch.Register(DeviceSerial, upstreamSocket);
@@ -541,6 +546,14 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
             return null;
         }
 
+        if (_upstream is PcVpnAdapterUpstream vpnUp && !vpnUp.IsAdapterHealthy())
+        {
+            _dnsCache.Clear();
+            _killSwitch.Engage(DeviceSerial, KillReason.ProxyDisconnected);
+            _log.LogWarning("[{S}] PC VPN adapter is DOWN during DNS resolution — Kill-Switch ENGAGED (Fail-Closed).", DeviceSerial);
+            return null;
+        }
+
         if (TryParseDnsQuestion(dnsQuery, out string qnameLower, out ushort qtype, out ushort qclass, out int questionEnd))
         {
             // Synthesize immediate NOERROR (0 answers) for:
@@ -615,7 +628,8 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
             Socket? dnsSock = null;
             try
             {
-                dnsSock = await _upstream.ConnectUpstreamAsync("8.8.8.8", 53, tcpCts.Token);
+                EnsureUpstreamAdapterHealthyOrEngageKillSwitch();
+                dnsSock = await ConnectUpstreamWithFailClosedGuardAsync("8.8.8.8", 53, tcpCts.Token);
                 ConfigureHighThroughputSocket(dnsSock);
                 _killSwitch.Register(DeviceSerial, dnsSock);
 
@@ -756,6 +770,38 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
         copy[0] = idHi;
         copy[1] = idLo;
         return copy;
+    }
+
+    private void EnsureUpstreamAdapterHealthyOrEngageKillSwitch()
+    {
+        if (_upstream is PcVpnAdapterUpstream vpnAdapter && !vpnAdapter.IsAdapterHealthy())
+        {
+            _dnsCache.Clear();
+            _killSwitch.Engage(DeviceSerial, KillReason.ProxyDisconnected);
+            _log.LogError("[{S}] PC VPN adapter is DOWN or lost IPv4 — engaging HardKillSwitch (Fail-Closed).", DeviceSerial);
+            throw new SocketException(
+                (int)SocketError.NetworkDown,
+                $"[{DeviceSerial}] PC VPN adapter is down — HardKillSwitch engaged (Fail-Closed).");
+        }
+    }
+
+    private async ValueTask<Socket> ConnectUpstreamWithFailClosedGuardAsync(
+        string targetHost, int targetPort, CancellationToken ct)
+    {
+        try
+        {
+            return await _upstream.ConnectUpstreamAsync(targetHost, targetPort, ct);
+        }
+        catch (SocketException ex) when (
+            _upstream.Type == ProxyType.PcVpnAdapter &&
+            ex.SocketErrorCode is SocketError.NetworkDown or SocketError.NetworkUnreachable or SocketError.AddressNotAvailable)
+        {
+            _dnsCache.Clear();
+            _killSwitch.Engage(DeviceSerial, KillReason.ProxyDisconnected);
+            _log.LogError(ex, "[{S}] PC VPN adapter connection failed ({Err}) — engaging HardKillSwitch (Fail-Closed).",
+                DeviceSerial, ex.SocketErrorCode);
+            throw;
+        }
     }
 
     private static void ConfigureHighThroughputSocket(Socket socket)

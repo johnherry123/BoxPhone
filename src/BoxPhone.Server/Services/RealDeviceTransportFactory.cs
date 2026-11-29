@@ -36,7 +36,11 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
     private DateTimeOffset                               _lastAdbAutoStartAttempt     = DateTimeOffset.MinValue;
     private DateTimeOffset                               _lastOfflineReconnectAttempt = DateTimeOffset.MinValue;
 
-    private readonly bool _allowUnsafePcDirectNetwork;
+    private readonly bool    _allowUnsafePcDirectNetwork;
+    private readonly bool    _requireZeroTunStealth;
+    private readonly string? _pcVpnAdapterName;
+
+    public bool RequireZeroTunStealth => _requireZeroTunStealth;
 
     public RealDeviceTransportFactory(
         ILogger<RealDeviceTransportFactory> log,
@@ -56,6 +60,10 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
         _netCoordinator = netCoordinator;
         _env            = env;
         _allowUnsafePcDirectNetwork = config.GetValue<bool>("BoxPhone:AllowUnsafePcDirectNetwork", false);
+        _requireZeroTunStealth      = config.GetValue<bool>(
+            NetworkLinkPolicy.RequireZeroTunConfigKey,
+            NetworkLinkPolicy.RequireZeroTunStealth);
+        _pcVpnAdapterName           = config["Networking:PcVpnAdapterName"];
 
         string adbHost = config["BoxPhone:AdbHost"] ?? "127.0.0.1";
         int    adbPort = config.GetValue<int>("BoxPhone:AdbPort", 5037);
@@ -214,6 +222,12 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
             upstreamProxy = new DirectPcUpstreamProxy(
                 allowUnsafePcDirectNetwork: _allowUnsafePcDirectNetwork,
                 environmentName:            _env.EnvironmentName);
+        }
+        else if (!string.IsNullOrWhiteSpace(_pcVpnAdapterName))
+        {
+            upstreamProxy = new PcVpnAdapterUpstream(
+                new PcVpnAdapterOptions(_pcVpnAdapterName.Trim()),
+                _loggerFactory.CreateLogger<PcVpnAdapterUpstream>());
         }
         else
         {
@@ -376,6 +390,43 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
                 await decoder.DisposeAsync();
                 await tunnelBridge.StopAsync();
             });
+    }
+
+    /// <summary>
+    /// Enforces <see cref="NetworkLinkPolicy.RequireZeroTunStealth"/> on a target device:
+    /// forbids <c>VpnApkBootstrapper</c> (<c>sockstun.apk</c>), strips residual VPN packages and global proxy flags,
+    /// and verifies Root availability for <c>RootTProxyBootstrapper</c>. If Root is unavailable, engages
+    /// <see cref="HardKillSwitch"/>, trips the <see cref="DeviceActor"/> circuit breaker, and throws <see cref="InvalidOperationException"/>.
+    /// </summary>
+    public static async ValueTask EnsureZeroTunStealthRootOrThrowAsync(
+        Func<string, string, CancellationToken, ValueTask<string>> shellExecutor,
+        string                                                     serial,
+        HardKillSwitch                                             killSwitch,
+        DeviceActor?                                               actor = null,
+        bool                                                       requireZeroTunStealth = true,
+        CancellationToken                                          ct = default)
+    {
+        if (!requireZeroTunStealth)
+            return;
+
+        await shellExecutor(
+            serial,
+            NetworkLinkPolicy.CleanupLegacyVpnPackagesCommand + "; " + NetworkLinkPolicy.ClearSystemHttpProxyCommand,
+            ct);
+
+        string rootOut = await shellExecutor(serial, "su -c 'id -u' 2>/dev/null || echo NO_ROOT", ct);
+        bool hasRoot = rootOut.Trim().Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+            .Any(line => string.Equals(line.Trim(), "0", StringComparison.Ordinal));
+
+        if (!hasRoot)
+        {
+            killSwitch.Engage(serial, KillReason.ProxyDisconnected);
+            const string reason =
+                "RequireZeroTunStealth=true: Thiết bị không có quyền Root để chạy RootTProxyBootstrapper (Zero-TUN). " +
+                "VpnApkBootstrapper (sockstun.apk / tun0) bị cấm tuyệt đối — đã mở CircuitBreaker và khóa HardKillSwitch!";
+            actor?.TripCircuitBreaker(reason);
+            throw new InvalidOperationException(reason);
+        }
     }
 
     private async Task UpsertDeviceInDbAsync(

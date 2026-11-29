@@ -585,14 +585,23 @@ public sealed partial class DeviceSessionResetOrchestrator
                 await _hw.ExecuteShellAsync(serial, rotateIdsCmd, ct);
             }
 
+            string thirdPartyPkgs = await _hw.ExecuteShellAsync(serial, "pm list packages -3 2>/dev/null || true", ct);
+            if (thirdPartyPkgs.Contains("sockstun", StringComparison.OrdinalIgnoreCase))
+            {
+                await _hw.ExecuteShellAsync(serial, NetworkLinkPolicy.CleanupLegacyVpnPackagesCommand, ct);
+            }
+
             string safeTz     = SanitizeTimezone(syncedTimezone);
             string safeLocale = SanitizeLocale(template.Locale);
             string lockSystemCmd =
+                NetworkLinkPolicy.ClearSystemHttpProxyCommand + "; " +
                 DeviceClock.SetTimeCommand(DateTimeOffset.UtcNow) + "; " +
                 NetworkLinkPolicy.RadioCommand(_netCoordinator.KeepUnderlyingNetwork) + "; " +
                 "settings put global wifi_scan_always_enabled 0; settings put global ble_scan_always_enabled 0; " +
                 "settings put secure location_mode 0; settings put global http_proxy :0; " +
                 "settings delete global http_proxy 2>/dev/null; " +
+                "settings delete global global_http_proxy_host 2>/dev/null; " +
+                "settings delete global global_http_proxy_port 2>/dev/null; " +
                 $"cmd alarm set-timezone {safeTz}; setprop persist.sys.timezone {safeTz}; " +
                 $"su -c \"setprop persist.sys.locale {safeLocale}\" 2>/dev/null || true";
             await _hw.ExecuteShellAsync(serial, lockSystemCmd, ct);
@@ -1027,6 +1036,13 @@ public sealed partial class DeviceSessionResetOrchestrator
 
         return $$"""
             su -c '
+            for vp in hev.sockstun moe.zhs.sockstun; do
+                cmd package uninstall $vp >/dev/null 2>&1 || true
+            done
+            settings put global http_proxy :0
+            settings delete global http_proxy 2>/dev/null || true
+            settings delete global global_http_proxy_host 2>/dev/null || true
+            settings delete global global_http_proxy_port 2>/dev/null || true
             settings put secure android_id {{newSsaid}} 2>/dev/null || true
             rm -f /data/data/com.google.android.gms/shared_prefs/adid_settings.xml 2>/dev/null || true
             settings put secure advertising_id {{newGaid}} 2>/dev/null || true

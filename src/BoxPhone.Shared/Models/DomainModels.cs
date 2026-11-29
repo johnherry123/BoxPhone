@@ -106,7 +106,7 @@ public sealed record IpRotationResult(
 );
 
 /// <summary>Loại proxy thượng nguồn (tất cả đều định tuyến từ PC qua cáp USB xuống điện thoại).</summary>
-public enum ProxyType { ExternalSocks5, DcomHiLink, ExternalHttp, DirectPc }
+public enum ProxyType { ExternalSocks5, DcomHiLink, ExternalHttp, DirectPc, PcVpnAdapter }
 
 /// <summary>Lý do kích hoạt Kill-Switch.</summary>
 public enum KillReason

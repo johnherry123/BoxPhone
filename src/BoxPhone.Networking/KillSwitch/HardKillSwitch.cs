@@ -109,6 +109,31 @@ public sealed class HardKillSwitch : IKillSwitch
     /// </summary>
     public int GetActiveConnectionCount(string deviceSerial)
         => _bags.TryGetValue(deviceSerial, out var bag) ? bag.Count : 0;
+
+    /// <summary>
+    /// Builds the Android kernel <c>iptables -t filter</c> fail-closed guard script so that even when
+    /// <c>wlan0</c> (or <c>rndis0</c>) is kept connected for <c>NET_CAPABILITY_NOT_VPN</c>, zero TCP/UDP packets
+    /// can exit directly over <paramref name="physicalIface"/> without traversing <c>127.0.0.1:&lt;localRedirPort&gt;</c>.
+    /// </summary>
+    public static string BuildAndroidFilterFailClosedScript(
+        int    localRedirPort = 10888,
+        int    localDnsPort   = 10853,
+        int    bypassGid      = 23333,
+        string physicalIface  = "wlan0") => $$"""
+        su -c '
+        iptables -t filter -N BP_KS_FILTER 2>/dev/null || iptables -t filter -F BP_KS_FILTER
+        iptables -t filter -A BP_KS_FILTER -o lo -d 127.0.0.1/32 -p tcp --dport {{localRedirPort}} -j ACCEPT
+        iptables -t filter -A BP_KS_FILTER -o lo -d 127.0.0.1/32 -p tcp --dport {{localDnsPort}} -j ACCEPT
+        iptables -t filter -A BP_KS_FILTER -o lo -d 127.0.0.1/32 -p udp --dport {{localDnsPort}} -j ACCEPT
+        iptables -t filter -A BP_KS_FILTER -o lo -j ACCEPT
+        iptables -t filter -A BP_KS_FILTER -d 127.0.0.0/8 -j ACCEPT
+        iptables -t filter -A BP_KS_FILTER -m owner --gid-owner {{bypassGid}} -d 127.0.0.1/32 -j ACCEPT
+        iptables -t filter -A BP_KS_FILTER -o {{physicalIface}} -p tcp ! -d 127.0.0.1/32 -j REJECT --reject-with tcp-reset
+        iptables -t filter -A BP_KS_FILTER -o {{physicalIface}} -p udp ! -d 127.0.0.1/32 -j REJECT --reject-with icmp-port-unreachable
+        while iptables -t filter -D OUTPUT -j BP_KS_FILTER 2>/dev/null; do :; done
+        iptables -t filter -I OUTPUT 1 -j BP_KS_FILTER
+        '
+        """;
 }
 
 // =============================================================================

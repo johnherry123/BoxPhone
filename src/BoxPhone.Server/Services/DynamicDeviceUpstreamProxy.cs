@@ -115,8 +115,15 @@ public sealed class DynamicDeviceUpstreamProxy : IUpstreamProxy
                     }
 
                     IUpstreamProxy built;
-                    if (string.Equals(p.Type, "DcomHiLink", StringComparison.OrdinalIgnoreCase) &&
-                        !string.IsNullOrWhiteSpace(p.LocalNicIp))
+                    if (string.Equals(p.Type, "PcVpnAdapter", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string adapterName = !string.IsNullOrWhiteSpace(p.LocalNicIp) ? p.LocalNicIp : p.Host;
+                        built = new PcVpnAdapterUpstream(
+                            new PcVpnAdapterOptions(adapterName),
+                            _loggerFactory.CreateLogger<PcVpnAdapterUpstream>());
+                    }
+                    else if (string.Equals(p.Type, "DcomHiLink", StringComparison.OrdinalIgnoreCase) &&
+                             !string.IsNullOrWhiteSpace(p.LocalNicIp))
                     {
                         built = new DcomHiLinkProxy(
                             _loggerFactory.CreateLogger<DcomHiLinkProxy>(),

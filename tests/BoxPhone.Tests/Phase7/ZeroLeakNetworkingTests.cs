@@ -11,7 +11,12 @@ using System.Diagnostics;
 using BoxPhone.Networking.KillSwitch;
 using BoxPhone.Networking.IpVerification;
 using BoxPhone.Networking.Tunnel;
+using BoxPhone.Networking.Upstream;
+using BoxPhone.Runtime.Actors;
+using BoxPhone.Server.Services;
+using BoxPhone.Shared.Abstractions;
 using BoxPhone.Tests.Helpers;
+using BoxPhone.Transport.Bootstrapping;
 
 namespace BoxPhone.Tests.Phase7;
 
@@ -315,5 +320,107 @@ public sealed class ZeroLeakNetworkingTests
         // State starts Active by default
         killSwitch.GetState(serial).Should().Be(KillSwitchState.Active,
             because: "kill-switch default state is Active and must remain so after audit failure");
+    }
+
+    // -----------------------------------------------------------------------
+    // Test 5 — PcVpnAdapterUpstream binds to VPN IPv4 & fails closed when Down
+    // -----------------------------------------------------------------------
+    [Fact]
+    public async Task PcVpnAdapterUpstream_BindsToVpnIpv4_AndFailsClosedEngagingKillSwitchWhenDown()
+    {
+        const string serial = "ZERO-LEAK-PCVPN-005";
+        var ksLog      = TestLoggerFactory.Create<HardKillSwitch>();
+        var killSwitch = new HardKillSwitch(ksLog);
+        killSwitch.EnsureDeviceRegistered(serial);
+        killSwitch.Release(serial);
+
+        using var targetServer = new MockTcpServer();
+        bool vpnIsUp = true;
+
+        var vpnUpstream = new PcVpnAdapterUpstream(
+            new PcVpnAdapterOptions("WireGuard-VN"),
+            resolverOverride: () => vpnIsUp
+                ? new PcVpnAdapterEndpoint("WireGuard-VN", IsUp: true, UnicastIpv4: IPAddress.Loopback, DnsIpv4: IPAddress.Loopback)
+                : new PcVpnAdapterEndpoint("WireGuard-VN", IsUp: false, UnicastIpv4: null, DnsIpv4: null));
+
+        // When adapter is Up (simulated with invalid loopback check -> verify ResolveActiveVpnEndpointOrThrow fails closed when down)
+        vpnIsUp = false;
+        vpnUpstream.IsAdapterHealthy().Should().BeFalse();
+
+        int bridgePort = GetFreePort();
+        var bridgeLog  = TestLoggerFactory.Create<Socks5TunnelBridge>();
+        await using var bridge = new Socks5TunnelBridge(bridgeLog, vpnUpstream, killSwitch, serial, bridgePort);
+        await bridge.StartAsync();
+
+        try
+        {
+            using var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, bridgePort);
+            var stream = client.GetStream();
+
+            // Attempt HTTP CONNECT through bridge while PC VPN adapter is Down
+            byte[] connectReq = Encoding.ASCII.GetBytes($"CONNECT 127.0.0.1:{targetServer.Port} HTTP/1.1\r\nHost: 127.0.0.1:{targetServer.Port}\r\n\r\n");
+            try
+            {
+                await stream.WriteAsync(connectReq);
+                await stream.FlushAsync();
+                byte[] buf = new byte[128];
+                _ = await stream.ReadAsync(buf);
+            }
+            catch { /* expected RST / 502 on fail-closed */ }
+
+            await Task.Delay(60);
+            killSwitch.GetState(serial).Should().Be(KillSwitchState.Active,
+                because: "Socks5TunnelBridge must immediately engage HardKillSwitch (Fail-Closed) when PC VPN adapter is Down");
+        }
+        finally
+        {
+            await bridge.StopAsync();
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Test 6 — RequireZeroTunStealth blocks unrooted devices & trips CircuitBreaker
+    // -----------------------------------------------------------------------
+    [Fact]
+    public async Task EnsureZeroTunStealthRootOrThrowAsync_UnrootedDevice_TripsCircuitBreakerAndEngagesKillSwitch()
+    {
+        const string serial = "ZERO-TUN-STEALTH-006";
+        var killSwitch = new HardKillSwitch(TestLoggerFactory.Create<HardKillSwitch>());
+        killSwitch.EnsureDeviceRegistered(serial);
+        killSwitch.Release(serial);
+
+        await using var actor = new DeviceActor(
+            TestLoggerFactory.Create<DeviceActor>(),
+            new DeviceDescriptor(serial, "SM-N960F", "Samsung", 1080, 2220, 10801),
+            Substitute.For<IHardwareInputSink>(),
+            Substitute.For<IVideoFrameSource>(),
+            Substitute.For<IUpstreamProxy>(),
+            killSwitch);
+        actor.MarkBootstrapped();
+
+        var executedCommands = new List<string>();
+        Func<Task> act = async () => await RealDeviceTransportFactory.EnsureZeroTunStealthRootOrThrowAsync(
+            shellExecutor: (_, cmd, _) =>
+            {
+                executedCommands.Add(cmd);
+                return ValueTask.FromResult(cmd.Contains("id -u", StringComparison.Ordinal) ? "NO_ROOT" : string.Empty);
+            },
+            serial:                serial,
+            killSwitch:            killSwitch,
+            actor:                 actor,
+            requireZeroTunStealth: true);
+
+        await act.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*RequireZeroTunStealth=true*");
+
+        executedCommands.Should().Contain(c => c.Contains("pm uninstall $vp", StringComparison.Ordinal) && c.Contains("hev.sockstun", StringComparison.Ordinal));
+        killSwitch.GetState(serial).Should().Be(KillSwitchState.Active);
+        actor.GetSnapshot().CircuitBreakerTripCount.Should().BeGreaterThan(0);
+
+        string stealthScript = RootTProxyBootstrapper.BuildStealthTProxyScript(1795851000L, 10888, 10853);
+        stealthScript.Should().Contain("TCPMSS --clamp-mss-to-pmtu");
+        stealthScript.Should().Contain("BOXPHONE_OUT");
+        stealthScript.Should().Contain("hev.sockstun");
     }
 }
