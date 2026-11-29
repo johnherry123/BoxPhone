@@ -313,15 +313,9 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
             const string RemoteJar = "/data/local/tmp/.bp_unmetered_net.jar";
             await _adb.PushFileAsync(serial, jarBytes, RemoteJar, 0x1A4, ct);
 
-            await _adb.ShellCommandAsync(
-                serial,
-                "for p in /proc/[0-9]*/cmdline; do " +
-                "grep -q 'bp.UnmeteredNet' \"$p\" 2>/dev/null && kill -9 $(echo \"$p\" | cut -d/ -f3) 2>/dev/null; " +
-                "done; rm -f /data/local/tmp/bp_tn.log; " +
-                $"CLASSPATH={RemoteJar} setsid app_process / bp.UnmeteredNet </dev/null >/data/local/tmp/bp_tn.log 2>&1 &",
-                ct);
+            await _adb.ShellCommandAsync(serial, BuildStartUnmeteredTestNetCommand(RemoteJar), ct);
 
-            for (int i = 0; i < 4; i++)
+            for (int i = 0; i < 6; i++)
             {
                 await Task.Delay(400, ct);
                 string logOut = await _adb.ShellCommandAsync(serial, "cat /data/local/tmp/bp_tn.log 2>/dev/null", ct);
@@ -340,6 +334,15 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
             _log.LogWarning(ex, "[{S}] Unmetered TEST_NETWORK helper warning.", serial);
         }
     }
+
+    public static string BuildStartUnmeteredTestNetCommand(string remoteJar) =>
+        "rm -f /data/local/tmp/bp_tn.log; " +
+        "for p in /proc/[0-9]*/cmdline; do " +
+        "pid=${p#/proc/}; pid=${pid%/cmdline}; " +
+        "[ \"$pid\" = \"$$\" ] && continue; " +
+        "tr '\\0' ' ' < \"$p\" 2>/dev/null | grep -q '^app_process / bp\\.UnmeteredNet' && kill -9 \"$pid\" 2>/dev/null; " +
+        "done; " +
+        $"CLASSPATH={remoteJar} nohup setsid app_process / bp.UnmeteredNet </dev/null >/data/local/tmp/bp_tn.log 2>&1 &";
 
     private async ValueTask<string> DumpUiXmlWithRetryAsync(string serial, string remotePath, CancellationToken ct)
     {
