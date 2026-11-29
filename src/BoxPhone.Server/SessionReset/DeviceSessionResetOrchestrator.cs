@@ -89,11 +89,71 @@ internal sealed class AdbSessionResetHardwareOperations(
     PcUsbNetworkCoordinator netCoordinator,
     IConfiguration?         config) : ISessionResetHardwareOperations
 {
-    public ValueTask<string> ExecuteShellAsync(string serial, string command, CancellationToken ct)
+    public async ValueTask<string> ExecuteShellAsync(string serial, string command, CancellationToken ct)
     {
         var adb = ScrcpyControlRegistry.SharedAdb
             ?? throw new InvalidOperationException("ADB kết nối thiết bị chưa sẵn sàng.");
-        return adb.ShellCommandAsync(serial, command, ct);
+
+        if (command.Contains("pm install-commit", StringComparison.Ordinal))
+        {
+            await adb.ShellCommandAsync(
+                serial,
+                "settings put global development_settings_enabled 1 2>/dev/null || true; " +
+                "setprop persist.security.adbinstall 1 2>/dev/null || true",
+                ct);
+
+            using var dialogCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var dialogTask = Task.Run(async () =>
+            {
+                try
+                {
+                    for (int i = 0; i < 6 && !dialogCts.Token.IsCancellationRequested; i++)
+                    {
+                        await Task.Delay(1500, dialogCts.Token);
+                        string xml = await adb.ShellCommandAsync(
+                            serial,
+                            "rm -f /data/local/tmp/bp_miui_inst.xml; " +
+                            "(uiautomator dump --compressed /data/local/tmp/bp_miui_inst.xml >/dev/null 2>&1 || " +
+                            "uiautomator dump /data/local/tmp/bp_miui_inst.xml >/dev/null 2>&1) && " +
+                            "cat /data/local/tmp/bp_miui_inst.xml",
+                            dialogCts.Token);
+                        if (string.IsNullOrEmpty(xml)) continue;
+
+                        var btnMatch = Regex.Match(
+                            xml,
+                            @"(?:resource-id=""android:id/button2""|text=""(?:Install|Cài đặt|Tiếp tục|Accept)"")[^>]*bounds=""\[(\d+),(\d+)\]\[(\d+),(\d+)\]""",
+                            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                        if (btnMatch.Success)
+                        {
+                            int bx = (int.Parse(btnMatch.Groups[1].Value) + int.Parse(btnMatch.Groups[3].Value)) / 2;
+                            int by = (int.Parse(btnMatch.Groups[2].Value) + int.Parse(btnMatch.Groups[4].Value)) / 2;
+                            await adb.ShellCommandAsync(serial, $"input tap {bx} {by}", dialogCts.Token);
+                        }
+                    }
+                }
+                catch { }
+            }, dialogCts.Token);
+
+            try
+            {
+                return await adb.ShellCommandAsync(serial, command, ct);
+            }
+            finally
+            {
+                await dialogCts.CancelAsync();
+                try { await dialogTask; } catch { }
+                try
+                {
+                    await adb.ShellCommandAsync(
+                        serial,
+                        "rm -f /data/local/tmp/bp_miui_inst.xml; settings put global development_settings_enabled 0 2>/dev/null || true",
+                        CancellationToken.None);
+                }
+                catch { }
+            }
+        }
+
+        return await adb.ShellCommandAsync(serial, command, ct);
     }
 
     public ValueTask PushFileAsync(string serial, string remotePath, byte[] data, string unixOctalMode, CancellationToken ct)
@@ -449,10 +509,10 @@ public sealed partial class DeviceSessionResetOrchestrator
             currentStep = 2;
             EnsureKillSwitchRemainsLocked(serial, 2);
 
-            if (assignedProxy is null)
+            var proxy = _proxyFactory.Create(serial);
+            if (assignedProxy is null && proxy.Type != ProxyType.PcVpnAdapter)
                 throw new InvalidOperationException("Thiết bị chưa được gắn Proxy 1-1 riêng biệt để xoay IP.");
 
-            var proxy = _proxyFactory.Create(serial);
             var rot   = await proxy.RotateIpAsync(ct);
             if (!rot.Success)
                 throw new InvalidOperationException(rot.FailureReason ?? "RotateIpAsync thất bại ở Bước 2.");
@@ -465,7 +525,8 @@ public sealed partial class DeviceSessionResetOrchestrator
             if (string.IsNullOrWhiteSpace(meta.Ip))
                 throw new InvalidOperationException("Không truy vấn được IP mới từ Proxy ở Bước 2.");
 
-            if (!string.IsNullOrWhiteSpace(oldIp) &&
+            if (proxy.Type != ProxyType.PcVpnAdapter &&
+                !string.IsNullOrWhiteSpace(oldIp) &&
                 string.Equals(meta.Ip, oldIp, StringComparison.Ordinal))
             {
                 throw new InvalidOperationException(
@@ -585,10 +646,13 @@ public sealed partial class DeviceSessionResetOrchestrator
                 await _hw.ExecuteShellAsync(serial, rotateIdsCmd, ct);
             }
 
-            string thirdPartyPkgs = await _hw.ExecuteShellAsync(serial, "pm list packages -3 2>/dev/null || true", ct);
-            if (thirdPartyPkgs.Contains("sockstun", StringComparison.OrdinalIgnoreCase))
+            if (!_netCoordinator.AllowUnrootedVpnFallback)
             {
-                await _hw.ExecuteShellAsync(serial, NetworkLinkPolicy.CleanupLegacyVpnPackagesCommand, ct);
+                string thirdPartyPkgs = await _hw.ExecuteShellAsync(serial, "pm list packages -3 2>/dev/null || true", ct);
+                if (thirdPartyPkgs.Contains("sockstun", StringComparison.OrdinalIgnoreCase))
+                {
+                    await _hw.ExecuteShellAsync(serial, NetworkLinkPolicy.CleanupLegacyVpnPackagesCommand, ct);
+                }
             }
 
             string safeTz     = SanitizeTimezone(syncedTimezone);
@@ -1075,7 +1139,9 @@ public sealed partial class DeviceSessionResetOrchestrator
                 chown system:system "$SSAID_FILE" 2>/dev/null || true
                 chmod 600 "$SSAID_FILE" 2>/dev/null || true
             fi
-            '
+            ' 2>/dev/null || true
+            settings put secure android_id {{newSsaid}} 2>/dev/null || true
+            settings put secure advertising_id {{newGaid}} 2>/dev/null || true
             """;
     }
 

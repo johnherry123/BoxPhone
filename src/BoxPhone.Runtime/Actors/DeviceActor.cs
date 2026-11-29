@@ -112,7 +112,10 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
         // Circuit breaker trip → fire SignalR alert
         _circuitBreaker.OnTripped += (serial, reason) =>
         {
-            _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.CaptchaDetected);
+            if (_fsm.CanFire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.CaptchaDetected))
+                _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.CaptchaDetected);
+            else if (_fsm.CanFire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.FaultDetected))
+                _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.FaultDetected);
             var alert = new DeviceAlert(serial, AlertType.CircuitBreakerTripped,
                                         reason, null, DateTimeOffset.UtcNow);
             OnAlert?.Invoke(alert);

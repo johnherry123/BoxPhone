@@ -136,10 +136,19 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
             byte[] apkBytes = await File.ReadAllBytesAsync(apkPath, ct);
             string remoteApk = $"/data/local/tmp/bp_st_{Guid.NewGuid():N}.apk";
             await _adb.PushFileAsync(serial, apkBytes, remoteApk, 0x1A4, ct);
-            string installOut = await _adb.ShellCommandAsync(serial, $"pm install -r -g {remoteApk}", ct);
+            await _adb.ShellCommandAsync(
+                serial,
+                "input keyevent 224; wm dismiss-keyguard; " +
+                "settings put global development_settings_enabled 1 2>/dev/null || true; " +
+                "setprop persist.security.adbinstall 1 2>/dev/null || true",
+                ct);
+
+            string installOut = await RunInstallWithMiuiDialogAcceptAsync(
+                serial, $"pm install -r -g {remoteApk}", ct);
             if (!installOut.Contains("Success", StringComparison.OrdinalIgnoreCase))
             {
-                installOut = await _adb.ShellCommandAsync(serial, $"pm uninstall hev.sockstun >/dev/null 2>&1; pm install -r -g {remoteApk}", ct);
+                installOut = await RunInstallWithMiuiDialogAcceptAsync(
+                    serial, $"pm uninstall hev.sockstun >/dev/null 2>&1; pm install -r -g {remoteApk}", ct);
             }
             if (installOut.Contains("Success", StringComparison.OrdinalIgnoreCase))
             {
@@ -387,6 +396,47 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
 
     public static string BuildStartUnmeteredTestNetCommand(string remoteJar) =>
         $"CLASSPATH={remoteJar} setsid app_process / bp.UnmeteredNet </dev/null >/data/local/tmp/bp_tn.log 2>&1";
+
+    private async ValueTask<string> RunInstallWithMiuiDialogAcceptAsync(
+        string serial, string installCommand, CancellationToken ct)
+    {
+        using var dialogCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var dialogTask = Task.Run(async () =>
+        {
+            try
+            {
+                for (int i = 0; i < 6 && !dialogCts.Token.IsCancellationRequested; i++)
+                {
+                    await Task.Delay(1500, dialogCts.Token);
+                    string xml = await DumpUiXmlWithRetryAsync(serial, "/data/local/tmp/bp_miui_inst.xml", dialogCts.Token);
+                    if (string.IsNullOrEmpty(xml)) continue;
+
+                    var btnMatch = Regex.Match(
+                        xml,
+                        @"(?:resource-id=""android:id/button2""|text=""(?:Install|Cài đặt|Tiếp tục|Accept)"")[^>]*bounds=""\[(\d+),(\d+)\]\[(\d+),(\d+)\]""",
+                        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                    if (btnMatch.Success)
+                    {
+                        int bx = (int.Parse(btnMatch.Groups[1].Value) + int.Parse(btnMatch.Groups[3].Value)) / 2;
+                        int by = (int.Parse(btnMatch.Groups[2].Value) + int.Parse(btnMatch.Groups[4].Value)) / 2;
+                        await _adb.ShellCommandAsync(serial, $"input tap {bx} {by}", dialogCts.Token);
+                    }
+                }
+            }
+            catch { }
+        }, dialogCts.Token);
+
+        try
+        {
+            return await _adb.ShellCommandAsync(serial, installCommand, ct);
+        }
+        finally
+        {
+            await dialogCts.CancelAsync();
+            try { await dialogTask; } catch { }
+            try { await _adb.ShellCommandAsync(serial, "rm -f /data/local/tmp/bp_miui_inst.xml", CancellationToken.None); } catch { }
+        }
+    }
 
     private async ValueTask<string> DumpUiXmlWithRetryAsync(string serial, string remotePath, CancellationToken ct)
     {

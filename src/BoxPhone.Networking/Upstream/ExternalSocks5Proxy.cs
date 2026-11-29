@@ -211,13 +211,13 @@ public sealed class ExternalSocks5Proxy : IUpstreamProxy, IAsyncDisposable
     private static int? TryExtractCooldownWaitMs(string providerBody)
     {
         if (string.IsNullOrWhiteSpace(providerBody)) return null;
-        // Tìm số giây chờ nhỏ (1..35s) trong phản hồi JSON của các hãng proxy xoay VN
+        // Tìm số giây chờ (1..65s) trong phản hồi JSON của các hãng proxy xoay VN
         for (int i = 0; i < providerBody.Length; i++)
         {
             if (!char.IsDigit(providerBody[i])) continue;
             int start = i;
             while (i < providerBody.Length && char.IsDigit(providerBody[i])) i++;
-            if (int.TryParse(providerBody.AsSpan(start, i - start), out int sec) && sec is >= 2 and <= 35)
+            if (int.TryParse(providerBody.AsSpan(start, i - start), out int sec) && sec is >= 1 and <= 65)
             {
                 string lower = providerBody.ToLowerInvariant();
                 if (lower.Contains("wait") || lower.Contains("next") || lower.Contains("cooldown") ||

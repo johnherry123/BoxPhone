@@ -114,6 +114,8 @@ public sealed class PcUsbNetworkCoordinator
 
     public IUpstreamProxyFactory ProxyFactory => _proxyFactory;
 
+    public bool AllowUnrootedVpnFallback => _allowUnrootedVpnFallback;
+
     private void EngageKillSwitch(string serial, KillReason reason)
     {
         _killSwitch.Engage(serial, reason);
