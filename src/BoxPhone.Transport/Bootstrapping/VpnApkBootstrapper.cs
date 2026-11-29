@@ -83,6 +83,13 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
             serial,
             "cmd wifi set-wifi-enabled disabled 2>/dev/null; svc wifi disable; svc data disable; " +
             "settings put global http_proxy :0; " +
+            "settings delete global http_proxy 2>/dev/null || true; " +
+            "settings delete global global_http_proxy_host 2>/dev/null || true; " +
+            "settings delete global global_http_proxy_port 2>/dev/null || true; " +
+            "settings put global development_settings_enabled 0 2>/dev/null || true; " +
+            "settings put secure accessibility_enabled 0 2>/dev/null || true; " +
+            "settings delete secure enabled_accessibility_services 2>/dev/null || true; " +
+            "settings put secure icon_blacklist vpn 2>/dev/null || true; " +
             "settings put global captive_portal_mode 0; " +
             "settings put global captive_portal_detection_enabled 0 2>/dev/null; " +
             "settings put global download_manager_max_bytes_over_mobile 5368709120; " +
@@ -160,6 +167,8 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
             "am start -n hev.sockstun/.MainActivity",
             ct);
         await Task.Delay(1400, ct);
+        await _adb.ShellCommandAsync(serial, "input keyevent 111 2>/dev/null || true", ct);
+        await Task.Delay(250, ct);
 
         string xml = await DumpUiXmlWithRetryAsync(serial, "/data/local/tmp/bp_st.xml", ct);
 
@@ -291,7 +300,15 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
             await _adb.ShellCommandAsync(serial, $"rm -f {ReadyMarker}", ct);
         }
 
-        await _adb.ShellCommandAsync(serial, "rm -f /data/local/tmp/bp_st.xml /data/local/tmp/bp_vpn.xml; input keyevent 4", ct);
+        await _adb.ShellCommandAsync(
+            serial,
+            "rm -f /data/local/tmp/bp_st.xml /data/local/tmp/bp_vpn.xml; " +
+            "settings put secure accessibility_enabled 0 2>/dev/null || true; " +
+            "settings delete secure enabled_accessibility_services 2>/dev/null || true; " +
+            "settings put global development_settings_enabled 0 2>/dev/null || true; " +
+            "settings put secure icon_blacklist vpn 2>/dev/null || true; " +
+            "input keyevent 4",
+            ct);
         if (success)
         {
             _log.LogInformation("[{S}] USB cable tunnel (IPv4-only NOT_METERED tun0 + CMD=0x05 UDP-in-TCP → 127.0.0.1:1080) active.", serial);
