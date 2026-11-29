@@ -104,6 +104,37 @@ internal static class AdbConstants
         0xc0,              //   End Collection
         0xc0               // End Collection
     ];
+
+    // Standard 8-byte Boot Keyboard HID Report Descriptor (Usage Page 0x01 Generic Desktop, Usage 0x06 Keyboard).
+    // Report layout (8 bytes):
+    //   [0]    Modifier bits (bit 1 = 0x02 Left Shift)
+    //   [1]    Reserved (0x00)
+    //   [2..7] Up to 6 simultaneous HID Usage IDs (0x04..0x65)
+    public static readonly byte[] UhidKeyboardDescriptor = [
+        0x05, 0x01,        // Usage Page (Generic Desktop)
+        0x09, 0x06,        // Usage (Keyboard)
+        0xa1, 0x01,        // Collection (Application)
+        0x05, 0x07,        //   Usage Page (Key Codes)
+        0x19, 0xe0,        //   Usage Minimum (224 - Left Control)
+        0x29, 0xe7,        //   Usage Maximum (231 - Right GUI)
+        0x15, 0x00,        //   Logical Minimum (0)
+        0x25, 0x01,        //   Logical Maximum (1)
+        0x75, 0x01,        //   Report Size (1)
+        0x95, 0x08,        //   Report Count (8)
+        0x81, 0x02,        //   Input (Data,Var,Abs) - Modifier byte
+        0x95, 0x01,        //   Report Count (1)
+        0x75, 0x08,        //   Report Size (8)
+        0x81, 0x01,        //   Input (Const) - Reserved byte
+        0x95, 0x06,        //   Report Count (6)
+        0x75, 0x08,        //   Report Size (8)
+        0x15, 0x00,        //   Logical Minimum (0)
+        0x25, 0x65,        //   Logical Maximum (101)
+        0x05, 0x07,        //   Usage Page (Key Codes)
+        0x19, 0x00,        //   Usage Minimum (0)
+        0x29, 0x65,        //   Usage Maximum (101)
+        0x81, 0x00,        //   Input (Data,Ary,Abs) - Key array (6 bytes)
+        0xc0               // End Collection
+    ];
 }
 
 /// <summary>Command codes of the ADB wire protocol (binary transport).</summary>

@@ -48,10 +48,12 @@ public sealed class ScrcpyControlSocket : IDisposable
     private const int ButtonPrimary = 1;
 
     // UHID device IDs: VID=0x0000, PID=0x0000, name="qwerty2" matches /system/usr/idc/qwerty2.idc
-    // which exists on every stock Android ROM and forces `touch.deviceType = touchScreen` (mode - direct)!
-    private const ushort UhidDeviceId = 1;
-    private const ushort UhidVid      = 0x0000;
-    private const ushort UhidPid      = 0x0000;
+    // which exists on every stock Android ROM and forces `touch.deviceType = touchScreen` (mode - direct)
+    // and `keyboard.builtIn = 1` (built-in internal keyboard, zero FLAG_IS_GENERATED_EVENT)!
+    private const ushort UhidDeviceId   = 1;
+    private const ushort UhidKeyboardId = 2;
+    private const ushort UhidVid        = 0x0000;
+    private const ushort UhidPid        = 0x0000;
 
     private bool  _uhidCreated;
     private float _currentTouchPressure = 0.55f;
@@ -133,8 +135,24 @@ public sealed class ScrcpyControlSocket : IDisposable
         descriptor.CopyTo(msg, i);
 
         await SendRawAsync(msg, ct);
+
+        // Also create UHID internal hardware keyboard (id=2, name="qwerty2" -> keyboard.builtIn=1)
+        byte[] kbDesc = AdbConstants.UhidKeyboardDescriptor;
+        int kbLen     = 1 + 2 + 2 + 2 + 1 + name.Length + 2 + kbDesc.Length;
+        byte[] kbMsg  = new byte[kbLen];
+        int k         = 0;
+        kbMsg[k++] = AdbConstants.MsgUhidCreate;
+        WriteUInt16Be(kbMsg, k, UhidKeyboardId); k += 2;
+        WriteUInt16Be(kbMsg, k, UhidVid);        k += 2;
+        WriteUInt16Be(kbMsg, k, UhidPid);        k += 2;
+        kbMsg[k++] = (byte)name.Length;
+        name.CopyTo(kbMsg, k);                   k += name.Length;
+        WriteUInt16Be(kbMsg, k, (ushort)kbDesc.Length); k += 2;
+        kbDesc.CopyTo(kbMsg, k);
+        await SendRawAsync(kbMsg, ct);
+
         _uhidCreated = true;
-        _log.LogDebug("scrcpy UHID touchscreen (fts_ts) created.");
+        _log.LogDebug("scrcpy UHID touchscreen (id=1) and built-in keyboard (id=2) created.");
     }
 
     /// <summary>
@@ -246,6 +264,18 @@ public sealed class ScrcpyControlSocket : IDisposable
     /// <summary>Injects a hardware key event (Back, Home, Enter, etc.).</summary>
     public async ValueTask InjectKeyAsync(HardwareKey key, CancellationToken ct = default)
     {
+        if (!_uhidCreated)
+            await CreateUhidDeviceAsync(ct);
+
+        if (_uhidCreated && TryMapAndroidKeyToHidUsage(key.KeyCode, out byte usage))
+        {
+            if (key.Action == KeyAction.Down)
+                await SendUhidKeyboardReportAsync(0, usage, ct);
+            else
+                await SendUhidKeyboardReportAsync(0, 0, ct);
+            return;
+        }
+
         // SC_CONTROL_MSG_TYPE_INJECT_KEY_EVENT (type=0) — 14 bytes:
         // [1]  type = 0
         // [1]  action (0=down, 1=up)
@@ -262,6 +292,104 @@ public sealed class ScrcpyControlSocket : IDisposable
         WriteInt32Be(msg, i, 0);               // metaState
 
         await SendRawAsync(msg, ct);
+    }
+
+    private ValueTask SendUhidKeyboardReportAsync(byte modifier, byte usage, CancellationToken ct)
+    {
+        const int reportSize = 8;
+        byte[] msg = new byte[1 + 2 + 2 + reportSize];
+        msg[0] = AdbConstants.MsgUhidInput;
+        WriteUInt16Be(msg, 1, UhidKeyboardId);
+        WriteUInt16Be(msg, 3, reportSize);
+        msg[5] = modifier;
+        msg[6] = 0; // reserved
+        msg[7] = usage;
+        return SendRawAsync(msg, ct);
+    }
+
+    private static bool TryMapAndroidKeyToHidUsage(AndroidKeyCode code, out byte usage)
+    {
+        int k = (int)code;
+        if (k is >= 7 and <= 15) // KEYCODE_0 (7) .. KEYCODE_8 (15)
+        {
+            usage = k == 7 ? (byte)0x27 : (byte)(0x1E + (k - 8));
+            return true;
+        }
+        if (k == 16) { usage = 0x26; return true; } // KEYCODE_9
+        if (k is >= 29 and <= 54) // KEYCODE_A (29) .. KEYCODE_Z (54)
+        {
+            usage = (byte)(0x04 + (k - 29));
+            return true;
+        }
+
+        usage = k switch
+        {
+            66  => 0x28, // KEYCODE_ENTER
+            67  => 0x2A, // KEYCODE_DEL (Backspace)
+            112 => 0x4C, // KEYCODE_FORWARD_DEL (Delete)
+            61  => 0x2B, // KEYCODE_TAB
+            62  => 0x2C, // KEYCODE_SPACE
+            111 => 0x29, // KEYCODE_ESCAPE
+            19  => 0x52, // KEYCODE_DPAD_UP
+            20  => 0x51, // KEYCODE_DPAD_DOWN
+            21  => 0x50, // KEYCODE_DPAD_LEFT
+            22  => 0x4F, // KEYCODE_DPAD_RIGHT
+            _   => (byte)0
+        };
+        return usage != 0;
+    }
+
+    private static bool TryMapAsciiToHidUsage(char c, out byte modifier, out byte usage)
+    {
+        modifier = 0;
+        usage    = 0;
+        const byte Shift = 0x02; // Left Shift
+
+        if (c is >= 'a' and <= 'z') { usage = (byte)(0x04 + (c - 'a')); return true; }
+        if (c is >= 'A' and <= 'Z') { modifier = Shift; usage = (byte)(0x04 + (c - 'A')); return true; }
+        if (c is >= '1' and <= '9') { usage = (byte)(0x1E + (c - '1')); return true; }
+        if (c == '0') { usage = 0x27; return true; }
+
+        (modifier, usage) = c switch
+        {
+            ' '  => ((byte)0,     (byte)0x2C),
+            '\n' => ((byte)0,     (byte)0x28),
+            '\t' => ((byte)0,     (byte)0x2B),
+            '-'  => ((byte)0,     (byte)0x2D),
+            '_'  => (Shift,       (byte)0x2D),
+            '='  => ((byte)0,     (byte)0x2E),
+            '+'  => (Shift,       (byte)0x2E),
+            '['  => ((byte)0,     (byte)0x2F),
+            '{'  => (Shift,       (byte)0x2F),
+            ']'  => ((byte)0,     (byte)0x30),
+            '}'  => (Shift,       (byte)0x30),
+            '\\' => ((byte)0,     (byte)0x31),
+            '|'  => (Shift,       (byte)0x31),
+            ';'  => ((byte)0,     (byte)0x33),
+            ':'  => (Shift,       (byte)0x33),
+            '\'' => ((byte)0,     (byte)0x34),
+            '"'  => (Shift,       (byte)0x34),
+            '`'  => ((byte)0,     (byte)0x35),
+            '~'  => (Shift,       (byte)0x35),
+            ','  => ((byte)0,     (byte)0x36),
+            '<'  => (Shift,       (byte)0x36),
+            '.'  => ((byte)0,     (byte)0x37),
+            '>'  => (Shift,       (byte)0x37),
+            '/'  => ((byte)0,     (byte)0x38),
+            '?'  => (Shift,       (byte)0x38),
+            '!'  => (Shift,       (byte)0x1E),
+            '@'  => (Shift,       (byte)0x1F),
+            '#'  => (Shift,       (byte)0x20),
+            '$'  => (Shift,       (byte)0x21),
+            '%'  => (Shift,       (byte)0x22),
+            '^'  => (Shift,       (byte)0x23),
+            '&'  => (Shift,       (byte)0x24),
+            '*'  => (Shift,       (byte)0x25),
+            '('  => (Shift,       (byte)0x26),
+            ')'  => (Shift,       (byte)0x27),
+            _    => ((byte)0,     (byte)0)
+        };
+        return usage != 0;
     }
 
     /// <summary>Sends BACK key (down + up) — handy shortcut.</summary>
@@ -316,16 +444,29 @@ public sealed class ScrcpyControlSocket : IDisposable
 
         if (isPureAscii)
         {
-            // Inject each ASCII character with natural human inter-keystroke cadence (55..125ms)
-            // so multi-char pastes/inputs never trigger 1.4ms/key bot velocity detection.
+            if (!_uhidCreated)
+                await CreateUhidDeviceAsync(ct);
+
+            // Inject each ASCII character via /dev/uhid built-in hardware keyboard (UhidKeyboardId=2)
+            // with natural human inter-keystroke cadence (55..125ms) and ZERO FLAG_IS_GENERATED_EVENT!
             for (int idx = 0; idx < text.Length; idx++)
             {
-                byte[] utf8 = Encoding.UTF8.GetBytes(text.Substring(idx, 1));
-                byte[] msg  = new byte[1 + 4 + utf8.Length];
-                msg[0] = 1; // SC_CONTROL_MSG_TYPE_INJECT_TEXT
-                WriteInt32Be(msg, 1, utf8.Length);
-                utf8.CopyTo(msg, 5);
-                await SendRawAsync(msg, ct);
+                char c = text[idx];
+                if (_uhidCreated && TryMapAsciiToHidUsage(c, out byte modifier, out byte usage))
+                {
+                    await SendUhidKeyboardReportAsync(modifier, usage, ct);
+                    await Task.Delay(Random.Shared.Next(18, 38), ct);
+                    await SendUhidKeyboardReportAsync(0, 0, ct);
+                }
+                else
+                {
+                    byte[] utf8 = Encoding.UTF8.GetBytes(text.Substring(idx, 1));
+                    byte[] msg  = new byte[1 + 4 + utf8.Length];
+                    msg[0] = 1; // SC_CONTROL_MSG_TYPE_INJECT_TEXT fallback
+                    WriteInt32Be(msg, 1, utf8.Length);
+                    utf8.CopyTo(msg, 5);
+                    await SendRawAsync(msg, ct);
+                }
 
                 if (idx + 1 < text.Length)
                 {
