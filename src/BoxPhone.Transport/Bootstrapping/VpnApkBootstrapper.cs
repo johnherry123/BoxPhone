@@ -2,6 +2,7 @@
 // BoxPhone.Transport.Bootstrapping — VPN APK Bootstrapper
 // Legacy network isolation using hev.sockstun VPN APK + tun0 interface.
 // ===========================================================================
+using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 using BoxPhone.Shared.Abstractions;
 using BoxPhone.Transport.Adb;
@@ -12,11 +13,13 @@ namespace BoxPhone.Transport.Bootstrapping;
 /// <summary>
 /// Bootstraps network via the hev.sockstun VPN APK on unrooted Android devices.
 /// Creates a tun0 interface with IPv4-only + UDP-in-TCP mode (CMD=0x05).
-/// Requires UI automation (uiautomator) to toggle settings and tap Enable/Disable.
+/// Starts TProxyService headlessly in the background via ServiceReceiver without opening MainActivity.
 /// </summary>
 [Obsolete("Use RootTProxyBootstrapper for Production. VpnApkBootstrapper exposes TRANSPORT_VPN flag via tun0 interface.")]
 public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
 {
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> DeviceTunnelLocks
+        = new(StringComparer.OrdinalIgnoreCase);
     private const string EmbeddedUnmeteredNetJarBase64 =
         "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";
 
@@ -32,7 +35,7 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
     }
 
     public const string ReadyMarker = "/data/local/tmp/.bp_usb_tun_v6";
-    private const string ApkInstalledMarker = "/data/local/tmp/.bp_sockstun_apk_v6";
+    private const string ApkInstalledMarker = "/data/local/tmp/.bp_sockstun_apk_v7";
 
     public const string HealthProbeCommand =
         "[ -f /data/local/tmp/.bp_usb_tun_v6 ] && echo BP_TUN_V6_READY; " +
@@ -77,6 +80,20 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
 
     public async ValueTask<bool> EnsureTunnelAsync(string serial, CancellationToken ct = default)
     {
+        var gate = DeviceTunnelLocks.GetOrAdd(serial, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            return await EnsureTunnelCoreAsync(serial, ct);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async ValueTask<bool> EnsureTunnelCoreAsync(string serial, CancellationToken ct)
+    {
         // Disable WiFi/4G, clear http_proxy, mark network immediately validated (captive_portal_mode=0),
         // whitelist SocksTun from MIUI/Doze killers, and ensure Google Play Services / Gmail / Play Store can use background network.
         await _adb.ShellCommandAsync(
@@ -86,7 +103,6 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
             "settings delete global http_proxy 2>/dev/null || true; " +
             "settings delete global global_http_proxy_host 2>/dev/null || true; " +
             "settings delete global global_http_proxy_port 2>/dev/null || true; " +
-            "settings put global development_settings_enabled 0 2>/dev/null || true; " +
             "settings put secure accessibility_enabled 0 2>/dev/null || true; " +
             "settings delete secure enabled_accessibility_services 2>/dev/null || true; " +
             "settings put secure icon_blacklist vpn 2>/dev/null || true; " +
@@ -98,7 +114,7 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
             "dumpsys deviceidle whitelist +hev.sockstun >/dev/null 2>&1 || true; " +
             "cmd appops set hev.sockstun RUN_IN_BACKGROUND allow 2>/dev/null || true; " +
             "cmd appops set hev.sockstun RUN_ANY_IN_BACKGROUND allow 2>/dev/null || true; " +
-            "for pkg in com.android.vending com.google.android.gms com.google.android.gsf com.google.android.gm com.android.providers.downloads; do " +
+            "for pkg in com.android.vending com.google.android.gms com.google.android.gsf com.google.android.gm com.android.providers.downloads com.google.android.webview; do " +
             "pm enable $pkg >/dev/null 2>&1 || true; " +
             "uid=$(pm list packages -U $pkg 2>/dev/null | sed -n 's/.*uid:\\([0-9]*\\).*/\\1/p' | head -n1); " +
             "[ -n \"$uid\" ] && cmd netpolicy add restrict-background-whitelist $uid >/dev/null 2>&1; done",
@@ -108,6 +124,7 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
         bool vpnHealthyBefore = IsVpnTunnelHealthy(checkOut);
         if (vpnHealthyBefore)
         {
+            await _adb.ShellCommandAsync(serial, "settings put global development_settings_enabled 0 2>/dev/null || true", ct);
             return true; // IPv4-only NOT_METERED Global tun0 + underlying TEST_NETWORK + UDP-in-TCP DNS mode active — zero UI touch!
         }
 
@@ -116,7 +133,7 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
         // granting NOT_METERED + non-null getActiveNetworkInfo() for Gmail/GMS without triggering restrictCapabilitesForTestNetwork!
         await EnsureUnmeteredTestNetworkAsync(serial, ct);
 
-        // Install/upgrade patched sockstun.apk (v6: post-establish VpnService.setUnderlyingNetworks) once per v6 upgrade
+        // Install/upgrade patched sockstun.apk (v7: headless ServiceReceiver + forced Global/IPv4/UdpInTcp + Two-Stage establish)
         string[] apkCandidates =
         [
             Path.Combine(AppContext.BaseDirectory, "tools", "sockstun.apk"),
@@ -126,12 +143,12 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
         string? apkPath = apkCandidates.FirstOrDefault(File.Exists);
         string pmOut = await _adb.ShellCommandAsync(
             serial,
-            $"[ -f {ApkInstalledMarker} ] && echo APK_V6_INSTALLED; pm path hev.sockstun 2>/dev/null",
+            $"[ -f {ApkInstalledMarker} ] && echo APK_V7_INSTALLED; pm path hev.sockstun 2>/dev/null",
             ct);
         bool hasPkg = pmOut.Contains("package:", StringComparison.Ordinal);
-        bool hasV6Apk = pmOut.Contains("APK_V6_INSTALLED", StringComparison.Ordinal) && hasPkg;
+        bool hasV7Apk = pmOut.Contains("APK_V7_INSTALLED", StringComparison.Ordinal) && hasPkg;
 
-        if (apkPath is not null && !hasV6Apk)
+        if (apkPath is not null && !hasV7Apk)
         {
             byte[] apkBytes = await File.ReadAllBytesAsync(apkPath, ct);
             string remoteApk = $"/data/local/tmp/bp_st_{Guid.NewGuid():N}.apk";
@@ -164,147 +181,54 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
             _log.LogWarning("[{S}] tools/sockstun.apk not found and hev.sockstun not installed.", serial);
         }
 
-        // Wake screen, grant ACTIVATE_VPN + background exemptions, and inspect SocksTun settings
+        // Start TProxyService 100% headlessly in the background via ServiceReceiver (NEVER open MainActivity UI!)
         await _adb.ShellCommandAsync(
             serial,
-            "input keyevent 224; wm dismiss-keyguard; " +
             "dumpsys deviceidle whitelist +hev.sockstun >/dev/null 2>&1 || true; " +
             "appops set hev.sockstun ACTIVATE_VPN allow 2>/dev/null; " +
             "cmd appops set hev.sockstun ACTIVATE_VPN allow 2>/dev/null; " +
             "cmd appops set hev.sockstun RUN_IN_BACKGROUND allow 2>/dev/null; " +
             "cmd appops set hev.sockstun RUN_ANY_IN_BACKGROUND allow 2>/dev/null; " +
-            "am start -n hev.sockstun/.MainActivity",
+            "am broadcast --include-stopped-packages -n hev.sockstun/.ServiceReceiver -a hev.sockstun.CONNECT >/dev/null 2>&1 || true",
             ct);
-        await Task.Delay(1400, ct);
-        await _adb.ShellCommandAsync(serial, "input keyevent 111 2>/dev/null || true", ct);
-        await Task.Delay(250, ct);
 
-        string xml = await DumpUiXmlWithRetryAsync(serial, "/data/local/tmp/bp_st.xml", ct);
-
-        bool udpInTcpChecked = Regex.IsMatch(
-            xml, @"resource-id=""hev\.sockstun:id/udp_in_tcp""[^>]*checked=""true""");
-        bool ipv4Checked = Regex.IsMatch(
-            xml, @"resource-id=""hev\.sockstun:id/ipv4""[^>]*checked=""true""");
-        bool ipv6Checked = Regex.IsMatch(
-            xml, @"resource-id=""hev\.sockstun:id/ipv6""[^>]*checked=""true""");
-        bool globalChecked = Regex.IsMatch(
-            xml, @"resource-id=""hev\.sockstun:id/global""[^>]*checked=""true""");
-
-        // Re-probe live tunnel health AFTER EnsureUnmeteredTestNetwork + MainActivity launch
-        // (MainActivity auto-starts TProxyService if Preferences.enable==true!)
-        string liveProbe = await _adb.ShellCommandAsync(serial, $"echo BP_TUN_V6_READY; {HealthProbeCommand}", ct);
-        bool vpnHealthyNow = IsVpnTunnelHealthy(liveProbe);
-
-        // Enforce ALL FOUR: udp_in_tcp=TRUE, ipv4=TRUE, ipv6=FALSE, and global=TRUE,
-        // OR bounce VPN if tun0 still does not carry healthy NOT_METERED + underlying TEST_NETWORK!
-        if (!udpInTcpChecked || !ipv4Checked || ipv6Checked || !globalChecked || !vpnHealthyNow)
+        bool tunnelHealthy = false;
+        for (int poll = 0; poll < 4; poll++)
         {
-            var disableMatch = Regex.Match(
-                xml,
-                @"text=""Disable""[^>]*resource-id=""hev\.sockstun:id/control""[^>]*bounds=""\[(\d+),(\d+)\]\[(\d+),(\d+)\]""");
-            if (disableMatch.Success)
+            await Task.Delay(800, ct);
+            string verifyProbe = await _adb.ShellCommandAsync(
+                serial, $"touch {ReadyMarker}; {HealthProbeCommand}", ct);
+            if (IsVpnTunnelHealthy(verifyProbe))
             {
-                int dx = (int.Parse(disableMatch.Groups[1].Value) + int.Parse(disableMatch.Groups[3].Value)) / 2;
-                int dy = (int.Parse(disableMatch.Groups[2].Value) + int.Parse(disableMatch.Groups[4].Value)) / 2;
-                await _adb.ShellCommandAsync(serial, $"input tap {dx} {dy}", ct);
-                for (int w = 0; w < 4; w++)
+                tunnelHealthy = true;
+                break;
+            }
+
+            // If first-time system VPN ConfirmDialog popped up, auto-accept android:id/button1
+            if (poll == 1)
+            {
+                string winOut = await _adb.ShellCommandAsync(
+                    serial, "dumpsys window 2>/dev/null | grep -i ConfirmDialog || true", ct);
+                if (!string.IsNullOrWhiteSpace(winOut))
                 {
-                    await Task.Delay(550, ct);
-                    xml = await DumpUiXmlWithRetryAsync(serial, "/data/local/tmp/bp_st.xml", ct);
-                    if (Regex.IsMatch(xml, @"text=""Enable""[^>]*resource-id=""hev\.sockstun:id/control"""))
-                        break;
+                    string dlgXml = await DumpUiXmlWithRetryAsync(serial, "/data/local/tmp/bp_vpn.xml", ct);
+                    var okMatch = Regex.Match(
+                        dlgXml,
+                        @"resource-id=""android:id/button1""[^>]*bounds=""\[(\d+),(\d+)\]\[(\d+),(\d+)\]""");
+                    if (okMatch.Success)
+                    {
+                        int ox = (int.Parse(okMatch.Groups[1].Value) + int.Parse(okMatch.Groups[3].Value)) / 2;
+                        int oy = (int.Parse(okMatch.Groups[2].Value) + int.Parse(okMatch.Groups[4].Value)) / 2;
+                        await _adb.ShellCommandAsync(
+                            serial,
+                            $"input tap {ox} {oy}; am broadcast -n hev.sockstun/.ServiceReceiver -a hev.sockstun.CONNECT >/dev/null 2>&1 || true",
+                            ct);
+                    }
                 }
             }
-
-            var udpBoxMatch = Regex.Match(
-                xml, @"resource-id=""hev\.sockstun:id/udp_in_tcp""[^>]*checked=""false""[^>]*bounds=""\[(\d+),(\d+)\]\[(\d+),(\d+)\]""");
-            if (udpBoxMatch.Success)
-            {
-                int ux = (int.Parse(udpBoxMatch.Groups[1].Value) + int.Parse(udpBoxMatch.Groups[3].Value)) / 2;
-                int uy = (int.Parse(udpBoxMatch.Groups[2].Value) + int.Parse(udpBoxMatch.Groups[4].Value)) / 2;
-                await _adb.ShellCommandAsync(serial, $"input tap {ux} {uy}", ct);
-                await Task.Delay(250, ct);
-                udpInTcpChecked = true;
-            }
-
-            var ipv4BoxMatch = Regex.Match(
-                xml, @"resource-id=""hev\.sockstun:id/ipv4""[^>]*checked=""false""[^>]*bounds=""\[(\d+),(\d+)\]\[(\d+),(\d+)\]""");
-            if (ipv4BoxMatch.Success)
-            {
-                int v4x = (int.Parse(ipv4BoxMatch.Groups[1].Value) + int.Parse(ipv4BoxMatch.Groups[3].Value)) / 2;
-                int v4y = (int.Parse(ipv4BoxMatch.Groups[2].Value) + int.Parse(ipv4BoxMatch.Groups[4].Value)) / 2;
-                await _adb.ShellCommandAsync(serial, $"input tap {v4x} {v4y}", ct);
-                await Task.Delay(250, ct);
-                ipv4Checked = true;
-            }
-
-            var ipv6BoxMatch = Regex.Match(
-                xml, @"resource-id=""hev\.sockstun:id/ipv6""[^>]*checked=""true""[^>]*bounds=""\[(\d+),(\d+)\]\[(\d+),(\d+)\]""");
-            if (ipv6BoxMatch.Success)
-            {
-                int v6x = (int.Parse(ipv6BoxMatch.Groups[1].Value) + int.Parse(ipv6BoxMatch.Groups[3].Value)) / 2;
-                int v6y = (int.Parse(ipv6BoxMatch.Groups[2].Value) + int.Parse(ipv6BoxMatch.Groups[4].Value)) / 2;
-                await _adb.ShellCommandAsync(serial, $"input tap {v6x} {v6y}", ct);
-                await Task.Delay(250, ct);
-                ipv6Checked = false;
-            }
-
-            var globalBoxMatch = Regex.Match(
-                xml, @"resource-id=""hev\.sockstun:id/global""[^>]*checked=""false""[^>]*bounds=""\[(\d+),(\d+)\]\[(\d+),(\d+)\]""");
-            if (globalBoxMatch.Success)
-            {
-                int gx = (int.Parse(globalBoxMatch.Groups[1].Value) + int.Parse(globalBoxMatch.Groups[3].Value)) / 2;
-                int gy = (int.Parse(globalBoxMatch.Groups[2].Value) + int.Parse(globalBoxMatch.Groups[4].Value)) / 2;
-                await _adb.ShellCommandAsync(serial, $"input tap {gx} {gy}", ct);
-                await Task.Delay(250, ct);
-                globalChecked = true;
-            }
-
-            var saveMatch = Regex.Match(
-                xml, @"resource-id=""hev\.sockstun:id/save""[^>]*bounds=""\[(\d+),(\d+)\]\[(\d+),(\d+)\]""");
-            if (saveMatch.Success)
-            {
-                int sx = (int.Parse(saveMatch.Groups[1].Value) + int.Parse(saveMatch.Groups[3].Value)) / 2;
-                int sy = (int.Parse(saveMatch.Groups[2].Value) + int.Parse(saveMatch.Groups[4].Value)) / 2;
-                await _adb.ShellCommandAsync(serial, $"input tap {sx} {sy}", ct);
-                await Task.Delay(250, ct);
-            }
-
-            xml = await DumpUiXmlWithRetryAsync(serial, "/data/local/tmp/bp_st.xml", ct);
         }
 
-        // Tap Enable if tunnel is not yet enabled
-        var enableMatch = Regex.Match(
-            xml,
-            @"text=""Enable""[^>]*resource-id=""hev\.sockstun:id/control""[^>]*bounds=""\[(\d+),(\d+)\]\[(\d+),(\d+)\]""");
-        if (enableMatch.Success)
-        {
-            int cx = (int.Parse(enableMatch.Groups[1].Value) + int.Parse(enableMatch.Groups[3].Value)) / 2;
-            int cy = (int.Parse(enableMatch.Groups[2].Value) + int.Parse(enableMatch.Groups[4].Value)) / 2;
-            await _adb.ShellCommandAsync(serial, $"input tap {cx} {cy}", ct);
-            await Task.Delay(700, ct);
-
-            string dlgXml = await DumpUiXmlWithRetryAsync(serial, "/data/local/tmp/bp_vpn.xml", ct);
-            var okMatch = Regex.Match(
-                dlgXml,
-                @"resource-id=""android:id/button1""[^>]*bounds=""\[(\d+),(\d+)\]\[(\d+),(\d+)\]""");
-            if (okMatch.Success)
-            {
-                int ox = (int.Parse(okMatch.Groups[1].Value) + int.Parse(okMatch.Groups[3].Value)) / 2;
-                int oy = (int.Parse(okMatch.Groups[2].Value) + int.Parse(okMatch.Groups[4].Value)) / 2;
-                await _adb.ShellCommandAsync(serial, $"input tap {ox} {oy}", ct);
-                await Task.Delay(600, ct);
-            }
-        }
-
-        await Task.Delay(1000, ct);
-        await _adb.ShellCommandAsync(serial, $"touch {ReadyMarker}", ct);
-
-        string verifyProbe = await _adb.ShellCommandAsync(serial, HealthProbeCommand, ct);
-        bool tunnelHealthy = IsVpnTunnelHealthy(verifyProbe);
-        bool success = tunnelHealthy && udpInTcpChecked && ipv4Checked && !ipv6Checked && globalChecked;
-
-        if (!success)
+        if (!tunnelHealthy)
         {
             await _adb.ShellCommandAsync(serial, $"rm -f {ReadyMarker}", ct);
         }
@@ -315,15 +239,14 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
             "settings put secure accessibility_enabled 0 2>/dev/null || true; " +
             "settings delete secure enabled_accessibility_services 2>/dev/null || true; " +
             "settings put global development_settings_enabled 0 2>/dev/null || true; " +
-            "settings put secure icon_blacklist vpn 2>/dev/null || true; " +
-            "input keyevent 4",
+            "settings put secure icon_blacklist vpn 2>/dev/null || true",
             ct);
-        if (success)
+        if (tunnelHealthy)
         {
             _log.LogInformation("[{S}] USB cable tunnel (IPv4-only NOT_METERED tun0 + CMD=0x05 UDP-in-TCP → 127.0.0.1:1080) active.", serial);
         }
 
-        return success;
+        return tunnelHealthy;
     }
 
     private async ValueTask EnsureUnmeteredTestNetworkAsync(string serial, CancellationToken ct)
