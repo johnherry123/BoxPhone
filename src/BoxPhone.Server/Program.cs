@@ -333,24 +333,24 @@ try
             db.ApprovedProfileTemplates.Add(new ApprovedProfileTemplateEntity
             {
                 Id                          = DeviceSessionResetOrchestrator.DefaultApprovedTemplateId,
-                Name                        = "Shopee VN — Làm sạch nhanh (Giữ APK · Khuyên dùng)",
+                Name                        = "Shopee VN — Gỡ & Cài mới lại APK (Chuẩn CH Play · Chống F00)",
                 IsApproved                  = true,
                 TargetPackagesCsv           = "com.shopee.vn",
                 Locale                      = "vi-VN",
                 DefaultTimezone             = "Asia/Ho_Chi_Minh",
                 RotateSsaidAndGaid          = true,
                 ClearWebViewAndClipboard    = true,
-                ForceReinstallApks          = false,
+                ForceReinstallApks          = true,
                 AutoResetAfterOrderCaptured = false,
                 ApprovedBy                  = "System",
                 ApprovedUtc                 = DateTimeOffset.UtcNow,
                 CreatedUtc                  = DateTimeOffset.UtcNow
             });
         }
-        else if (string.Equals(defaultTpl.Name, "Shopee VN Chuẩn (CH Play · Samsung Stock)", StringComparison.Ordinal))
+        else if (!defaultTpl.ForceReinstallApks)
         {
-            defaultTpl.Name               = "Shopee VN — Làm sạch nhanh (Giữ APK · Khuyên dùng)";
-            defaultTpl.ForceReinstallApks = false;
+            defaultTpl.Name               = "Shopee VN — Gỡ & Cài mới lại APK (Chuẩn CH Play · Chống F00)";
+            defaultTpl.ForceReinstallApks = true;
         }
 
         var reinstallTpl = db.ApprovedProfileTemplates.Find(DeviceSessionResetOrchestrator.FullReinstallTemplateId);

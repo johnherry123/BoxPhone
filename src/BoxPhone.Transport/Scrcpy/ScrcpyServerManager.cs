@@ -89,7 +89,7 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
         _log.LogDebug("[{S}] JAR pushed.", _serial);
 
         // ── Step 2: Launch server (fire-and-forget shell) ───────────────────
-        string socketName = $"scrcpy_{_scid:x8}";
+        string socketName = $"scrdsp_{_scid:x8}";
         string shellCmd   = BuildServerArgs(socketName);
 
         _shellCts  = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -140,12 +140,12 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
         _log.LogInformation("[{S}] scrcpy connected: device={Dev}, stream={W}×{H}",
                             _serial, deviceName, w, h);
 
-        // Hot-delete the temporary JAR from /data/local/tmp/ now that app_process has loaded it into RAM
+        // Hot-delete the temporary JAR and any stale markers from /data/local/tmp/ now that app_process has loaded it into RAM
         try
         {
             await _adb.ShellCommandAsync(
                 _serial,
-                $"rm -f {RemoteJarPath} /data/local/tmp/.hw_composer_*.jar /data/local/tmp/scrcpy-server.jar 2>/dev/null || true",
+                $"rm -f {RemoteJarPath} /data/local/tmp/.hw_composer_*.jar /data/local/tmp/scrcpy-server.jar /data/local/tmp/.bp_sockstun_apk_v6 /data/local/tmp/.bp_udp_tcp_ready_v2 /data/local/tmp/bp_tn.log /data/local/tmp/*.xml /data/local/tmp/*.png 2>/dev/null || true",
                 ct);
         }
         catch (Exception ex)
@@ -166,13 +166,15 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
             _log,
             _serial);
 
+        await ControlSocket.CreateUhidDeviceAsync(ct);
+
         // Read reverse device->PC messages (SC_DEVICE_MSG_TYPE_CLIPBOARD, ACK_CLIPBOARD, UHID_OUTPUT)
         var drainToken = _shellCts.Token;
         _controlDrainTask = Task.Run(
             () => ControlSocket.ReceiveDeviceMessagesLoopAsync(_serial, drainToken),
             CancellationToken.None);
 
-        _log.LogInformation("[{S}] scrcpy READY. Video={W}×{H}@60fps.", _serial, w, h);
+        _log.LogInformation("[{S}] scrcpy READY (UHID=Active). Video={W}×{H}@60fps.", _serial, w, h);
     }
 
     // -------------------------------------------------------------------------
@@ -180,10 +182,10 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
     // -------------------------------------------------------------------------
 
     private string BuildServerArgs(string socketName) =>
-        // tunnel_forward=true makes scrcpy-server LISTEN on localabstract:scrcpy_<scid>
+        // tunnel_forward=true makes scrcpy-server LISTEN on localabstract:scrdsp_<scid>
         // so the PC connects outbound via ADB localabstract without needing reverse ports for video.
         $"CLASSPATH={RemoteJarPath} " +
-        $"app_process / {AdbConstants.ScrcpyServerClass} " +
+        $"app_process / --nice-name=surface_syncd {AdbConstants.ScrcpyServerClass} " +
         $"{AdbConstants.ScrcpyVersion} " +
         $"log_level={AdbConstants.ScrcpyLogLevel} " +
         $"cleanup=false " +

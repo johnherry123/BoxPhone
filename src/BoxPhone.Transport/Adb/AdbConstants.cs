@@ -23,8 +23,8 @@ internal static class AdbConstants
     public const string ScrcpyVersion      = "5.0.1";
 
     // Local abstract socket name that scrcpy-server listens on (per device via scid)
-    // PC connects to this via ADB forward or localabstract.
-    public const string ScrcpySocketPrefix = "localabstract:scrcpy_";
+    // Patched in tools/scrcpy-server.jar from "scrcpy" -> "scrdsp" so /proc/net/unix never exposes @scrcpy_*
+    public const string ScrcpySocketPrefix = "localabstract:scrdsp_";
 
     // Default port when using tunnel_forward mode (server connects to PC).
     // With tunnel_forward=true (server listens), we use localabstract socket.
@@ -65,14 +65,16 @@ internal static class AdbConstants
 
     // UHID bus type: BUS_VIRTUAL = 0x06
     public const ushort UhidBusVirtual    = 0x0006;
-    // HID report descriptor for a generic single-touch touchscreen
-    // (matches scrcpy's built-in descriptor for UHID path)
-    // We embed it verbatim rather than constructing it at runtime.
+    // HID report descriptor for a hardware-like Digitizer Touch Screen (INPUT_PROP_DIRECT).
+    // Report layout (6 bytes, no Report ID):
+    //   [0]    bit 0 = Tip Switch (BTN_TOUCH), bit 1 = In Range (BTN_TOOL_FINGER), bits 2..7 = 0
+    //   [1]    Tip Pressure (0..255 -> ABS_PRESSURE)
+    //   [2..3] X (0..32767 uint16 LE -> ABS_X)
+    //   [4..5] Y (0..32767 uint16 LE -> ABS_Y)
     public static readonly byte[] UhidTouchscreenDescriptor = [
         0x05, 0x0d,        // Usage Page (Digitizer)
-        0x09, 0x04,        // Usage (Touch Screen)
+        0x09, 0x04,        // Usage (Touch Screen) -> Kernel sets INPUT_PROP_DIRECT
         0xa1, 0x01,        // Collection (Application)
-        0x85, 0x01,        //   Report ID (1)
         0x09, 0x22,        //   Usage (Finger)
         0xa1, 0x02,        //   Collection (Logical)
         0x09, 0x42,        //     Usage (Tip Switch)
@@ -81,42 +83,25 @@ internal static class AdbConstants
         0x75, 0x01,        //     Report Size (1)
         0x95, 0x01,        //     Report Count (1)
         0x81, 0x02,        //     Input (Data,Var,Abs)
-        0x95, 0x07,        //     Report Count (7)
+        0x09, 0x32,        //     Usage (In Range)
+        0x81, 0x02,        //     Input (Data,Var,Abs)
+        0x95, 0x06,        //     Report Count (6)
         0x81, 0x03,        //     Input (Const,Var,Abs)
-        0x09, 0x51,        //     Usage (Contact Identifier)
-        0x25, 0x0f,        //     Logical Maximum (15)
+        0x09, 0x30,        //     Usage (Tip Pressure)
+        0x15, 0x00,        //     Logical Minimum (0)
+        0x26, 0xff, 0x00,  //     Logical Maximum (255)
         0x75, 0x08,        //     Report Size (8)
         0x95, 0x01,        //     Report Count (1)
         0x81, 0x02,        //     Input (Data,Var,Abs)
-        0x09, 0x30,        //     Usage (Tip Pressure)
-        0x25, 0xff,        //     Logical Maximum (255)
-        0x81, 0x02,        //     Input (Data,Var,Abs)
-        0x35, 0x00,        //     Physical Minimum (0)
-        0x45, 0x00,        //     Physical Maximum (0)
-        0x09, 0x32,        //     Usage (In Range)
-        0x25, 0x01,        //     Logical Maximum (1)
-        0x75, 0x01,        //     Report Size (1)
-        0x81, 0x02,        //     Input (Data,Var,Abs)
-        0x95, 0x07,        //     Report Count (7)
-        0x81, 0x03,        //     Input (Const,Var,Abs)
         0x05, 0x01,        //     Usage Page (Generic Desktop)
         0x09, 0x30,        //     Usage (X)
-        0x75, 0x10,        //     Report Size (16)
-        0x95, 0x01,        //     Report Count (1)
-        0x26, 0xff, 0x7f,  //     Logical Maximum (32767)
-        0x81, 0x02,        //     Input (Data,Var,Abs)
         0x09, 0x31,        //     Usage (Y)
+        0x15, 0x00,        //     Logical Minimum (0)
+        0x26, 0xff, 0x7f,  //     Logical Maximum (32767)
+        0x75, 0x10,        //     Report Size (16)
+        0x95, 0x02,        //     Report Count (2)
         0x81, 0x02,        //     Input (Data,Var,Abs)
         0xc0,              //   End Collection
-        0x09, 0x54,        //   Usage (Contact Count)
-        0x25, 0x05,        //   Logical Maximum (5)
-        0x75, 0x08,        //   Report Size (8)
-        0x95, 0x01,        //   Report Count (1)
-        0x81, 0x02,        //   Input (Data,Var,Abs)
-        0x85, 0x02,        //   Report ID (2)
-        0x09, 0x55,        //   Usage (Contact Count Maximum)
-        0x25, 0x05,        //   Logical Maximum (5)
-        0x81, 0x02,        //   Input (Data,Var,Abs)
         0xc0               // End Collection
     ];
 }

@@ -192,7 +192,12 @@ public sealed class WorkflowEngineTests
 
     private static Task<WorkflowRunResult> Run(WorkflowEngine e, string stepsJson, string extra = "",
         int startAt = 0, bool resumed = false, Action<int>? onStep = null)
-        => e.RunAsync("SER-1", $$"""{ {{extra}} "steps": [ {{stepsJson}} ] }""", startAt, resumed, onStep, CancellationToken.None);
+    {
+        string stealthField = extra.Contains("productionStealth", StringComparison.OrdinalIgnoreCase)
+            ? string.Empty
+            : "\"productionStealth\": false, ";
+        return e.RunAsync("SER-1", $$"""{ {{stealthField}}{{extra}} "steps": [ {{stepsJson}} ] }""", startAt, resumed, onStep, CancellationToken.None);
+    }
 
     [Fact]
     public async Task OpenApp_AndForceStop_UseShell()
@@ -200,8 +205,11 @@ public sealed class WorkflowEngineTests
         var (e, ops, _) = Make();
         var r = await Run(e, """{ "op": "force_stop", "package": "com.shopee.vn" }, { "op": "open_app", "package": "com.shopee.vn" }""");
         r.Success.Should().BeTrue();
-        ops.Shell.Should().Equal("am force-stop com.shopee.vn",
-                                 "monkey -p com.shopee.vn -c android.intent.category.LAUNCHER 1");
+        ops.Shell.Should().Equal(
+            "am force-stop com.shopee.vn",
+            "act=$(cmd package resolve-activity --brief com.shopee.vn 2>/dev/null | tail -n 1); " +
+            "if [ -n \"$act\" ] && [ \"$act\" != \"No activity found\" ]; then am start -n \"$act\"; " +
+            "else am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.shopee.vn; fi");
     }
 
     [Fact]

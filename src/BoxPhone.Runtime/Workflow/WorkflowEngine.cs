@@ -169,7 +169,12 @@ public sealed partial class WorkflowEngine : IWorkflowRunner
         switch (s.Op)
         {
             case WorkflowOps.OpenApp:
-                await _ops.ShellAsync(ctx.Serial, $"monkey -p {s.Package} -c android.intent.category.LAUNCHER 1", ct);
+                await _ops.ShellAsync(
+                    ctx.Serial,
+                    $"act=$(cmd package resolve-activity --brief {s.Package} 2>/dev/null | tail -n 1); " +
+                    $"if [ -n \"$act\" ] && [ \"$act\" != \"No activity found\" ]; then am start -n \"$act\"; " +
+                    $"else am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p {s.Package}; fi",
+                    ct);
                 break;
 
             case WorkflowOps.ForceStop:

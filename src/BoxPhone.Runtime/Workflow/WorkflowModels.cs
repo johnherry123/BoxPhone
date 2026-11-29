@@ -64,10 +64,10 @@ public sealed class WorkflowDefinition
     public bool AutoThink   { get; set; } = true;
 
     /// <summary>
-    /// When true, uiautomator dump (UiDump) is forbidden during live execution to avoid
+    /// When true (default), uiautomator dump (UiDump) is forbidden during live execution to avoid
     /// 60FPS live-stream hangs and Accessibility bot flags.
     /// </summary>
-    public bool ProductionStealth { get; set; } = false;
+    public bool ProductionStealth { get; set; } = true;
 
     public Dictionary<string, string> Vars { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<WorkflowStep>         Steps { get; set; } = [];
