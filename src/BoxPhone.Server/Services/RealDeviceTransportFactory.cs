@@ -175,6 +175,8 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
         try
         {
             string wakeCmd = "input keyevent 224; wm dismiss-keyguard; settings put system screen_off_timeout 1800000; svc power stayon usb";
+            if (_requireZeroTunStealth)
+                wakeCmd += "; " + NetworkLinkPolicy.CleanupLegacyVpnPackagesCommand + "; " + NetworkLinkPolicy.ClearSystemHttpProxyCommand;
             if (!_allowUnsafePcDirectNetwork)
                 wakeCmd += "; " + NetworkLinkPolicy.RadioCommand(_netCoordinator.KeepUnderlyingNetwork) + "; settings put global http_proxy :0";
             await _adb.ShellCommandAsync(serial, wakeCmd, ct);
