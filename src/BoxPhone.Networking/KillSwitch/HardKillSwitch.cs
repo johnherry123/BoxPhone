@@ -119,7 +119,7 @@ public sealed class HardKillSwitch : IKillSwitch
         int    localRedirPort = 10888,
         int    localDnsPort   = 10853,
         int    bypassGid      = 23333,
-        string physicalIface  = "wlan0") => $$"""
+        string physicalIface  = "wlan0") => ($$"""
         su -c '
         iptables -t filter -N BP_KS_FILTER 2>/dev/null || iptables -t filter -F BP_KS_FILTER
         iptables -t filter -A BP_KS_FILTER -o lo -d 127.0.0.1/32 -p tcp --dport {{localRedirPort}} -j ACCEPT
@@ -133,7 +133,7 @@ public sealed class HardKillSwitch : IKillSwitch
         while iptables -t filter -D OUTPUT -j BP_KS_FILTER 2>/dev/null; do :; done
         iptables -t filter -I OUTPUT 1 -j BP_KS_FILTER
         '
-        """;
+        """).Replace("\r\n", "\n", StringComparison.Ordinal);
 }
 
 // =============================================================================

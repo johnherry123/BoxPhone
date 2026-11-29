@@ -145,7 +145,7 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         return success;
     }
 
-    internal static string BuildSingBoxConfigJson() => $$"""
+    internal static string BuildSingBoxConfigJson() => ($$"""
         {
           "log": {
             "level": "warn",
@@ -201,13 +201,15 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
             "final": "socks-out"
           }
         }
-        """;
+        """).Replace("\r\n", "\n", StringComparison.Ordinal);
 
-    public static string BuildStealthTProxyScript(long unixEpochSeconds, int localRedirPort = RedirPort, int localDnsPort = DnsPort) => $$"""
+    public static string BuildStealthTProxyScript(long unixEpochSeconds, int localRedirPort = RedirPort, int localDnsPort = DnsPort) => ($$"""
         su -c '
-        # 1. Sync system UTC clock (fixes SSL Handshake on batteryless boards), uninstall third-party VPN APKs & clear static http_proxy
+        # 1. Sync system UTC clock + Asia/Ho_Chi_Minh timezone (fixes SSL Handshake), uninstall third-party VPN APKs & clear static http_proxy
         date -u @{{unixEpochSeconds}} >/dev/null 2>&1 || true
-        for vp in hev.sockstun moe.zhs.sockstun; do
+        setprop persist.sys.timezone Asia/Ho_Chi_Minh 2>/dev/null || true
+        cmd alarm set-timezone Asia/Ho_Chi_Minh 2>/dev/null || true
+        for vp in hev.sockstun moe.zhs.sockstun com.cloudflare.onedotonedotonedotone; do
             pm uninstall $vp >/dev/null 2>&1 || cmd package uninstall $vp >/dev/null 2>&1 || true
         done
         settings put global http_proxy :0
@@ -215,8 +217,8 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         settings delete global global_http_proxy_host 2>/dev/null || true
         settings delete global global_http_proxy_port 2>/dev/null || true
 
-        # 2. Ensure the 5 core Google Play / DownloadManager packages are always enabled
-        for pkg in com.google.android.gsf com.google.android.gms com.android.vending com.android.providers.downloads com.android.providers.downloads.ui; do
+        # 2. Ensure core Google Play / DownloadManager / WebView packages are always enabled
+        for pkg in com.google.android.webview com.google.android.gsf com.google.android.gms com.android.vending com.android.providers.downloads com.android.providers.downloads.ui; do
             pm enable $pkg >/dev/null 2>&1 || true
         done
 
@@ -250,31 +252,37 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         iptables -t nat -D OUTPUT -j BOXPHONE_OUT 2>/dev/null || true
         iptables -t nat -A OUTPUT -j BOXPHONE_OUT
 
-        # 6. Clamp TCP MSS to PMTU to avoid MTU blackholes when nested inside PC VPN tunnels
+        # 6. Clamp TCP MSS to 1340 + PMTU to avoid MTU blackholes on large >15KB Shopee POST requests
+        iptables -t mangle -D OUTPUT -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1340 2>/dev/null || true
+        iptables -t mangle -I OUTPUT -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1340 2>/dev/null || true
+        iptables -t mangle -D POSTROUTING -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1340 2>/dev/null || true
+        iptables -t mangle -I POSTROUTING -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1340 2>/dev/null || true
         iptables -t mangle -D POSTROUTING -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || true
         iptables -t mangle -A POSTROUTING -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || true
         '
-        """;
+        """).Replace("\r\n", "\n", StringComparison.Ordinal);
 
     internal static string BuildBootstrapRootScript(long? unixEpochSeconds = null)
     {
         long epoch = unixEpochSeconds ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        return $$"""
+        return ($$"""
         su -c '
         set -e
         rm -f {{ReadyMarker}}
         pkill -9 -f {{BinaryPath}} 2>/dev/null || true
 
-        # 0) Sync UTC clock, remove third-party VPN packages, clear static proxy & enable 5 core Play Store packages
+        # 0) Sync UTC clock + Asia/Ho_Chi_Minh timezone, remove third-party VPN packages, clear static proxy & enable core Play Store / WebView packages
         date -u @{{epoch}} >/dev/null 2>&1 || true
-        for vp in hev.sockstun moe.zhs.sockstun; do
+        setprop persist.sys.timezone Asia/Ho_Chi_Minh 2>/dev/null || true
+        cmd alarm set-timezone Asia/Ho_Chi_Minh 2>/dev/null || true
+        for vp in hev.sockstun moe.zhs.sockstun com.cloudflare.onedotonedotonedotone; do
           pm uninstall $vp >/dev/null 2>&1 || cmd package uninstall $vp >/dev/null 2>&1 || true
         done
         settings put global http_proxy :0
         settings delete global http_proxy 2>/dev/null || true
         settings delete global global_http_proxy_host 2>/dev/null || true
         settings delete global global_http_proxy_port 2>/dev/null || true
-        for pkg in com.google.android.gsf com.google.android.gms com.android.vending com.android.providers.downloads com.android.providers.downloads.ui; do
+        for pkg in com.google.android.webview com.google.android.gsf com.google.android.gms com.android.vending com.android.providers.downloads com.android.providers.downloads.ui; do
           pm enable $pkg >/dev/null 2>&1 || true
         done
 
@@ -309,7 +317,11 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         while iptables -t nat -D OUTPUT -j BP_NAT_OUT 2>/dev/null; do :; done
         iptables -t nat -I OUTPUT 1 -j BP_NAT_OUT
 
-        # 3b) Clamp TCP MSS in mangle POSTROUTING to prevent MTU blackhole over nested PC VPN tunnels
+        # 3b) Clamp TCP MSS to 1340 + PMTU in mangle OUTPUT & POSTROUTING to prevent MTU blackhole on >15KB Shopee POST requests
+        iptables -t mangle -D OUTPUT -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1340 2>/dev/null || true
+        iptables -t mangle -I OUTPUT -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1340 2>/dev/null || true
+        iptables -t mangle -D POSTROUTING -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1340 2>/dev/null || true
+        iptables -t mangle -I POSTROUTING -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1340 2>/dev/null || true
         iptables -t mangle -D POSTROUTING -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || true
         iptables -t mangle -A POSTROUTING -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || true
 
@@ -338,6 +350,6 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         touch {{ReadyMarker}}
         echo BP_SINGBOX_SETUP_DONE
         '
-        """;
+        """).Replace("\r\n", "\n", StringComparison.Ordinal);
     }
 }

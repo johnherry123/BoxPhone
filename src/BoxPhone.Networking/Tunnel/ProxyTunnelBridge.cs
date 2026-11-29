@@ -260,6 +260,17 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
                 return;
             }
 
+            // sing-box SagerNet UDP-over-TCP (UoT v1/v2) or RFC 1035 DNS-over-TCP (port 53):
+            // Intercept port 53 TCP DNS streams (e.g. sing-box `tcp://8.8.8.8:53` detour `socks-out`)
+            // so DNS always succeeds even when upstream is ExternalHttpProxy or blocks raw port 53!
+            if (target.Port == 53)
+            {
+                EnsureUpstreamAdapterHealthyOrEngageKillSwitch();
+                await Socks5Handshake.SendSuccessResponse(clientStream, ct);
+                await HandleTcpDnsStreamAsync(clientStream, ct);
+                return;
+            }
+
             _log.LogDebug("[{S}] SOCKS5 CONNECT → {Host}:{Port} (domain={D})",
                           DeviceSerial, target.Host, target.Port, target.IsDomainName);
 
@@ -424,6 +435,38 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
                 _killSwitch.Unregister(DeviceSerial, upstreamSocket);
                 try { upstreamSocket.Dispose(); } catch { }
             }
+        }
+    }
+
+    private async Task HandleTcpDnsStreamAsync(NetworkStream clientStream, CancellationToken ct)
+    {
+        // RFC 1035 Section 4.2.2 DNS-over-TCP framing: [2-byte big-endian length][DNS message]
+        byte[] lenPrefix = new byte[2];
+        while (!ct.IsCancellationRequested)
+        {
+            if (!await Socks5Handshake.ReadExactAsync(clientStream, lenPrefix, ct))
+                break;
+
+            int queryLen = (lenPrefix[0] << 8) | lenPrefix[1];
+            if (queryLen is <= 0 or > 16_384)
+                break;
+
+            byte[] query = new byte[queryLen];
+            if (!await Socks5Handshake.ReadExactAsync(clientStream, query, ct))
+                break;
+
+            byte[]? dnsReply = await ResolveDnsPacketAsync(query, ct);
+            if (dnsReply is not { Length: > 0 })
+                break;
+
+            byte[] outFrame = new byte[2 + dnsReply.Length];
+            outFrame[0] = (byte)(dnsReply.Length >> 8);
+            outFrame[1] = (byte)dnsReply.Length;
+            Buffer.BlockCopy(dnsReply, 0, outFrame, 2, dnsReply.Length);
+
+            await clientStream.WriteAsync(outFrame, ct);
+            await clientStream.FlushAsync(ct);
+            Interlocked.Add(ref _totalBytesRelayed, dnsReply.Length);
         }
     }
 

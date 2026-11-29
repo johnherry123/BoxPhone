@@ -89,18 +89,31 @@ public sealed class AdbSmartSocketClient : IAsyncDisposable
     public async ValueTask<string> ShellCommandAsync(string serial, string command,
                                                       CancellationToken ct)
     {
+        string normalizedCommand = NormalizeShellLineEndings(command);
         await using var s = await OpenSessionAsync(ct);
         await s.SwitchTransportAsync(serial, ct);
-        return await s.ExecuteShellCommandAsync(command, ct);
+        return await s.ExecuteShellCommandAsync(normalizedCommand, ct);
     }
 
     /// <summary>Runs an adb exec: command and returns raw unmangled binary stdout (e.g. screencap -p).</summary>
     public async ValueTask<byte[]> ExecBinaryCommandAsync(string serial, string command,
                                                            CancellationToken ct)
     {
+        string normalizedCommand = NormalizeShellLineEndings(command);
         await using var s = await OpenSessionAsync(ct);
         await s.SwitchTransportAsync(serial, ct);
-        return await s.ExecuteBinaryCommandAsync(command, ct);
+        return await s.ExecuteBinaryCommandAsync(normalizedCommand, ct);
+    }
+
+    /// <summary>
+    /// Strips Windows CRLF (<c>\r\n</c>) and stray <c>\r</c> from multi-line shell scripts
+    /// before sending to Android <c>/system/bin/sh</c> so <c>iptables</c> and shell parsers never fail on <c>\r</c>.
+    /// </summary>
+    public static string NormalizeShellLineEndings(string command)
+    {
+        if (string.IsNullOrEmpty(command) || !command.Contains('\r'))
+            return command;
+        return command.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
     }
 
     /// <summary>Pushes bytes to a remote path via SYNC protocol.</summary>
@@ -414,7 +427,7 @@ public sealed class AdbSession : IAsyncDisposable
     /// <summary>Runs a shell command and drains all stdout until connection closes.</summary>
     internal async ValueTask<string> ExecuteShellCommandAsync(string command, CancellationToken ct)
     {
-        string service = $"shell:{command}";
+        string service = $"shell:{AdbSmartSocketClient.NormalizeShellLineEndings(command)}";
         await WriteHostMessageAsync(service, ct);
 
         string status = await ReadExactStringAsync(4, ct);
@@ -443,7 +456,7 @@ public sealed class AdbSession : IAsyncDisposable
     /// <summary>Runs shell:&lt;command&gt; and returns raw binary stdout bytes (Android 7+ shell is raw binary when no PTY requested).</summary>
     internal async ValueTask<byte[]> ExecuteBinaryCommandAsync(string command, CancellationToken ct)
     {
-        string service = $"shell:{command}";
+        string service = $"shell:{AdbSmartSocketClient.NormalizeShellLineEndings(command)}";
         await WriteHostMessageAsync(service, ct);
 
         string status = await ReadExactStringAsync(4, ct);

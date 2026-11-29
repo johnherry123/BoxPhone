@@ -419,8 +419,21 @@ public sealed class ZeroLeakNetworkingTests
         actor.GetSnapshot().CircuitBreakerTripCount.Should().BeGreaterThan(0);
 
         string stealthScript = RootTProxyBootstrapper.BuildStealthTProxyScript(1795851000L, 10888, 10853);
+        stealthScript.Should().NotContain("\r", because: "Android /system/bin/sh and iptables reject CRLF carriage returns");
+        stealthScript.Should().Contain("TCPMSS --set-mss 1340");
         stealthScript.Should().Contain("TCPMSS --clamp-mss-to-pmtu");
+        stealthScript.Should().Contain("com.google.android.webview");
+        stealthScript.Should().Contain("Asia/Ho_Chi_Minh");
         stealthScript.Should().Contain("BOXPHONE_OUT");
         stealthScript.Should().Contain("hev.sockstun");
+
+        string bootScript = RootTProxyBootstrapper.BuildBootstrapRootScript(1795851000L);
+        bootScript.Should().NotContain("\r");
+        bootScript.Should().Contain("TCPMSS --set-mss 1340");
+
+        string ksFilterScript = HardKillSwitch.BuildAndroidFilterFailClosedScript();
+        ksFilterScript.Should().NotContain("\r");
+
+        BoxPhone.Transport.Adb.AdbSmartSocketClient.NormalizeShellLineEndings("iptables -S\r\nip6tables -S\r").Should().Be("iptables -S\nip6tables -S\n");
     }
 }

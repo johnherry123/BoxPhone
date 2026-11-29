@@ -39,15 +39,18 @@ using BoxPhone.Networking.Upstream;
 using BoxPhone.Shared.Models;
 using BoxPhone.Shared.Abstractions;
 
+using BoxPhone.Transport.Bootstrapping;
+
 // ── Parse CLI args ─────────────────────────────────────────────────────────────
-string? serial   = Arg("--serial");
-string  mode     = Arg("--mode")  ?? "ext";
-string? proxyHost = Arg("--host");
-string? proxyPort = Arg("--port");
-string? user     = Arg("--user");
-string? pass     = Arg("--pass");
-string? resetUrl = Arg("--reset");
-string? nicIp    = Arg("--nic");
+string? serial     = Arg("--serial");
+string  mode       = Arg("--mode")    ?? "ext";
+string? proxyHost  = Arg("--host");
+string? proxyPort  = Arg("--port");
+string? user       = Arg("--user");
+string? pass       = Arg("--pass");
+string? resetUrl   = Arg("--reset");
+string? nicIp      = Arg("--nic");
+string? vpnAdapter = Arg("--adapter") ?? "auto";
 
 // ── DI setup ───────────────────────────────────────────────────────────────────
 var services = new ServiceCollection()
@@ -91,7 +94,14 @@ log.LogInformation("✔ ADB daemon OK. Using device: {Serial}", serial);
 
 // ── Build upstream proxy ───────────────────────────────────────────────────────
 IUpstreamProxy upstream;
-if (string.Equals(mode, "dcom", StringComparison.OrdinalIgnoreCase))
+if (string.Equals(mode, "vpn", StringComparison.OrdinalIgnoreCase))
+{
+    upstream = new PcVpnAdapterUpstream(
+        new PcVpnAdapterOptions(vpnAdapter ?? "auto"),
+        services.GetRequiredService<ILogger<PcVpnAdapterUpstream>>());
+    log.LogInformation("Proxy mode: PcVpnAdapter (Adapter={Adapter})", vpnAdapter);
+}
+else if (string.Equals(mode, "dcom", StringComparison.OrdinalIgnoreCase))
 {
     if (string.IsNullOrEmpty(nicIp))
         throw new ArgumentException("--nic is required in dcom mode.");
@@ -118,7 +128,15 @@ else
 // ── Step 1: Reverse port ───────────────────────────────────────────────────────
 Step(1, $"Setup reverse port {serial}:10800 → PC:allocated");
 int bridgePort = await portMgr.AllocateAndSetupAsync(serial, cts.Token);
+await adb.SetupReversePortAsync(serial, 1080, bridgePort, cts.Token);
 log.LogInformation("✔ Reverse tunnel established. PC port: {P}", bridgePort);
+
+if (string.Equals(mode, "vpn", StringComparison.OrdinalIgnoreCase))
+{
+    var rootBootstrapper = new RootTProxyBootstrapper(adb, log, keepUnderlyingNetwork: true);
+    bool rootOk = await rootBootstrapper.EnsureTunnelAsync(serial, cts.Token);
+    log.LogInformation("RootTProxyBootstrapper result: {Ok}", rootOk);
+}
 
 // ── Step 2: Start Socks5TunnelBridge ──────────────────────────────────────────
 Step(2, $"Start Socks5TunnelBridge on 127.0.0.1:{bridgePort}");

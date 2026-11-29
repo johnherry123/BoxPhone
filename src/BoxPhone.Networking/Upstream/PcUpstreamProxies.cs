@@ -34,10 +34,11 @@ public sealed record PcVpnAdapterOptions(
 /// Snapshot of a resolved PC VPN network interface.
 /// </summary>
 public sealed record PcVpnAdapterEndpoint(
-    string    AdapterName,
-    bool      IsUp,
+    string     AdapterName,
+    bool       IsUp,
     IPAddress? UnicastIpv4,
-    IPAddress? DnsIpv4);
+    IPAddress? DnsIpv4,
+    int        InterfaceIndex = 0);
 
 /// <summary>
 /// Routes phone traffic strictly through a PC-side VPN virtual adapter by calling
@@ -145,6 +146,7 @@ public sealed class PcVpnAdapterUpstream : IUpstreamProxy, IAsyncDisposable
             bool isUp = nic.OperationalStatus == OperationalStatus.Up;
             IPAddress? unicastIpv4 = null;
             IPAddress? dnsIpv4     = null;
+            int        ifIndex     = 0;
 
             try
             {
@@ -155,12 +157,14 @@ public sealed class PcVpnAdapterUpstream : IUpstreamProxy, IAsyncDisposable
 
                 dnsIpv4 = ipProps.DnsAddresses
                     .FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a));
+
+                ifIndex = ipProps.GetIPv4Properties()?.Index ?? 0;
             }
             catch { }
 
             if (isUp && unicastIpv4 is not null)
             {
-                return new PcVpnAdapterEndpoint(nic.Name, true, unicastIpv4, dnsIpv4 ?? fallbackDns);
+                return new PcVpnAdapterEndpoint(nic.Name, true, unicastIpv4, dnsIpv4 ?? fallbackDns, ifIndex);
             }
         }
 
@@ -193,8 +197,8 @@ public sealed class PcVpnAdapterUpstream : IUpstreamProxy, IAsyncDisposable
 
         try
         {
-            // Mandatory bind to the PC VPN adapter's IPv4 address BEFORE connecting
-            socket.Bind(new IPEndPoint(bindIp, 0));
+            // Mandatory bind to the PC VPN adapter's IPv4 address + Windows IP_UNICAST_IF (option 31)
+            BindSocketToVpnInterface(socket, bindIp, ep.InterfaceIndex);
 
             IPAddress targetIp;
             if (IPAddress.TryParse(targetHost, out var parsedIp))
@@ -209,7 +213,7 @@ public sealed class PcVpnAdapterUpstream : IUpstreamProxy, IAsyncDisposable
             }
             else
             {
-                targetIp = await ResolveDomainOverBoundVpnSocketAsync(targetHost, bindIp, dnsIp, ct);
+                targetIp = await ResolveDomainOverBoundVpnSocketAsync(targetHost, bindIp, dnsIp, ct, ep.InterfaceIndex);
             }
 
             await socket.ConnectAsync(new IPEndPoint(targetIp, targetPort), ct);
@@ -223,18 +227,33 @@ public sealed class PcVpnAdapterUpstream : IUpstreamProxy, IAsyncDisposable
     }
 
     /// <summary>
+    /// Binds an IPv4 socket strictly to <paramref name="bindIp"/> and sets Windows <c>IP_UNICAST_IF</c> (SocketOptionName 31)
+    /// in network byte order (<see cref="IPAddress.HostToNetworkOrder(int)"/>) to defeat the Windows Weak Host Model.
+    /// </summary>
+    internal static void BindSocketToVpnInterface(Socket socket, IPAddress bindIp, int interfaceIndex)
+    {
+        socket.Bind(new IPEndPoint(bindIp, 0));
+        if (interfaceIndex > 0 && OperatingSystem.IsWindows())
+        {
+            const SocketOptionName IpUnicastIf = (SocketOptionName)31;
+            int netOrderIfIndex = IPAddress.HostToNetworkOrder(interfaceIndex);
+            socket.SetSocketOption(SocketOptionLevel.IP, IpUnicastIf, netOrderIfIndex);
+        }
+    }
+
+    /// <summary>
     /// Resolves an IPv4 A record using RFC 1035 DNS-over-TCP strictly through a socket bound to <paramref name="bindIp"/>
     /// so the Windows default network interface DNS resolver is never used.
     /// </summary>
     internal static async ValueTask<IPAddress> ResolveDomainOverBoundVpnSocketAsync(
-        string domain, IPAddress bindIp, IPAddress dnsServerIp, CancellationToken ct)
+        string domain, IPAddress bindIp, IPAddress dnsServerIp, CancellationToken ct, int interfaceIndex = 0)
     {
         byte[] query = BuildDnsARecordQuery(domain);
         using var dnsSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
         {
             NoDelay = true
         };
-        dnsSocket.Bind(new IPEndPoint(bindIp, 0));
+        BindSocketToVpnInterface(dnsSocket, bindIp, interfaceIndex);
 
         using var dnsCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         dnsCts.CancelAfter(4_000);

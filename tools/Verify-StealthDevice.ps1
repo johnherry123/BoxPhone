@@ -218,26 +218,93 @@ if ($proxyClean -and (-not $hasSockstun)) {
 }
 
 # ===========================================================================
-# CRITERION 12 -- In-device egress IP matches PC VPN/Proxy & passes ASN check
+# CRITERION 12 -- In-device egress IP matches PC VPN/Proxy & passes ASN check (Gate 6)
 # ===========================================================================
-Write-Host "[ C12 ] In-device egress IP & ASN/Hosting verification" -ForegroundColor White
+Write-Host "[ C12 / Gate 6 ] In-device egress IP & ASN/Hosting verification (ipinfo.io / ip-api)" -ForegroundColor White
 try {
-    $inDevJson = AdbShell "curl -sS --max-time 8 'http://ip-api.com/json/?fields=status,query,as,isp,org,hosting' 2>/dev/null"
-    if ($inDevJson -match '"query"\s*:\s*"([^"]+)"') {
-        $egressIp = $Matches[1]
-        $isHosting = $inDevJson -match '"hosting"\s*:\s*true'
-        $asnText = if ($inDevJson -match '"as"\s*:\s*"([^"]*)"') { $Matches[1] } else { "" }
-        $isDcAsn = $asnText -match "AS16509|AS14618|AS15169|AS8075|AS13335|AS14061|AS20473|AS63949|AS24940|AS16276|Amazon|Google Cloud|Microsoft|DigitalOcean|Vultr|Linode|Hetzner|OVH|Choopa|Contabo"
-        if ((-not $isHosting) -and (-not $isDcAsn)) {
-            $results.Add((Pass "C12: Egress IP & ASN" "ip=$egressIp  asn='$asnText'  hosting=false"))
+    $ipInfoJson = AdbShell "curl -sS --max-time 8 'https://ipinfo.io/json' 2>/dev/null"
+    $inDevJson  = AdbShell "curl -sS --max-time 8 'http://ip-api.com/json/?fields=status,countryCode,query,as,isp,org,hosting' 2>/dev/null"
+    $egressIp = ""
+    $country  = ""
+    $asnText  = ""
+    $isHosting = $false
+
+    if ($ipInfoJson -match '"ip"\s*:\s*"([^"]+)"') { $egressIp = $Matches[1] }
+    if ($ipInfoJson -match '"country"\s*:\s*"([^"]+)"') { $country = $Matches[1] }
+    if ($ipInfoJson -match '"org"\s*:\s*"([^"]+)"') { $asnText = $Matches[1] }
+
+    if ([string]::IsNullOrEmpty($egressIp) -and ($inDevJson -match '"query"\s*:\s*"([^"]+)"')) { $egressIp = $Matches[1] }
+    if ([string]::IsNullOrEmpty($country) -and ($inDevJson -match '"countryCode"\s*:\s*"([^"]+)"')) { $country = $Matches[1] }
+    if ([string]::IsNullOrEmpty($asnText) -and ($inDevJson -match '"as"\s*:\s*"([^"]*)"')) { $asnText = $Matches[1] }
+    if ($inDevJson -match '"hosting"\s*:\s*true') { $isHosting = $true }
+
+    if (-not [string]::IsNullOrEmpty($egressIp)) {
+        $isDcAsn = $asnText -match "AS16509|AS14618|AS15169|AS8075|AS13335|AS14061|AS20473|AS63949|AS24940|AS16276|AS9009|AS138915|Amazon|Google Cloud|Microsoft|DigitalOcean|Vultr|Linode|Hetzner|OVH|Choopa|Contabo|M247|Cloudflare|Viettel IDC"
+        $isVn    = ($country -eq "VN")
+        if ((-not $isHosting) -and (-not $isDcAsn) -and $isVn) {
+            $results.Add((Pass "C12: Egress IP & ASN" "ip=$egressIp  country=$country  org='$asnText'  hosting=false"))
         } else {
-            $results.Add((Fail "C12: Egress IP & ASN" "ip=$egressIp  asn='$asnText'  hosting=$isHosting  datacenterAsn=$isDcAsn"))
+            $results.Add((Fail "C12: Egress IP & ASN" "ip=$egressIp  country=$country  org='$asnText'  hosting=$isHosting  datacenterAsn=$isDcAsn"))
         }
     } else {
-        $results.Add((Warn "C12: Egress IP & ASN" "Could not parse ip-api JSON from device: $inDevJson"))
+        $results.Add((Fail "C12: Egress IP & ASN" "Could not parse ipinfo.io / ip-api JSON from device"))
     }
 } catch {
-    $results.Add((Warn "C12: Egress IP & ASN" "Error querying in-device ASN metadata: $_"))
+    $results.Add((Fail "C12: Egress IP & ASN" "Error querying in-device ASN metadata: $_"))
+}
+
+# ===========================================================================
+# CRITERION 13 (Gate 4) -- Uncached DNS & HTTPS resolution (< 3s per domain)
+# ===========================================================================
+Write-Host "[ C13 / Gate 4 ] Uncached DNS & HTTPS domain reachability (< 3s)" -ForegroundColor White
+$randSub = "bp-" + [Guid]::NewGuid().ToString("N").Substring(0, 8) + ".nip.io"
+$dnsDomains = @("mall.shopee.vn", "play.googleapis.com", "ipinfo.io")
+$dnsAllOk = $true
+$dnsDetails = @()
+foreach ($dom in $dnsDomains) {
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $code = (AdbShell "curl -sS -o /dev/null -w '%{http_code}' --max-time 3 'https://$dom' 2>/dev/null").Trim()
+    $sw.Stop()
+    if ($code -match '^[234]\d\d$' -and $sw.ElapsedMilliseconds -lt 3000) {
+        $dnsDetails += "${dom}:${code}($($sw.ElapsedMilliseconds)ms)"
+    } else {
+        $dnsAllOk = $false
+        $dnsDetails += "${dom}:FAIL_${code}($($sw.ElapsedMilliseconds)ms)"
+    }
+}
+if ($dnsAllOk) {
+    $results.Add((Pass "C13: Gate 4 DNS & HTTPS" ($dnsDetails -join ", ")))
+} else {
+    $results.Add((Fail "C13: Gate 4 DNS & HTTPS" ($dnsDetails -join ", ")))
+}
+
+# ===========================================================================
+# CRITERION 14 (Gate 5) -- 32KB HTTPS POST large payload test (< 6s)
+# ===========================================================================
+Write-Host "[ C14 / Gate 5 ] 32KB HTTPS POST large payload (MTU/MSS blackhole test < 6s)" -ForegroundColor White
+$swPost = [System.Diagnostics.Stopwatch]::StartNew()
+$postCode = (AdbShell "head -c 32768 /dev/zero | tr '\0' 'A' > /data/local/tmp/payload32k.json && curl -sS -o /dev/null -w '%{http_code}' --max-time 6 -X POST -H 'Content-Type: text/plain' --data-binary @/data/local/tmp/payload32k.json 'https://postman-echo.com/post' 2>/dev/null; rm -f /data/local/tmp/payload32k.json").Trim()
+$swPost.Stop()
+if ($postCode -eq "200" -and $swPost.ElapsedMilliseconds -lt 6000) {
+    $results.Add((Pass "C14: Gate 5 32KB POST" "HTTP $postCode in $($swPost.ElapsedMilliseconds)ms (< 6000ms)"))
+} else {
+    $results.Add((Fail "C14: Gate 5 32KB POST" "HTTP '$postCode' in $($swPost.ElapsedMilliseconds)ms"))
+}
+
+# ===========================================================================
+# CRITERION 15 (Gate 7) -- Live Smoke Test on CH Play & Shopee + logcat scan
+# ===========================================================================
+Write-Host "[ C15 / Gate 7 ] Live Smoke Test (CH Play + Shopee) & logcat network error scan" -ForegroundColor White
+$null = AdbShell "logcat -c 2>/dev/null"
+$null = AdbShell "input keyevent 224; wm dismiss-keyguard; monkey -p com.android.vending -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1"
+Start-Sleep -Seconds 8
+$null = AdbShell "monkey -p com.shopee.vn -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1"
+Start-Sleep -Seconds 10
+$netErrs = AdbShell "logcat -d 2>/dev/null | grep -E 'com\.shopee\.vn|com\.android\.vending|Finsky' | grep -E 'UnknownHostException|SSLHandshakeException|CertPathValidatorException|SocketTimeoutException|ERR_NAME_NOT_RESOLVED|ERR_CONNECTION_RESET|DF-DFERH-01' | head -n 5"
+if ([string]::IsNullOrWhiteSpace($netErrs)) {
+    $results.Add((Pass "C15: Gate 7 App Smoke" "0 fatal network exceptions in CH Play & Shopee logcat"))
+} else {
+    $results.Add((Fail "C15: Gate 7 App Smoke" ("Found network error(s): " + ($netErrs -replace "\r?\n", " | "))))
 }
 
 Write-Host ""
