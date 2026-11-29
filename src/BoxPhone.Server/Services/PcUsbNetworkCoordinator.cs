@@ -191,7 +191,7 @@ public sealed class PcUsbNetworkCoordinator
     /// </summary>
     public const string SafeClearUserAppsCommand =
         "input keyevent 3; for p in $(pm list packages -3 2>/dev/null | cut -d: -f2); do " +
-        "case \"$p\" in hev.sockstun|com.google.*|com.android.*) ;; *) am force-stop \"$p\" 2>/dev/null ;; esac; done";
+        "case \"$p\" in hew.syncsvc1|hev.sockstun|com.google.*|com.android.*) ;; *) am force-stop \"$p\" 2>/dev/null ;; esac; done";
 
     internal static string BuildForceStopCommand(string? customTargetPackage)
     {

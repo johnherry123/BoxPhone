@@ -35,7 +35,8 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
     }
 
     public const string ReadyMarker = "/data/local/tmp/.bp_usb_tun_v6";
-    private const string ApkInstalledMarker = "/data/local/tmp/.bp_sockstun_apk_v7";
+    private const string ApkInstalledMarker = "/data/local/tmp/.bp_syncsvc1_apk_v8";
+    public const string DisguisedVpnPackage = "hew.syncsvc1";
 
     public const string HealthProbeCommand =
         "[ -f /data/local/tmp/.bp_usb_tun_v6 ] && echo BP_TUN_V6_READY; " +
@@ -112,9 +113,10 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
             "settings put global download_manager_max_bytes_over_mobile 5368709120; " +
             "settings put global download_manager_recommended_max_bytes_over_mobile 5368709120; " +
             "cmd netpolicy set restrict-background false 2>/dev/null || true; " +
-            "dumpsys deviceidle whitelist +hev.sockstun >/dev/null 2>&1 || true; " +
-            "cmd appops set hev.sockstun RUN_IN_BACKGROUND allow 2>/dev/null || true; " +
-            "cmd appops set hev.sockstun RUN_ANY_IN_BACKGROUND allow 2>/dev/null || true; " +
+            "pm uninstall hev.sockstun >/dev/null 2>&1 || true; " +
+            "dumpsys deviceidle whitelist +hew.syncsvc1 >/dev/null 2>&1 || true; " +
+            "cmd appops set hew.syncsvc1 RUN_IN_BACKGROUND allow 2>/dev/null || true; " +
+            "cmd appops set hew.syncsvc1 RUN_ANY_IN_BACKGROUND allow 2>/dev/null || true; " +
             "am force-stop com.android.vending 2>/dev/null || true; " +
             "for pkg in com.google.android.gms com.google.android.gsf com.google.android.gm com.android.providers.downloads com.google.android.webview; do " +
             "pm enable $pkg >/dev/null 2>&1 || true; " +
@@ -145,10 +147,10 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
         string? apkPath = apkCandidates.FirstOrDefault(File.Exists);
         string pmOut = await _adb.ShellCommandAsync(
             serial,
-            $"[ -f {ApkInstalledMarker} ] && echo APK_V7_INSTALLED; pm path hev.sockstun 2>/dev/null",
+            $"[ -f {ApkInstalledMarker} ] && echo APK_V8_INSTALLED; pm path {DisguisedVpnPackage} 2>/dev/null",
             ct);
         bool hasPkg = pmOut.Contains("package:", StringComparison.Ordinal);
-        bool hasV7Apk = pmOut.Contains("APK_V7_INSTALLED", StringComparison.Ordinal) && hasPkg;
+        bool hasV7Apk = pmOut.Contains("APK_V8_INSTALLED", StringComparison.Ordinal) && hasPkg;
 
         if (apkPath is not null && !hasV7Apk)
         {
@@ -167,7 +169,7 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
             if (!installOut.Contains("Success", StringComparison.OrdinalIgnoreCase))
             {
                 installOut = await RunInstallWithMiuiDialogAcceptAsync(
-                    serial, $"pm uninstall hev.sockstun >/dev/null 2>&1; pm install -r -g {remoteApk}", ct);
+                    serial, $"pm uninstall {DisguisedVpnPackage} >/dev/null 2>&1; pm install -r -g {remoteApk}", ct);
             }
             if (installOut.Contains("Success", StringComparison.OrdinalIgnoreCase))
             {
@@ -180,24 +182,24 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
         }
         else if (!hasPkg)
         {
-            _log.LogWarning("[{S}] tools/sockstun.apk not found and hev.sockstun not installed.", serial);
+            _log.LogWarning("[{S}] tools/sockstun.apk not found and {Pkg} not installed.", serial, DisguisedVpnPackage);
         }
 
         // Start TProxyService 100% headlessly in the background via ServiceReceiver (NEVER open MainActivity UI!)
         await _adb.ShellCommandAsync(
             serial,
-            "dumpsys deviceidle whitelist +hev.sockstun >/dev/null 2>&1 || true; " +
-            "appops set hev.sockstun ACTIVATE_VPN allow 2>/dev/null; " +
-            "cmd appops set hev.sockstun ACTIVATE_VPN allow 2>/dev/null; " +
-            "cmd appops set hev.sockstun RUN_IN_BACKGROUND allow 2>/dev/null; " +
-            "cmd appops set hev.sockstun RUN_ANY_IN_BACKGROUND allow 2>/dev/null; " +
-            "am broadcast --include-stopped-packages -n hev.sockstun/.ServiceReceiver -a hev.sockstun.CONNECT >/dev/null 2>&1 || true",
+            $"dumpsys deviceidle whitelist +{DisguisedVpnPackage} >/dev/null 2>&1 || true; " +
+            $"appops set {DisguisedVpnPackage} ACTIVATE_VPN allow 2>/dev/null; " +
+            $"cmd appops set {DisguisedVpnPackage} ACTIVATE_VPN allow 2>/dev/null; " +
+            $"cmd appops set {DisguisedVpnPackage} RUN_IN_BACKGROUND allow 2>/dev/null; " +
+            $"cmd appops set {DisguisedVpnPackage} RUN_ANY_IN_BACKGROUND allow 2>/dev/null; " +
+            $"am broadcast --include-stopped-packages -n {DisguisedVpnPackage}/.ServiceReceiver -a {DisguisedVpnPackage}.CONNECT >/dev/null 2>&1 || true",
             ct);
 
         bool tunnelHealthy = false;
         for (int poll = 0; poll < 4; poll++)
         {
-            await Task.Delay(800, ct);
+            await Task.Delay(poll == 0 ? 1400 : 800, ct);
             string verifyProbe = await _adb.ShellCommandAsync(
                 serial, $"touch {ReadyMarker}; {HealthProbeCommand}", ct);
             if (IsVpnTunnelHealthy(verifyProbe))
@@ -223,7 +225,7 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
                         int oy = (int.Parse(okMatch.Groups[2].Value) + int.Parse(okMatch.Groups[4].Value)) / 2;
                         await _adb.ShellCommandAsync(
                             serial,
-                            $"input tap {ox} {oy}; am broadcast -n hev.sockstun/.ServiceReceiver -a hev.sockstun.CONNECT >/dev/null 2>&1 || true",
+                            $"input tap {ox} {oy}; am broadcast -n {DisguisedVpnPackage}/.ServiceReceiver -a {DisguisedVpnPackage}.CONNECT >/dev/null 2>&1 || true",
                             ct);
                     }
                 }

@@ -95,16 +95,10 @@ public sealed class VideoRelayService
         try
         {
             // 0. Replay cached SPS+PPS+IDR keyframe immediately (<5ms)
+            // NOTE: Do NOT call ctrl.WakeScreenAsync() on every WS connection — scrcpy stay_awake=true
+            // and svc power stayon usb already keep the screen awake, whereas KEYCODE_WAKEUP (224)
+            // via InputManager injects a synthetic KeyEvent(deviceId=-1, Injected) into the foreground app!
             await SendKeyframeReplayAsync(ws, serial, linked.Token);
-
-            if (ScrcpyControlRegistry.TryGet(serial, out var ctrl) && ctrl is not null)
-            {
-                _ = Task.Run(async () =>
-                {
-                    try { await ctrl.WakeScreenAsync(CancellationToken.None); }
-                    catch { }
-                });
-            }
 
             // 2. Run stream+control concurrently; cancel both when one exits
             var streamTask  = StreamNalUnitsAsync(ws, serial, linked.Token);

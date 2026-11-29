@@ -911,10 +911,10 @@ public sealed partial class DeviceSessionResetOrchestrator
 
             foreach (string pkg in reinstalledPackages)
             {
-                // Launch via standard MAIN/LAUNCHER intent (NEVER use monkey, which sets ActivityManager.isUserAMonkey() = true!)
+                // Launch via standard MAIN/LAUNCHER intent (NEVER use monkey or `input keyevent`, which set monkey/Injected flags!)
                 await _hw.ExecuteShellAsync(
                     serial,
-                    "input keyevent 224; wm dismiss-keyguard; " +
+                    "wm dismiss-keyguard 2>/dev/null || true; " +
                     $"act=$(cmd package resolve-activity --brief -c android.intent.category.LAUNCHER {pkg} 2>/dev/null | tail -n 1); " +
                     $"if [ -n \"$act\" ] && [ \"$act\" != \"No activity found\" ]; then am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n \"$act\"; " +
                     $"else am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p {pkg}; fi",
@@ -979,7 +979,10 @@ public sealed partial class DeviceSessionResetOrchestrator
             // STEP 6/6 — Ready Home Screen, Audit Log, Transition Actor -> Ready
             // =================================================================
             currentStep = 6;
-            await _hw.ExecuteShellAsync(serial, "input keyevent 3", ct);
+            await _hw.ExecuteShellAsync(
+                serial,
+                "am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1 || true",
+                ct);
 
             sw.Stop();
             var completedUtc = DateTimeOffset.UtcNow;
