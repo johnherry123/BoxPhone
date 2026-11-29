@@ -380,14 +380,22 @@ public sealed partial class DeviceSessionResetOrchestrator
         serial = serial.Trim();
         request ??= new SessionResetRequest();
 
-        var gate = _deviceGates.GetOrAdd(serial, _ => new SemaphoreSlim(1, 1));
+        // Mark session reset active & preempt any in-flight manual IP rotation on this device
+        // so both share the exact same per-device lock and PcUsbNetworkCoordinator can NEVER
+        // release HardKillSwitch during Steps 1..4!
+        _netCoordinator.SetSessionResetActive(serial, true);
+        _netCoordinator.CancelActiveNetworkOperation(serial);
+
+        var gate = _netCoordinator.GetDeviceLock(serial);
         await gate.WaitAsync(ct);
         try
         {
+            _netCoordinator.SetSessionResetActive(serial, true);
             return await ExecutePipelineCoreAsync(serial, request, ct);
         }
         finally
         {
+            _netCoordinator.SetSessionResetActive(serial, false);
             gate.Release();
         }
     }
@@ -486,6 +494,12 @@ public sealed partial class DeviceSessionResetOrchestrator
                 if (string.IsNullOrWhiteSpace(oldIp) && assignedProxy is not null)
                     oldIp = assignedProxy.LastPublicIp ?? string.Empty;
 
+                if (_netCoordinator.TryGetRecentManualRotationBaselineIp(serial, TimeSpan.FromSeconds(75), out string preManualRotateIp) &&
+                    !string.IsNullOrWhiteSpace(preManualRotateIp))
+                {
+                    oldIp = preManualRotateIp;
+                }
+
                 targetPackages = ParsePackagesCsv(template?.TargetPackagesCsv, dev.TargetPackage);
             }
 
@@ -513,15 +527,43 @@ public sealed partial class DeviceSessionResetOrchestrator
             if (assignedProxy is null && proxy.Type != ProxyType.PcVpnAdapter)
                 throw new InvalidOperationException("Thiết bị chưa được gắn Proxy 1-1 riêng biệt để xoay IP.");
 
-            var rot   = await proxy.RotateIpAsync(ct);
-            if (!rot.Success)
-                throw new InvalidOperationException(rot.FailureReason ?? "RotateIpAsync thất bại ở Bước 2.");
-
             string pcRealWanIp = _pcWanIpOverride is not null
                 ? await _pcWanIpOverride(ct)
                 : await _netCoordinator.GetPcRealWanIpAsync(ct);
 
-            var meta = await IpMetadataProbe.QueryViaProxyAsync(proxy, ct);
+            IpMetadataProbe.IpMeta? preRotatedMeta = null;
+            if (_netCoordinator.TryGetRecentManualRotationBaselineIp(serial, TimeSpan.FromSeconds(75), out string recentBaselineIp) &&
+                !string.IsNullOrWhiteSpace(recentBaselineIp))
+            {
+                try
+                {
+                    var candidateMeta = await IpMetadataProbe.QueryViaProxyAsync(proxy, ct);
+                    if (!string.IsNullOrWhiteSpace(candidateMeta.Ip) &&
+                        !string.Equals(candidateMeta.Ip, recentBaselineIp, StringComparison.Ordinal))
+                    {
+                        preRotatedMeta = candidateMeta;
+                        oldIp = recentBaselineIp;
+                    }
+                }
+                catch when (!ct.IsCancellationRequested) { }
+            }
+
+            IpMetadataProbe.IpMeta meta;
+            if (preRotatedMeta is not null)
+            {
+                meta = preRotatedMeta;
+                _netCoordinator.ClearRecentManualRotation(serial);
+            }
+            else
+            {
+                var rot = await proxy.RotateIpAsync(ct);
+                if (!rot.Success)
+                    throw new InvalidOperationException(rot.FailureReason ?? "RotateIpAsync thất bại ở Bước 2.");
+
+                meta = await IpMetadataProbe.QueryViaProxyAsync(proxy, ct);
+                _netCoordinator.ClearRecentManualRotation(serial);
+            }
+
             if (string.IsNullOrWhiteSpace(meta.Ip))
                 throw new InvalidOperationException("Không truy vấn được IP mới từ Proxy ở Bước 2.");
 

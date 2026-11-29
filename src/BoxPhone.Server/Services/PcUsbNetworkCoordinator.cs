@@ -53,6 +53,48 @@ public sealed class PcUsbNetworkCoordinator
 
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _deviceLocks = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, int> _bgFailCounts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, CancellationTokenSource> _activeNetOpCts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, int> _activeSessionResets = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, (string PreRotateIp, DateTimeOffset StartedUtc)> _recentManualRotations
+        = new(StringComparer.OrdinalIgnoreCase);
+
+    public SemaphoreSlim GetDeviceLock(string serial)
+        => _deviceLocks.GetOrAdd(serial, static _ => new SemaphoreSlim(1, 1));
+
+    public bool IsSessionResetActive(string serial)
+        => _activeSessionResets.TryGetValue(serial, out int v) && v > 0;
+
+    public void SetSessionResetActive(string serial, bool active)
+    {
+        if (active) _activeSessionResets[serial] = 1;
+        else _activeSessionResets.TryRemove(serial, out _);
+    }
+
+    public bool CancelActiveNetworkOperation(string serial)
+    {
+        if (_activeNetOpCts.TryRemove(serial, out var cts))
+        {
+            try { cts.Cancel(); return true; }
+            catch { }
+        }
+        return false;
+    }
+
+    public bool TryGetRecentManualRotationBaselineIp(string serial, TimeSpan maxAge, out string preRotateIp)
+    {
+        if (_recentManualRotations.TryGetValue(serial, out var entry) &&
+            !string.IsNullOrWhiteSpace(entry.PreRotateIp) &&
+            DateTimeOffset.UtcNow - entry.StartedUtc <= maxAge)
+        {
+            preRotateIp = entry.PreRotateIp;
+            return true;
+        }
+        preRotateIp = string.Empty;
+        return false;
+    }
+
+    public void ClearRecentManualRotation(string serial)
+        => _recentManualRotations.TryRemove(serial, out _);
 
     private string         _cachedPcWanIp   = string.Empty;
     private DateTimeOffset _cachedPcWanTime = DateTimeOffset.MinValue;
@@ -124,6 +166,9 @@ public sealed class PcUsbNetworkCoordinator
 
     private void ReleaseKillSwitch(string serial)
     {
+        if (IsSessionResetActive(serial))
+            return;
+
         _killSwitch.Release(serial);
         _killSwitchObserver?.Invoke(serial, KillSwitchState.Released);
     }
@@ -195,15 +240,45 @@ public sealed class PcUsbNetworkCoordinator
         CancellationToken ct     = default,
         bool    isBackgroundPoll = false)
     {
-        var gate = _deviceLocks.GetOrAdd(serial, _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(ct);
+        if (IsSessionResetActive(serial))
+        {
+            return new NetworkApplyResult(
+                false, serial, "pc-proxy", string.Empty, string.Empty, string.Empty, 0,
+                "Thiết bị đang trong tiến trình Chuyển Phiên (Reset 6 Bước) — tạm hoãn thao tác mạng ngoài.");
+        }
+
+        using var opCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        _activeNetOpCts[serial] = opCts;
+
+        var gate = GetDeviceLock(serial);
         try
         {
-            return await ApplyAndVerifyCoreAsync(serial, requestedMode, forceRotate, isBackgroundPoll, ct);
+            await gate.WaitAsync(opCts.Token);
+            try
+            {
+                if (IsSessionResetActive(serial))
+                {
+                    return new NetworkApplyResult(
+                        false, serial, "pc-proxy", string.Empty, string.Empty, string.Empty, 0,
+                        "Thiết bị đang trong tiến trình Chuyển Phiên (Reset 6 Bước).");
+                }
+                return await ApplyAndVerifyCoreAsync(serial, requestedMode, forceRotate, isBackgroundPoll, opCts.Token);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && IsSessionResetActive(serial))
+        {
+            return new NetworkApplyResult(
+                false, serial, "pc-proxy", string.Empty, string.Empty, string.Empty, 0,
+                "Đã nhường quyền xoay IP cho tiến trình Chuyển Phiên (Reset 6 Bước).");
         }
         finally
         {
-            gate.Release();
+            if (_activeNetOpCts.TryGetValue(serial, out var current) && ReferenceEquals(current, opCts))
+                _activeNetOpCts.TryRemove(serial, out _);
         }
     }
 
@@ -333,6 +408,12 @@ public sealed class PcUsbNetworkCoordinator
         //    3) am force-stop Shopee/TikTok/TargetPackage + wait 800ms -> 4) Rotate Proxy IP
         if (forceRotate)
         {
+            string? baselineIp = !string.IsNullOrWhiteSpace(dev.LastKnownIp)
+                ? dev.LastKnownIp
+                : assignedProfile.LastPublicIp;
+            if (!string.IsNullOrWhiteSpace(baselineIp))
+                _recentManualRotations[serial] = (baselineIp!, DateTimeOffset.UtcNow);
+
             if (targetActor is not null)
                 await targetActor.PauseWorkflowAsync(ct);
 

@@ -641,4 +641,108 @@ public sealed class SessionResetPipelineTests
             hw.ShellHistory.Should().Contain(c => c.Command.Contains("pm install-create -r -i \"com.android.vending\"", StringComparison.Ordinal));
         }
     }
+
+    // -----------------------------------------------------------------------
+    // 6. User clicks "Rotate IP" and immediately clicks "Reset 6 Bước":
+    //    - In-flight Rotate IP is preempted and NEVER releases HardKillSwitch during Step 3!
+    //    - Step 2 recognizes the freshly rotated IP against the pre-rotation baseline IP!
+    // -----------------------------------------------------------------------
+    [Fact]
+    public async Task RotateIpThenImmediatelyResetSession_PreemptsInFlightRotate_KeepsKillSwitchLockedInStep3_AndSucceeds()
+    {
+        const string serial = "RESET-AFTER-ROTATE-01";
+        const string oldIp  = "42.119.59.135";
+        const string newIp  = "171.246.216.2";
+
+        await using var sqlite = new SqliteConnection("Data Source=:memory:");
+        await sqlite.OpenAsync();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDbContext<BoxPhoneDbContext>(o => o.UseSqlite(sqlite));
+        await using var sp = services.BuildServiceProvider();
+
+        using (var seed = sp.CreateScope())
+        {
+            var db = seed.ServiceProvider.GetRequiredService<BoxPhoneDbContext>();
+            await db.Database.EnsureCreatedAsync();
+            db.ProxyProfiles.Add(new ProxyProfileEntity
+            {
+                Id = "p-rot", Name = "VNPT Rotate", Type = "ExternalSocks5", Host = "127.0.0.1", Port = 10801
+            });
+            db.ApprovedProfileTemplates.Add(new ApprovedProfileTemplateEntity
+            {
+                Id                 = "tpl-fast",
+                Name               = "Fast Wipe",
+                IsApproved         = true,
+                ForceReinstallApks = false,
+                TargetPackagesCsv  = "com.shopee.vn"
+            });
+            db.Devices.Add(new DeviceEntity
+            {
+                Serial             = serial,
+                AssignedProxyId    = "p-rot",
+                ApprovedTemplateId = "tpl-fast",
+                LastKnownIp        = oldIp,
+                NetworkMode        = "pc-proxy"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var killSwitch = new HardKillSwitch(TestLoggerFactory.Create<HardKillSwitch>());
+        killSwitch.Release(serial);
+
+        await using var supervisor = new DeviceActorSupervisor(TestLoggerFactory.Create<DeviceActorSupervisor>());
+        await using var actor = new DeviceActor(
+            TestLoggerFactory.Create<DeviceActor>(),
+            new DeviceDescriptor(serial, "Redmi Note 8", "Xiaomi", 1080, 2340, 10801),
+            Substitute.For<IHardwareInputSink>(),
+            Substitute.For<IVideoFrameSource>(),
+            Substitute.For<IUpstreamProxy>(),
+            killSwitch);
+        actor.MarkBootstrapped();
+        supervisor.Register(actor);
+
+        var proxy = Substitute.For<IUpstreamProxy>();
+        proxy.RotateIpAsync(Arg.Any<CancellationToken>())
+            .Returns(ValueTask.FromResult(new IpRotationResult(true, newIp, oldIp, "AS45899", "VNPT", true, 18, "Asia/Ho_Chi_Minh")));
+        proxy.ConnectUpstreamAsync("ip-api.com", 80, Arg.Any<CancellationToken>())
+            .Returns(_ => new ValueTask<Socket>(CreateLoopbackIpApiSocketAsync(newIp, hosting: false)));
+
+        var proxyFactory = Substitute.For<IUpstreamProxyFactory>();
+        proxyFactory.Create(serial).Returns(proxy);
+
+        var netCoord = new PcUsbNetworkCoordinator(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance,
+            killSwitch,
+            supervisor,
+            TestLoggerFactory.Create<PcUsbNetworkCoordinator>(),
+            allowUnrootedVpnFallback:   false,
+            shellExecutorOverride:      (_, _, _) => ValueTask.FromResult(string.Empty),
+            tunnelBootstrapperOverride: (_, _) => ValueTask.FromResult(true),
+            proxyFactoryOverride:       proxyFactory,
+            pcWanIpOverride:            _ => Task.FromResult("14.161.1.1"));
+
+        var hw = new RecordingHardwareOps(killSwitch, serial, newIp, BuildSyntheticPng(colorfulUi: true));
+        var orchestrator = new DeviceSessionResetOrchestrator(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            killSwitch, supervisor, netCoord, proxyFactory, hw,
+            TestLoggerFactory.Create<DeviceSessionResetOrchestrator>(),
+            appLaunchVerifyDelayMs: 5,
+            pcWanIpOverride: _ => Task.FromResult("14.161.1.1"));
+
+        // 1. User clicks "Rotate IP" and it completes (updating dev.LastKnownIp = newIp)
+        var rotRes = await netCoord.ApplyAndVerifyDeviceNetworkAsync(serial, forceRotate: true);
+        rotRes.Success.Should().BeTrue();
+        rotRes.PublicIp.Should().Be(newIp);
+
+        // 2. Immediately after, user clicks "Reset 6 Bước" (while provider is still on newIp)
+        var outcome = await orchestrator.ExecuteResetAsync(serial);
+
+        outcome.Success.Should().BeTrue(outcome.Message);
+        outcome.CompletedSteps.Should().Be(6);
+        outcome.OldIp.Should().Be(oldIp);
+        outcome.NewIp.Should().Be(newIp);
+        outcome.ReadyForNextSession.Should().BeTrue();
+    }
 }

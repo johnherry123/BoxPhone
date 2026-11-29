@@ -1242,7 +1242,11 @@ async function applyDeviceUsbNetwork(serial, action) {
     const card = STATE.cards.get(serial);
     if (card && snap) updatePhoneUnit(serial, card.index, snap);
     renderDeviceTable();
-    toast(res?.message || 'Đã cập nhật cấu hình bảo vệ IP', res?.success === false ? 'warn' : 'success', 4500);
+    if (res?.message && String(res.message).includes('Chuyển Phiên (Reset 6 Bước)')) {
+      toast(res.message, 'info', 3000);
+    } else {
+      toast(res?.message || 'Đã cập nhật cấu hình bảo vệ IP', res?.success === false ? 'warn' : 'success', 4500);
+    }
   } catch (err) {
     toast(`Lỗi cấu hình mạng: ${err.message}`, 'error', 4000);
   }
