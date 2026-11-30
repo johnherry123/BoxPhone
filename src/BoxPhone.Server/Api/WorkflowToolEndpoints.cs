@@ -9,7 +9,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using BoxPhone.Runtime.Workflow;
-using BoxPhone.Server.Persistence;
+using BoxPhone.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 

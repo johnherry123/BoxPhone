@@ -1,7 +1,7 @@
 // ===========================================================================
-// BoxPhone.Server.Persistence.Entities — Session Reset & Approved Templates
+// BoxPhone.Infrastructure.Persistence.Entities — Session Reset & Approved Templates
 // ===========================================================================
-namespace BoxPhone.Server.Persistence.Entities;
+namespace BoxPhone.Infrastructure.Persistence.Entities;
 
 /// <summary>
 /// Operator-approved device configuration &amp; APK package profile applied during Step 3 &amp; Step 4

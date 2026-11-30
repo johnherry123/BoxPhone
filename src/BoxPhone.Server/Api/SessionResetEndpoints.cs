@@ -3,8 +3,8 @@
 // ===========================================================================
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using BoxPhone.Server.Persistence;
-using BoxPhone.Server.Persistence.Entities;
+using BoxPhone.Infrastructure.Persistence;
+using BoxPhone.Infrastructure.Persistence.Entities;
 using BoxPhone.Server.SessionReset;
 
 namespace BoxPhone.Server.Api;

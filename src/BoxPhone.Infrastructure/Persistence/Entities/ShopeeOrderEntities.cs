@@ -1,7 +1,7 @@
 // ===========================================================================
-// BoxPhone.Server.Persistence.Entities — Shopee Order, Account & T3 Entities
+// BoxPhone.Infrastructure.Persistence.Entities — Shopee Order, Account & T3 Entities
 // ===========================================================================
-namespace BoxPhone.Server.Persistence.Entities;
+namespace BoxPhone.Infrastructure.Persistence.Entities;
 
 /// <summary>
 /// Canonical 3-group Shopee order lifecycle status for operational tracking and T3 reconciliation.

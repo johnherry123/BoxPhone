@@ -19,7 +19,7 @@ using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using BoxPhone.Server.Hubs;
-using BoxPhone.Server.Persistence;
+using BoxPhone.Infrastructure.Persistence;
 using BoxPhone.Server.Services;
 
 namespace BoxPhone.Server.Orders;

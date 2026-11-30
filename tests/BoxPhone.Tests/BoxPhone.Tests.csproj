@@ -23,6 +23,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\BoxPhone.Shared\BoxPhone.Shared.csproj" />
+    <ProjectReference Include="..\..\src\BoxPhone.Infrastructure\BoxPhone.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\BoxPhone.Android\BoxPhone.Android.csproj" />
     <ProjectReference Include="..\..\src\BoxPhone.Networking\BoxPhone.Networking.csproj" />
     <ProjectReference Include="..\..\src\BoxPhone.Runtime\BoxPhone.Runtime.csproj" />

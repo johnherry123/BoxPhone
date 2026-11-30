@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/BoxPhone.Infrastructure/BoxPhone.Infrastructure.csproj" />
     <Project Path="src/BoxPhone.Networking/BoxPhone.Networking.csproj" />
     <Project Path="src/BoxPhone.Runtime/BoxPhone.Runtime.csproj" />
     <Project Path="src/BoxPhone.Server/BoxPhone.Server.csproj" />

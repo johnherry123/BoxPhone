@@ -15,7 +15,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
-using BoxPhone.Server.Persistence;
+using BoxPhone.Infrastructure.Persistence;
 
 namespace BoxPhone.Server.Services;
 

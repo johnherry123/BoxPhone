@@ -1,9 +1,9 @@
 // ===========================================================================
-// BoxPhone.Server.Persistence.Entities — ShareLinkEntity
+// BoxPhone.Infrastructure.Persistence.Entities — ShareLinkEntity
 // Persistent customer-specific WebRTC viewing/control link with strict device
 // isolation (customer ONLY sees assigned serials, 0 proxy/system settings).
 // ===========================================================================
-namespace BoxPhone.Server.Persistence.Entities;
+namespace BoxPhone.Infrastructure.Persistence.Entities;
 
 public sealed class ShareLinkEntity
 {

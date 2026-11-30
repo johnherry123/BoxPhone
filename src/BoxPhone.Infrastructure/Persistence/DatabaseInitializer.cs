@@ -2,14 +2,14 @@
 // BoxPhone.Server - Database creation + non-destructive migrations + seed
 // ===========================================================================
 using Microsoft.EntityFrameworkCore;
-using BoxPhone.Server.Persistence.Entities;
-using BoxPhone.Server.SessionReset;
+using Microsoft.Extensions.DependencyInjection;
+using BoxPhone.Infrastructure.Persistence.Entities;
 
-namespace BoxPhone.Server.Persistence;
+namespace BoxPhone.Infrastructure.Persistence;
 
 public static class DatabaseInitializer
 {
-    public static void Initialize(IServiceProvider services)
+    public static void Initialize(IServiceProvider services, string defaultApprovedTemplateId, string fullReinstallTemplateId)
     {
         using var scope = services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<BoxPhoneDbContext>();
@@ -96,12 +96,12 @@ public static class DatabaseInitializer
             db.Database.ExecuteSqlRaw(sql);
         }
 
-        var defaultTpl = db.ApprovedProfileTemplates.Find(DeviceSessionResetOrchestrator.DefaultApprovedTemplateId);
+        var defaultTpl = db.ApprovedProfileTemplates.Find(defaultApprovedTemplateId);
         if (defaultTpl is null)
         {
             db.ApprovedProfileTemplates.Add(new ApprovedProfileTemplateEntity
             {
-                Id                          = DeviceSessionResetOrchestrator.DefaultApprovedTemplateId,
+                Id                          = defaultApprovedTemplateId,
                 Name                        = "Shopee VN — Gỡ & Cài mới lại APK (Chuẩn CH Play · Chống F00)",
                 IsApproved                  = true,
                 TargetPackagesCsv           = "com.shopee.vn",
@@ -122,12 +122,12 @@ public static class DatabaseInitializer
             defaultTpl.ForceReinstallApks = true;
         }
 
-        var reinstallTpl = db.ApprovedProfileTemplates.Find(DeviceSessionResetOrchestrator.FullReinstallTemplateId);
+        var reinstallTpl = db.ApprovedProfileTemplates.Find(fullReinstallTemplateId);
         if (reinstallTpl is null)
         {
             db.ApprovedProfileTemplates.Add(new ApprovedProfileTemplateEntity
             {
-                Id                          = DeviceSessionResetOrchestrator.FullReinstallTemplateId,
+                Id                          = fullReinstallTemplateId,
                 Name                        = "Shopee VN — Gỡ & Cài mới lại APK (Chuẩn B5)",
                 IsApproved                  = true,
                 TargetPackagesCsv           = "com.shopee.vn",

@@ -3,7 +3,8 @@
 // ===========================================================================
 using Serilog;
 using BoxPhone.Server.Hosting;
-using BoxPhone.Server.Persistence;
+using BoxPhone.Infrastructure.Persistence;
+using BoxPhone.Server.SessionReset;
 
 Log.Logger = new LoggerConfiguration()
     .WriteTo.Console()
@@ -34,7 +35,10 @@ try
     app.MapBoxPhoneEndpoints();
 
     // Ensure DB + WAL on startup, plus non-destructive column migrations for existing boxphone.db
-    DatabaseInitializer.Initialize(app.Services);
+    DatabaseInitializer.Initialize(
+        app.Services,
+        DeviceSessionResetOrchestrator.DefaultApprovedTemplateId,
+        DeviceSessionResetOrchestrator.FullReinstallTemplateId);
 
     Log.Information("BoxPhone Server starting — Phase 5 Production.");
     await app.RunAsync();

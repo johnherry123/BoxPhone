@@ -1,13 +1,13 @@
 // ===========================================================================
-// BoxPhone.Server.Persistence — EF Core DbContext + Entities
+// BoxPhone.Infrastructure.Persistence — EF Core DbContext + Entities
 // SQLite WAL mode — applied on EVERY connection open via interceptor
 // ===========================================================================
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using System.Data.Common;
-using BoxPhone.Server.Persistence.Entities;
+using BoxPhone.Infrastructure.Persistence.Entities;
 
-namespace BoxPhone.Server.Persistence;
+namespace BoxPhone.Infrastructure.Persistence;
 
 // ---------------------------------------------------------------------------
 // WAL interceptor — fires on every new connection (EF Core 10)

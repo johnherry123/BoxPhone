@@ -26,8 +26,8 @@ using Microsoft.Extensions.DependencyInjection;
 using BoxPhone.Networking.KillSwitch;
 using BoxPhone.Networking.Upstream;
 using BoxPhone.Runtime.StateMachine;
-using BoxPhone.Server.Persistence;
-using BoxPhone.Server.Persistence.Entities;
+using BoxPhone.Infrastructure.Persistence;
+using BoxPhone.Infrastructure.Persistence.Entities;
 using BoxPhone.Server.Services;
 using BoxPhone.Tests.Helpers;
 

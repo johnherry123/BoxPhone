@@ -20,7 +20,7 @@ public static class DeviceEndpoints
 
         // GET /api/devices/profiles — Lấy tên gợi nhớ, model & cấu hình mạng lưu trong DB
         grp.MapGet("/profiles", async (
-            BoxPhone.Server.Persistence.BoxPhoneDbContext db,
+            BoxPhone.Infrastructure.Persistence.BoxPhoneDbContext db,
             BoxPhone.Networking.KillSwitch.HardKillSwitch killSwitch,
             CancellationToken ct) =>
         {
@@ -111,13 +111,13 @@ public static class DeviceEndpoints
         grp.MapPut("/{serial}/rename", async (
             string serial,
             [FromBody] RenameDeviceRequest req,
-            BoxPhone.Server.Persistence.BoxPhoneDbContext db,
+            BoxPhone.Infrastructure.Persistence.BoxPhoneDbContext db,
             CancellationToken ct) =>
         {
             var dev = await db.Devices.FindAsync([serial], ct);
             if (dev is null)
             {
-                dev = new BoxPhone.Server.Persistence.Entities.DeviceEntity
+                dev = new BoxPhone.Infrastructure.Persistence.Entities.DeviceEntity
                 {
                     Serial      = serial,
                     DisplayName = req.DisplayName?.Trim(),
@@ -173,12 +173,12 @@ public static class DeviceEndpoints
             string serial,
             int page,
             int pageSize,
-            Microsoft.EntityFrameworkCore.DbContextOptions<BoxPhone.Server.Persistence.BoxPhoneDbContext> dbOpts,
+            Microsoft.EntityFrameworkCore.DbContextOptions<BoxPhone.Infrastructure.Persistence.BoxPhoneDbContext> dbOpts,
             CancellationToken ct) =>
         {
             if (page < 1) page = 1;
             if (pageSize is < 1 or > 200) pageSize = 50;
-            await using var db = new BoxPhone.Server.Persistence.BoxPhoneDbContext(dbOpts);
+            await using var db = new BoxPhone.Infrastructure.Persistence.BoxPhoneDbContext(dbOpts);
             var total = await db.IpHistory.CountAsync(h => h.DeviceSerial == serial, ct);
             var rows  = await db.IpHistory.AsNoTracking()
                 .Where(h => h.DeviceSerial == serial)
@@ -281,7 +281,7 @@ public static class DeviceEndpoints
         // POST /api/devices/{serial}/unassign-proxy — Detach proxy from device & engage Kill-Switch
         grp.MapPost("/{serial}/unassign-proxy", async (
             string serial,
-            BoxPhone.Server.Persistence.BoxPhoneDbContext db,
+            BoxPhone.Infrastructure.Persistence.BoxPhoneDbContext db,
             BoxPhone.Networking.KillSwitch.HardKillSwitch killSwitch,
             DeviceActorSupervisor supervisor,
             CancellationToken ct) =>

@@ -26,8 +26,8 @@ using System.Security.Cryptography;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using BoxPhone.Server.Orders;
-using BoxPhone.Server.Persistence;
-using BoxPhone.Server.Persistence.Entities;
+using BoxPhone.Infrastructure.Persistence;
+using BoxPhone.Infrastructure.Persistence.Entities;
 using BoxPhone.Server.Services;
 
 namespace BoxPhone.Server.Api;

@@ -20,8 +20,8 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using BoxPhone.Server.Persistence;
-using BoxPhone.Server.Persistence.Entities;
+using BoxPhone.Infrastructure.Persistence;
+using BoxPhone.Infrastructure.Persistence.Entities;
 using BoxPhone.Server.Services;
 using BoxPhone.Android.Commands;
 

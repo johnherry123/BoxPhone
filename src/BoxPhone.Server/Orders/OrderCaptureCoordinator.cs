@@ -16,8 +16,8 @@ using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using BoxPhone.Server.Hubs;
-using BoxPhone.Server.Persistence;
-using BoxPhone.Server.Persistence.Entities;
+using BoxPhone.Infrastructure.Persistence;
+using BoxPhone.Infrastructure.Persistence.Entities;
 using BoxPhone.Server.Services;
 using BoxPhone.Server.SessionReset;
 

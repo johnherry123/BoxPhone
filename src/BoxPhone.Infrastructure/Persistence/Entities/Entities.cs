@@ -1,7 +1,7 @@
 // ===========================================================================
-// BoxPhone.Server.Persistence.Entities
+// BoxPhone.Infrastructure.Persistence.Entities
 // ===========================================================================
-namespace BoxPhone.Server.Persistence.Entities;
+namespace BoxPhone.Infrastructure.Persistence.Entities;
 
 public sealed class DeviceEntity
 {

@@ -1,5 +1,5 @@
 using System.Text.Json;
-using BoxPhone.Server.Persistence.Entities;
+using BoxPhone.Infrastructure.Persistence.Entities;
 
 namespace BoxPhone.Server.Orders;
 

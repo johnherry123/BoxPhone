@@ -2,8 +2,8 @@
 // BoxPhone.Tests.Server — BoxPhoneDbContext CRUD Tests
 // Uses SQLite in-memory (:memory:) to avoid file I/O
 // ===========================================================================
-using BoxPhone.Server.Persistence;
-using BoxPhone.Server.Persistence.Entities;
+using BoxPhone.Infrastructure.Persistence;
+using BoxPhone.Infrastructure.Persistence.Entities;
 using Microsoft.EntityFrameworkCore;
 
 namespace BoxPhone.Tests.Server;

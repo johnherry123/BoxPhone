@@ -5,7 +5,7 @@ using System.Collections.Concurrent;
 using System.Net.Sockets;
 using Microsoft.EntityFrameworkCore;
 using BoxPhone.Networking.Upstream;
-using BoxPhone.Server.Persistence;
+using BoxPhone.Infrastructure.Persistence;
 
 namespace BoxPhone.Server.Services;
 
