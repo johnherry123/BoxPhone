@@ -34,6 +34,12 @@ public sealed class DeviceFleetManager : IHostedService, IAsyncDisposable
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte>
         _connecting = new(StringComparer.OrdinalIgnoreCase);
 
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte>
+        _disconnecting = new(StringComparer.OrdinalIgnoreCase);
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim>
+        _serialLocks = new(StringComparer.OrdinalIgnoreCase);
+
     private CancellationTokenSource? _cts;
     private Task?                    _watchTask;
     private readonly BoxPhone.Runtime.Workflow.IWorkflowRunner? _workflowRunner;
@@ -110,10 +116,13 @@ public sealed class DeviceFleetManager : IHostedService, IAsyncDisposable
                 }
 
                 // Removed devices (unplugged)
-                foreach (string serial in knownSerials.Except(currentSet))
+                foreach (string serial in knownSerials.Except(currentSet, StringComparer.OrdinalIgnoreCase))
                 {
-                    _log.LogInformation("[Fleet] Device unplugged: {Serial}", serial);
-                    _ = Task.Run(() => OnDeviceDisconnectedAsync(serial), ct);
+                    if (_disconnecting.TryAdd(serial, 0))
+                    {
+                        _log.LogInformation("[Fleet] Device unplugged: {Serial}", serial);
+                        _ = Task.Run(() => OnDeviceDisconnectedAsync(serial), CancellationToken.None);
+                    }
                 }
 
                 knownSerials.Clear();
@@ -134,45 +143,87 @@ public sealed class DeviceFleetManager : IHostedService, IAsyncDisposable
         }
     }
 
+    private SemaphoreSlim GetSerialLock(string serial)
+        => _serialLocks.GetOrAdd(serial, _ => new SemaphoreSlim(1, 1));
+
     private async Task OnDeviceConnectedAsync(string serial, CancellationToken ct)
     {
+        bool backoffAfterError = false;
+        var  serialLock        = GetSerialLock(serial);
+        bool acquired          = false;
+
         try
         {
+            await serialLock.WaitAsync(ct);
+            acquired = true;
+
+            if (_actors.ContainsKey(serial))
+                return;
+
             // Build transport, proxy, and actor
             var transport = await _transportFactory.CreateAsync(serial, ct);
-            var proxy     = _proxyFactory.Create(serial);
-
-            var actorLogger = _loggerFactory.CreateLogger<DeviceActor>();
-
-            var actor = new DeviceActor(
-                actorLogger,
-                transport.Descriptor,
-                transport,  // IHardwareInputSink (DeviceTransportAdapter implements both)
-                transport,  // IVideoFrameSource
-                proxy,
-                _killSwitch,
-                _auditor);
-
-            if (_actors.TryAdd(serial, actor))
+            DeviceActor? actor = null;
+            try
             {
-                _transports[serial] = transport;
-                actor.AttachWorkflowRunner(_workflowRunner);
-                _supervisor.Register(actor);
-                actor.Start(ct);
-                actor.MarkBootstrapped();
-                _log.LogInformation("[Fleet] Actor started and Idle for {Serial}.", serial);
+                if (ct.IsCancellationRequested)
+                {
+                    await transport.DisposeAsync();
+                    return;
+                }
+
+                var proxy       = _proxyFactory.Create(serial);
+                var actorLogger = _loggerFactory.CreateLogger<DeviceActor>();
+
+                actor = new DeviceActor(
+                    actorLogger,
+                    transport.Descriptor,
+                    transport,  // IHardwareInputSink (DeviceTransportAdapter implements both)
+                    transport,  // IVideoFrameSource
+                    proxy,
+                    _killSwitch,
+                    _auditor);
+
+                if (_actors.TryAdd(serial, actor))
+                {
+                    _transports[serial] = transport;
+                    actor.AttachWorkflowRunner(_workflowRunner);
+                    _supervisor.Register(actor);
+                    actor.Start(ct);
+                    actor.MarkBootstrapped();
+                    _log.LogInformation("[Fleet] Actor started and Idle for {Serial}.", serial);
+                }
+                else
+                {
+                    await actor.DisposeAsync();
+                    await transport.DisposeAsync();
+                }
             }
-            else
+            catch
             {
-                await actor.DisposeAsync();
-                await transport.DisposeAsync();
+                if (actor is not null && !_actors.ContainsKey(serial))
+                    try { await actor.DisposeAsync(); } catch { }
+                if (!_transports.ContainsKey(serial))
+                    try { await transport.DisposeAsync(); } catch { }
+                throw;
             }
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex)
         {
             _log.LogError(ex, "[Fleet] Failed to start actor for {Serial}.", serial);
-            try { await Task.Delay(1_500, ct); } catch { }
+            backoffAfterError = true;
         }
+        finally
+        {
+            if (acquired) serialLock.Release();
+        }
+
+        try
+        {
+            if (backoffAfterError && !ct.IsCancellationRequested)
+                await Task.Delay(1_500, ct);
+        }
+        catch (OperationCanceledException) { }
         finally
         {
             _connecting.TryRemove(serial, out _);
@@ -181,17 +232,27 @@ public sealed class DeviceFleetManager : IHostedService, IAsyncDisposable
 
     private async Task OnDeviceDisconnectedAsync(string serial)
     {
-        if (_actors.TryRemove(serial, out var actor))
+        var serialLock = GetSerialLock(serial);
+        await serialLock.WaitAsync(CancellationToken.None);
+        try
         {
-            await _supervisor.UnregisterAsync(serial);
-            await actor.DisposeAsync();
-            _log.LogInformation("[Fleet] Actor disposed for {Serial}.", serial);
-        }
+            if (_actors.TryRemove(serial, out var actor))
+            {
+                await _supervisor.UnregisterAsync(serial);
+                await actor.DisposeAsync();
+                _log.LogInformation("[Fleet] Actor disposed for {Serial}.", serial);
+            }
 
-        if (_transports.TryRemove(serial, out var transport))
+            if (_transports.TryRemove(serial, out var transport))
+            {
+                try { await transport.DisposeAsync(); }
+                catch (Exception ex) { _log.LogWarning(ex, "[Fleet] Transport dispose warning for {Serial}.", serial); }
+            }
+        }
+        finally
         {
-            try { await transport.DisposeAsync(); }
-            catch (Exception ex) { _log.LogWarning(ex, "[Fleet] Transport dispose warning for {Serial}.", serial); }
+            _disconnecting.TryRemove(serial, out _);
+            serialLock.Release();
         }
     }
 

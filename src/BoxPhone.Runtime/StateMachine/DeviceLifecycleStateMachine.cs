@@ -14,6 +14,7 @@ public sealed class DeviceLifecycleStateMachine
     private readonly StateMachine<DeviceLifecycleState, DeviceLifecycleTrigger> _sm;
     private readonly ILogger                                                      _log;
     private readonly string                                                       _serial;
+    private readonly Lock                                                         _smLock = new();
 
     // Triggers
     public enum DeviceLifecycleTrigger
@@ -36,7 +37,10 @@ public sealed class DeviceLifecycleStateMachine
         RestartRequested
     }
 
-    public DeviceLifecycleState State => _sm.State;
+    public DeviceLifecycleState State
+    {
+        get { lock (_smLock) return _sm.State; }
+    }
 
     // Events
     public event Action<DeviceLifecycleState, DeviceLifecycleTrigger>? OnTransition;
@@ -63,11 +67,13 @@ public sealed class DeviceLifecycleStateMachine
     private void ConfigureTransitions()
     {
         _sm.Configure(DeviceLifecycleState.Offline)
-           .Permit(DeviceLifecycleTrigger.Connected, DeviceLifecycleState.Bootstrapping);
+           .Permit(DeviceLifecycleTrigger.Connected,         DeviceLifecycleState.Bootstrapping)
+           .Permit(DeviceLifecycleTrigger.ShutdownRequested, DeviceLifecycleState.ShuttingDown);
 
         _sm.Configure(DeviceLifecycleState.Bootstrapping)
            .Permit(DeviceLifecycleTrigger.BootstrapCompleted, DeviceLifecycleState.Idle)
-           .Permit(DeviceLifecycleTrigger.FaultDetected,      DeviceLifecycleState.Faulted);
+           .Permit(DeviceLifecycleTrigger.FaultDetected,      DeviceLifecycleState.Faulted)
+           .Permit(DeviceLifecycleTrigger.ShutdownRequested,  DeviceLifecycleState.ShuttingDown);
 
         _sm.Configure(DeviceLifecycleState.Idle)
            .Permit(DeviceLifecycleTrigger.WorkflowStarted,       DeviceLifecycleState.RunningWorkflow)
@@ -96,8 +102,9 @@ public sealed class DeviceLifecycleStateMachine
         _sm.Configure(DeviceLifecycleState.WaitingForIpRotation)
            .Permit(DeviceLifecycleTrigger.IpRotationCompleted,   DeviceLifecycleState.Idle)
            .Permit(DeviceLifecycleTrigger.IpRotationFailed,      DeviceLifecycleState.Faulted)
+           .Permit(DeviceLifecycleTrigger.FaultDetected,         DeviceLifecycleState.Faulted)
            .Permit(DeviceLifecycleTrigger.SessionResetStarted,   DeviceLifecycleState.ResettingSession)
-           .Permit(DeviceLifecycleTrigger.ShutdownRequested,      DeviceLifecycleState.ShuttingDown);
+           .Permit(DeviceLifecycleTrigger.ShutdownRequested,     DeviceLifecycleState.ShuttingDown);
 
         _sm.Configure(DeviceLifecycleState.ResettingSession)
            .Permit(DeviceLifecycleTrigger.SessionResetCompleted, DeviceLifecycleState.Ready)
@@ -123,14 +130,20 @@ public sealed class DeviceLifecycleStateMachine
 
     public void Fire(DeviceLifecycleTrigger trigger)
     {
-        try { _sm.Fire(trigger); }
-        catch (InvalidOperationException ex)
+        lock (_smLock)
         {
-            _log.LogWarning("[{S}] Invalid FSM trigger {T} in state {S2}: {E}",
-                             _serial, trigger, _sm.State, ex.Message);
+            try { _sm.Fire(trigger); }
+            catch (InvalidOperationException ex)
+            {
+                _log.LogWarning("[{S}] Invalid FSM trigger {T} in state {S2}: {E}",
+                                 _serial, trigger, _sm.State, ex.Message);
+            }
         }
     }
 
-    public bool CanFire(DeviceLifecycleTrigger trigger) => _sm.CanFire(trigger);
+    public bool CanFire(DeviceLifecycleTrigger trigger)
+    {
+        lock (_smLock) return _sm.CanFire(trigger);
+    }
 }
 

@@ -12,7 +12,7 @@ public sealed record UiNode(
 {
     public int  Width   => Right - Left;
     public int  Height  => Bottom - Top;
-    public int  Area    => Math.Max(0, Width) * Math.Max(0, Height);
+    public long Area    => (long)Math.Max(0, Width) * Math.Max(0, Height);
     public bool HasArea => Width > 0 && Height > 0;
 }
 
@@ -65,6 +65,7 @@ public static partial class UiDump
 
         bool byId = query.StartsWith("id:", StringComparison.OrdinalIgnoreCase);
         string q  = byId ? query[3..].Trim() : query;
+        if (byId && string.IsNullOrEmpty(q)) return null;
 
         bool OnScreen(UiNode n) =>
             n.HasArea &&

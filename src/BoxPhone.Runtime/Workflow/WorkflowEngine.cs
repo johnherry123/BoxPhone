@@ -87,11 +87,16 @@ public sealed partial class WorkflowEngine : IWorkflowRunner
 
             _log?.LogDebug("[{S}] workflow step {I}/{N}: {Op} {Label}", serial, i, def.Steps.Count, step.Op, step.Label);
 
+            // Safety invariant: Kill-Switch MUST fail the run even when step.Optional is true.
+            if (!WorkflowOps.IsPassive(step.Op))
+            {
+                try { await EnsureNetworkAsync(ctx, ct); }
+                catch (OperationCanceledException) { throw; }
+                catch (WorkflowStepException ex) { return WorkflowRunResult.Fail(i, ex.Message, done); }
+            }
+
             try
             {
-                if (!WorkflowOps.IsPassive(step.Op))
-                    await EnsureNetworkAsync(ctx, ct);
-
                 using var pin = !step.Idempotent
                     ? _ops.PinProxyForCriticalSection(ctx.Serial)
                     : NullPinLease.Instance;
@@ -180,10 +185,29 @@ public sealed partial class WorkflowEngine : IWorkflowRunner
                 break;
 
             case WorkflowOps.Key:
+            {
                 await _ops.InjectKeyAsync(ctx.Serial, new HardwareKey((AndroidKeyCode)s.Code!.Value, KeyAction.Down), ct);
-                await _delay(TimeSpan.FromMilliseconds(s.Fast ? 20 : 45), ct);
-                await _ops.InjectKeyAsync(ctx.Serial, new HardwareKey((AndroidKeyCode)s.Code!.Value, KeyAction.Up), ct);
+                bool released = false;
+                try
+                {
+                    await _delay(TimeSpan.FromMilliseconds(s.Fast ? 20 : 45), ct);
+                    await _ops.InjectKeyAsync(ctx.Serial, new HardwareKey((AndroidKeyCode)s.Code!.Value, KeyAction.Up), ct);
+                    released = true;
+                }
+                finally
+                {
+                    if (!released)
+                    {
+                        using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                        try
+                        {
+                            await _ops.InjectKeyAsync(ctx.Serial, new HardwareKey((AndroidKeyCode)s.Code!.Value, KeyAction.Up), cleanupCts.Token);
+                        }
+                        catch { /* best-effort key release */ }
+                    }
+                }
                 break;
+            }
 
             case WorkflowOps.WaitText:
                 await WaitForNodeAsync(ctx, s.Text!, contains: true, s.TimeoutMs ?? 10_000, ct);
@@ -290,11 +314,28 @@ public sealed partial class WorkflowEngine : IWorkflowRunner
         };
 
         await _ops.InjectTouchAsync(ctx.Serial, down, ct);
-        TimeSpan hold = fast
-            ? TimeSpan.FromMilliseconds(Random.Shared.Next(25, 46))
-            : ctx.Humanizer.GenerateTouchHoldDuration();
-        await _delay(hold, ct);
-        await _ops.InjectTouchAsync(ctx.Serial, down with { PressureRaw = 0, Phase = TouchPhase.End }, ct);
+        bool released = false;
+        try
+        {
+            TimeSpan hold = fast
+                ? TimeSpan.FromMilliseconds(Random.Shared.Next(25, 46))
+                : ctx.Humanizer.GenerateTouchHoldDuration();
+            await _delay(hold, ct);
+            await _ops.InjectTouchAsync(ctx.Serial, down with { PressureRaw = 0, Phase = TouchPhase.End }, ct);
+            released = true;
+        }
+        finally
+        {
+            if (!released)
+            {
+                using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                try
+                {
+                    await _ops.InjectTouchAsync(ctx.Serial, down with { PressureRaw = 0, Phase = TouchPhase.End }, cleanupCts.Token);
+                }
+                catch { /* best-effort touch release */ }
+            }
+        }
     }
 
     private async Task SwipeAsync(RunContext ctx, WorkflowStep s, CancellationToken ct)
@@ -306,14 +347,32 @@ public sealed partial class WorkflowEngine : IWorkflowRunner
             ? LinearSwipe(from, to)
             : ctx.Humanizer.SampleSwipeSequence(from, to, SwipeProfile.Default);
 
-        foreach (var (touch, delay) in path)
+        HardwareTouch? activeTouch = null;
+        try
         {
-            if (delay > TimeSpan.Zero) await _delay(delay, ct);
-            await _ops.InjectTouchAsync(ctx.Serial, touch with
+            foreach (var (touch, delay) in path)
             {
-                NormX = Math.Clamp(touch.NormX, 0f, 1f),
-                NormY = Math.Clamp(touch.NormY, 0f, 1f)
-            }, ct);
+                if (delay > TimeSpan.Zero) await _delay(delay, ct);
+                var normalized = touch with
+                {
+                    NormX = Math.Clamp(touch.NormX, 0f, 1f),
+                    NormY = Math.Clamp(touch.NormY, 0f, 1f)
+                };
+                await _ops.InjectTouchAsync(ctx.Serial, normalized, ct);
+                activeTouch = normalized.Phase == TouchPhase.End ? null : normalized;
+            }
+        }
+        finally
+        {
+            if (activeTouch is { } dangling)
+            {
+                using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                try
+                {
+                    await _ops.InjectTouchAsync(ctx.Serial, dangling with { PressureRaw = 0, Phase = TouchPhase.End }, cleanupCts.Token);
+                }
+                catch { /* best-effort touch release */ }
+            }
         }
     }
 
@@ -420,6 +479,20 @@ public sealed partial class WorkflowEngine : IWorkflowRunner
         s.Kind      = Sub(s.Kind, ctx);
         s.UntilText = Sub(s.UntilText, ctx);
         s.Label     = Sub(s.Label, ctx);
+
+        // Re-validate substituted parameters to prevent shell injection via {{var}} in Package or invalid Time
+        if ((s.Op == WorkflowOps.OpenApp || s.Op == WorkflowOps.ForceStop) &&
+            !WorkflowParser.IsValidPackageName(s.Package))
+        {
+            throw new WorkflowStepException($"Package '{s.Package}' sau khi thế biến không hợp lệ.");
+        }
+
+        if (s.Op == WorkflowOps.WaitUntil &&
+            !WorkflowTime.TryParseGmt7(s.Time, DateTimeOffset.UtcNow, out _))
+        {
+            throw new WorkflowStepException($"wait_until time '{s.Time}' sau khi thế biến không hợp lệ.");
+        }
+
         return s;
     }
 

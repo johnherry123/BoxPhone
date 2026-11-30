@@ -12,8 +12,17 @@ public static partial class WorkflowParser
         AllowTrailingCommas         = true,
     };
 
-    [GeneratedRegex(@"^[A-Za-z0-9_.]+$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$", RegexOptions.CultureInvariant)]
     private static partial Regex PackageRegex();
+
+    [GeneratedRegex(@"\{\{\s*[A-Za-z0-9_]+\s*\}\}", RegexOptions.CultureInvariant)]
+    private static partial Regex VarPlaceholderRegex();
+
+    public static bool IsValidPackageName(string? package) =>
+        !string.IsNullOrWhiteSpace(package) && PackageRegex().IsMatch(package);
+
+    private static bool ContainsVarTemplate(string? value) =>
+        !string.IsNullOrEmpty(value) && VarPlaceholderRegex().IsMatch(value);
 
     public static (WorkflowDefinition? Definition, IReadOnlyList<string> Errors) Parse(string? json)
     {
@@ -53,7 +62,7 @@ public static partial class WorkflowParser
         {
             case WorkflowOps.OpenApp:
             case WorkflowOps.ForceStop:
-                if (string.IsNullOrWhiteSpace(s.Package) || !PackageRegex().IsMatch(s.Package))
+                if (string.IsNullOrWhiteSpace(s.Package) || (!ContainsVarTemplate(s.Package) && !IsValidPackageName(s.Package)))
                     errors.Add($"{at}: 'package' must be an Android package id (letters, digits, '.', '_').");
                 break;
             case WorkflowOps.Wait:
@@ -82,7 +91,7 @@ public static partial class WorkflowParser
                 if (s.Code is null or < 0 or > 400) errors.Add($"{at}: 'code' must be an Android keycode (0..400).");
                 break;
             case WorkflowOps.WaitUntil:
-                if (WorkflowTime.TryParseGmt7(s.Time, DateTimeOffset.UtcNow, out _) == false)
+                if (string.IsNullOrWhiteSpace(s.Time) || (!ContainsVarTemplate(s.Time) && !WorkflowTime.TryParseGmt7(s.Time, DateTimeOffset.UtcNow, out _)))
                     errors.Add($"{at}: 'time' must be 'yyyy-MM-ddTHH:mm:ss[.fff]' or 'HH:mm:ss' (GMT+7).");
                 break;
         }

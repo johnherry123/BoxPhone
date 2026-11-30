@@ -27,6 +27,7 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
     // Optional: IpAuditorService — null means skip audit step (backward-compat with tests)
     private readonly IIpAuditor?                     _auditor;
 
+    private readonly Lock                              _stateLock = new();
     private readonly Channel<ActorMessage>           _mailbox;
     private readonly BehaviorSubject<DeviceLifecycleState> _stateSubject;
     private CancellationTokenSource?                 _cts;
@@ -106,18 +107,37 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
         _stateSubject = new BehaviorSubject<DeviceLifecycleState>(DeviceLifecycleState.Offline);
 
         // Sync FSM state với BehaviorSubject
-        _fsm.OnTransition += (state, _) => _stateSubject.OnNext(state);
+        _fsm.OnTransition += (state, _) =>
+        {
+            if (Volatile.Read(ref _disposed) == 0)
+            {
+                try { _stateSubject.OnNext(state); }
+                catch (ObjectDisposedException) { }
+            }
+        };
 
-        // Circuit breaker trip → fire SignalR alert
+        // Circuit breaker trip → dừng runner + fire SignalR alert safely
         _circuitBreaker.OnTripped += (serial, reason) =>
         {
-            if (_fsm.CanFire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.CaptchaDetected))
-                _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.CaptchaDetected);
-            else if (_fsm.CanFire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.FaultDetected))
-                _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.FaultDetected);
-            var alert = new DeviceAlert(serial, AlertType.CircuitBreakerTripped,
-                                        reason, null, DateTimeOffset.UtcNow);
-            OnAlert?.Invoke(alert);
+            lock (_stateLock)
+            {
+                CancelRunnerLocked();
+                if (_fsm.CanFire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.CaptchaDetected))
+                    _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.CaptchaDetected);
+                else if (_fsm.CanFire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.FaultDetected))
+                    _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.FaultDetected);
+            }
+            var handler = OnAlert;
+            if (handler is not null)
+            {
+                var alert = new DeviceAlert(serial, AlertType.CircuitBreakerTripped,
+                                            reason, null, DateTimeOffset.UtcNow);
+                _ = Task.Run(async () =>
+                {
+                    try { await handler(alert); }
+                    catch (Exception ex) { _log.LogWarning(ex, "[{S}] OnAlert handler failed.", Serial); }
+                });
+            }
         };
     }
 
@@ -137,6 +157,14 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
     /// </summary>
     public void MarkBootstrapped()
     {
+        lock (_stateLock)
+        {
+            MarkBootstrappedLocked();
+        }
+    }
+
+    private void MarkBootstrappedLocked()
+    {
         if (_fsm.State == DeviceLifecycleState.Offline)
         {
             _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.Connected);
@@ -151,6 +179,15 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
     public ValueTask PauseWorkflowAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
+        lock (_stateLock)
+        {
+            PauseWorkflowForRotationLocked();
+        }
+        return ValueTask.CompletedTask;
+    }
+
+    private void PauseWorkflowForRotationLocked()
+    {
         _pausedWorkflowId = _fsm.State == DeviceLifecycleState.RunningWorkflow
             ? _activeWorkflowId
             : string.Empty;
@@ -161,7 +198,7 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
             _pausedWorkflowJson = _activeWorkflowJson;
             _pausedStep         = _workflowStepIndex;
         }
-        CancelRunner();
+        CancelRunnerLocked();
 
         if (_fsm.CanFire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationTriggered))
         {
@@ -170,7 +207,6 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
 
         _log.LogInformation("[{S}] Actor paused for IP rotation (state={State}, pausedWorkflow='{Wf}').",
             Serial, _fsm.State, _pausedWorkflowId);
-        return ValueTask.CompletedTask;
     }
 
     /// <summary>
@@ -180,35 +216,39 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
     /// </summary>
     public void CompleteExternalIpRotation(bool success, string newIp, int latencyMs)
     {
-        if (success)
+        lock (_stateLock)
         {
-            _currentProxyIp   = newIp ?? string.Empty;
-            _currentLatencyMs = latencyMs;
-
-            if (_fsm.State == DeviceLifecycleState.WaitingForIpRotation)
-                _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationCompleted);
-
-            if (!string.IsNullOrEmpty(_pausedWorkflowId) && _circuitBreaker.CanExecute())
+            if (success)
             {
-                _activeWorkflowId = _pausedWorkflowId;
-                _pausedWorkflowId = string.Empty;
-                if (_fsm.State == DeviceLifecycleState.Idle)
+                _currentProxyIp   = newIp ?? string.Empty;
+                _currentLatencyMs = latencyMs;
+
+                if (_fsm.State == DeviceLifecycleState.WaitingForIpRotation)
+                    _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationCompleted);
+
+                if (!string.IsNullOrEmpty(_pausedWorkflowId) && _circuitBreaker.CanExecute())
                 {
-                    _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.WorkflowStarted);
-                    _activeWorkflowJson = _pausedWorkflowJson;
-                    StartRunner(_pausedStep, resumed: true);
+                    _activeWorkflowId = _pausedWorkflowId;
+                    _pausedWorkflowId = string.Empty;
+                    if (_fsm.CanFire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.WorkflowStarted))
+                    {
+                        _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.WorkflowStarted);
+                        _activeWorkflowJson = _pausedWorkflowJson;
+                        _pausedWorkflowJson = string.Empty;
+                        StartRunnerLocked(_pausedStep, resumed: true);
+                    }
                 }
             }
-        }
-        else
-        {
-            _currentProxyIp   = string.Empty;
-            _currentLatencyMs = 0;
-            _pausedWorkflowId = string.Empty;
-            _pausedWorkflowJson = string.Empty;
+            else
+            {
+                _currentProxyIp     = string.Empty;
+                _currentLatencyMs   = 0;
+                _pausedWorkflowId   = string.Empty;
+                _pausedWorkflowJson = string.Empty;
 
-            if (_fsm.State == DeviceLifecycleState.WaitingForIpRotation)
-                _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationFailed);
+                if (_fsm.State == DeviceLifecycleState.WaitingForIpRotation)
+                    _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationFailed);
+            }
         }
     }
 
@@ -219,20 +259,23 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
     public ValueTask BeginSessionResetAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        CancelRunner();
-        _activeWorkflowId  = string.Empty;
-        _pausedWorkflowId  = string.Empty;
-        _activeWorkflowJson = string.Empty;
-        _pausedWorkflowJson = string.Empty;
-        _workflowStepIndex = 0;
+        lock (_stateLock)
+        {
+            CancelRunnerLocked();
+            _activeWorkflowId   = string.Empty;
+            _pausedWorkflowId   = string.Empty;
+            _activeWorkflowJson = string.Empty;
+            _pausedWorkflowJson = string.Empty;
+            _workflowStepIndex  = 0;
 
-        if (_fsm.State == DeviceLifecycleState.Offline)
-            MarkBootstrapped();
+            if (_fsm.State == DeviceLifecycleState.Offline)
+                MarkBootstrappedLocked();
 
-        if (_fsm.CanFire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.SessionResetStarted))
-            _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.SessionResetStarted);
+            if (_fsm.CanFire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.SessionResetStarted))
+                _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.SessionResetStarted);
 
-        _log.LogInformation("[{S}] Session reset started (state={State}).", Serial, _fsm.State);
+            _log.LogInformation("[{S}] Session reset started (state={State}).", Serial, _fsm.State);
+        }
         return ValueTask.CompletedTask;
     }
 
@@ -243,21 +286,26 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
     public void CompleteSessionReset(bool success, string verifiedNewIp, int latencyMs)
     {
         if (success)
-        {
-            _currentProxyIp   = verifiedNewIp ?? string.Empty;
-            _currentLatencyMs = latencyMs;
             _circuitBreaker.Reset();
-            if (_fsm.CanFire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.SessionResetCompleted))
-                _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.SessionResetCompleted);
-        }
-        else
+
+        lock (_stateLock)
         {
-            _currentProxyIp   = string.Empty;
-            _currentLatencyMs = 0;
-            if (_fsm.CanFire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.SessionResetFailed))
-                _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.SessionResetFailed);
-            else if (_fsm.CanFire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.FaultDetected))
-                _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.FaultDetected);
+            if (success)
+            {
+                _currentProxyIp   = verifiedNewIp ?? string.Empty;
+                _currentLatencyMs = latencyMs;
+                if (_fsm.CanFire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.SessionResetCompleted))
+                    _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.SessionResetCompleted);
+            }
+            else
+            {
+                _currentProxyIp   = string.Empty;
+                _currentLatencyMs = 0;
+                if (_fsm.CanFire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.SessionResetFailed))
+                    _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.SessionResetFailed);
+                else if (_fsm.CanFire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.FaultDetected))
+                    _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.FaultDetected);
+            }
         }
     }
 
@@ -291,6 +339,7 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
                 catch (Exception ex)
                 {
                     _log.LogError(ex, "[{S}] Actor message dispatch error: {T}", Serial, msg.GetType().Name);
+                    CancelRunner();
                     _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.FaultDetected);
                     await FireAlertAsync(AlertType.TransportFaulted, ex.Message, null, ct);
                 }
@@ -325,7 +374,8 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
 
             case ActorMessage.ResetCircuitBreaker:
                 _circuitBreaker.Reset();
-                _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.OperatorReset);
+                lock (_stateLock)
+                    _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.OperatorReset);
                 break;
 
             case ActorMessage.StartWorkflow wf:
@@ -333,8 +383,15 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
                 break;
 
             case ActorMessage.StopWorkflow:
-                CancelRunner();
-                _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.WorkflowStopped);
+                lock (_stateLock)
+                {
+                    CancelRunnerLocked();
+                    _activeWorkflowId   = string.Empty;
+                    _activeWorkflowJson = string.Empty;
+                    _pausedWorkflowId   = string.Empty;
+                    _pausedWorkflowJson = string.Empty;
+                    _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.WorkflowStopped);
+                }
                 break;
 
             case ActorMessage.WorkflowFinished finished:
@@ -342,7 +399,11 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
                 break;
 
             case ActorMessage.Shutdown:
-                _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.ShutdownRequested);
+                lock (_stateLock)
+                {
+                    CancelRunnerLocked();
+                    _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.ShutdownRequested);
+                }
                 if (_cts is not null) await _cts.CancelAsync();
                 break;
         }
@@ -380,8 +441,12 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
 
     private async ValueTask HandleIpRotationAsync(CancellationToken ct)
     {
-        _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationTriggered);
-        string oldIp = _currentProxyIp;
+        string oldIp;
+        lock (_stateLock)
+        {
+            oldIp = _currentProxyIp;
+            PauseWorkflowForRotationLocked();
+        }
 
         // ── Step 1: Engage Kill-Switch immediately (blocks all new connections) ──
         _killSwitch.Engage(Serial, KillReason.IpRotationInProgress);
@@ -395,11 +460,14 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
             if (!result.Success)
             {
                 _log.LogError("[{S}] IP rotation failed: {R}", Serial, result.FailureReason);
-                _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationFailed);
+                FailIpRotationLocked();
                 await FireAlertAsync(AlertType.IpRotationFailed, result.FailureReason ?? "Unknown", null, ct);
                 // Kill-switch stays ACTIVE on failure — intentional, safe default.
                 return;
             }
+
+            string verifiedIp;
+            int    verifiedLatencyMs;
 
             // ── Step 3: IP Audit (optional — skipped if no auditor injected) ──
             if (_auditor is not null)
@@ -413,7 +481,7 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
                     _log.LogError(
                         "[{S}] IP audit FAILED after {N} attempts — kill-switch remains ACTIVE.",
                         Serial, outcome.AttemptsTaken);
-                    _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationFailed);
+                    FailIpRotationLocked();
                     await FireAlertAsync(AlertType.IpRotationFailed,
                         $"Audit failed: hosting/ASN/timezone check rejected after {outcome.AttemptsTaken} attempts.",
                         null, ct);
@@ -426,34 +494,64 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
 
                 // ── Step 4: Release Kill-Switch only after audit passes ──
                 _killSwitch.Release(Serial);
-                _currentProxyIp   = outcome.FinalResult.NewIp;
-                _currentLatencyMs = outcome.FinalResult.LatencyMs;
+                verifiedIp        = outcome.FinalResult.NewIp;
+                verifiedLatencyMs = outcome.FinalResult.LatencyMs;
             }
             else
             {
                 // No auditor — release immediately after successful RotateIpAsync
                 _killSwitch.Release(Serial);
-                _currentProxyIp   = result.NewIp;
-                _currentLatencyMs = result.LatencyMs;
+                verifiedIp        = result.NewIp;
+                verifiedLatencyMs = result.LatencyMs;
             }
 
-            _log.LogInformation("[{S}] Kill-switch RELEASED. IP: {Old} → {New} ({LatMs}ms).",
-                Serial, oldIp, _currentProxyIp, _currentLatencyMs);
+            lock (_stateLock)
+            {
+                _currentProxyIp   = verifiedIp;
+                _currentLatencyMs = verifiedLatencyMs;
 
-            _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationCompleted);
+                _log.LogInformation("[{S}] Kill-switch RELEASED. IP: {Old} → {New} ({LatMs}ms).",
+                    Serial, oldIp, _currentProxyIp, _currentLatencyMs);
+
+                if (_fsm.CanFire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationCompleted))
+                    _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationCompleted);
+
+                if (!string.IsNullOrEmpty(_pausedWorkflowId) &&
+                    _circuitBreaker.CanExecute() &&
+                    _fsm.CanFire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.WorkflowStarted))
+                {
+                    _activeWorkflowId   = _pausedWorkflowId;
+                    _pausedWorkflowId   = string.Empty;
+                    _activeWorkflowJson = _pausedWorkflowJson;
+                    _pausedWorkflowJson = string.Empty;
+                    _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.WorkflowStarted);
+                    StartRunnerLocked(_pausedStep, resumed: true);
+                }
+            }
         }
         catch (OperationCanceledException)
         {
             _log.LogWarning("[{S}] IP rotation cancelled — kill-switch remains ACTIVE.", Serial);
-            _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationFailed);
+            FailIpRotationLocked();
             // Do NOT release kill-switch on cancel.
         }
         catch (Exception ex)
         {
             _log.LogError(ex, "[{S}] IP rotation exception — kill-switch remains ACTIVE.", Serial);
-            _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationFailed);
+            FailIpRotationLocked();
             await FireAlertAsync(AlertType.IpRotationFailed, ex.Message, null, ct);
             // Kill-switch stays ACTIVE on any exception — safe default.
+        }
+    }
+
+    private void FailIpRotationLocked()
+    {
+        lock (_stateLock)
+        {
+            _pausedWorkflowId   = string.Empty;
+            _pausedWorkflowJson = string.Empty;
+            if (_fsm.CanFire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationFailed))
+                _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.IpRotationFailed);
         }
     }
 
@@ -469,33 +567,42 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
     // Workflow
     // -----------------------------------------------------------------------
 
-    private async ValueTask HandleStartWorkflowAsync(ActorMessage.StartWorkflow msg, CancellationToken ct)
+    private ValueTask HandleStartWorkflowAsync(ActorMessage.StartWorkflow msg, CancellationToken ct)
     {
         if (!_circuitBreaker.CanExecute())
         {
             _log.LogWarning("[{S}] Cannot start workflow — circuit breaker is Open.", Serial);
-            return;
+            return ValueTask.CompletedTask;
         }
 
-        _activeWorkflowId  = msg.WorkflowId;
-        _activeWorkflowJson = msg.WorkflowJson;
-        _workflowStepIndex = 0;
-        _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.WorkflowStarted);
+        lock (_stateLock)
+        {
+            if (!_fsm.CanFire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.WorkflowStarted))
+            {
+                _log.LogWarning("[{S}] Cannot start workflow '{W}' in state {State}.", Serial, msg.WorkflowId, _fsm.State);
+                return ValueTask.CompletedTask;
+            }
 
-        _log.LogInformation("[{S}] Workflow '{W}' started.", Serial, msg.WorkflowId);
-        if (_workflowRunner is null)
-            _log.LogWarning("[{S}] No workflow runner attached — workflow '{W}' is only marked as running.", Serial, msg.WorkflowId);
-        else
-            StartRunner(0, resumed: false);
-        await ValueTask.CompletedTask;
+            _activeWorkflowId   = msg.WorkflowId;
+            _activeWorkflowJson = msg.WorkflowJson;
+            _workflowStepIndex  = 0;
+            _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.WorkflowStarted);
+
+            _log.LogInformation("[{S}] Workflow '{W}' started.", Serial, msg.WorkflowId);
+            if (_workflowRunner is null)
+                _log.LogWarning("[{S}] No workflow runner attached — workflow '{W}' is only marked as running.", Serial, msg.WorkflowId);
+            else
+                StartRunnerLocked(0, resumed: false);
+        }
+        return ValueTask.CompletedTask;
     }
 
-    private void StartRunner(int startAt, bool resumed)
+    private void StartRunnerLocked(int startAt, bool resumed)
     {
         var runner = _workflowRunner;
         if (runner is null) return;
 
-        CancelRunner();
+        CancelRunnerLocked();
         var cts = CancellationTokenSource.CreateLinkedTokenSource(_cts?.Token ?? CancellationToken.None);
         _wfCts = cts;
         string json = _activeWorkflowJson;
@@ -503,37 +610,51 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
 
         _ = Task.Run(async () =>
         {
-            WorkflowRunResult res;
-            try
+            using (cts)
             {
-                res = await runner.RunAsync(Serial, json, startAt, resumed, i => _workflowStepIndex = i, cts.Token);
-            }
-            catch (OperationCanceledException) { return; }
-            catch (Exception ex)
-            {
-                res = WorkflowRunResult.Fail(_workflowStepIndex, ex.Message, _workflowStepIndex);
-            }
+                WorkflowRunResult res;
+                try
+                {
+                    res = await runner.RunAsync(Serial, json, startAt, resumed, i => Volatile.Write(ref _workflowStepIndex, i), cts.Token);
+                }
+                catch (OperationCanceledException) { return; }
+                catch (Exception ex)
+                {
+                    res = WorkflowRunResult.Fail(Volatile.Read(ref _workflowStepIndex), ex.Message, Volatile.Read(ref _workflowStepIndex));
+                }
 
-            if (cts.IsCancellationRequested) return;   // paused / stopped / replaced — the new owner decides
-            try { await PostAsync(new ActorMessage.WorkflowFinished(id, res.Success, res.Error, res.FailedStep)); }
-            catch { /* mailbox closed */ }
-        });
+                if (cts.IsCancellationRequested) return;   // paused / stopped / replaced — the new owner decides
+                try { await PostAsync(new ActorMessage.WorkflowFinished(id, res.Success, res.Error, res.FailedStep)); }
+                catch { /* mailbox closed */ }
+            }
+        }, CancellationToken.None);
     }
 
     private void CancelRunner()
     {
+        lock (_stateLock)
+            CancelRunnerLocked();
+    }
+
+    private void CancelRunnerLocked()
+    {
         var c = Interlocked.Exchange(ref _wfCts, null);
         if (c is null) return;
-        try { c.Cancel(); } catch { }
+        try { c.Cancel(); }
+        catch (ObjectDisposedException) { }
     }
 
     private async ValueTask HandleWorkflowFinishedAsync(ActorMessage.WorkflowFinished msg, CancellationToken ct)
     {
-        if (msg.WorkflowId != _activeWorkflowId || _fsm.State != DeviceLifecycleState.RunningWorkflow)
-            return; // stale result of a run that was replaced / stopped
+        lock (_stateLock)
+        {
+            if (msg.WorkflowId != _activeWorkflowId || _fsm.State != DeviceLifecycleState.RunningWorkflow)
+                return; // stale result of a run that was replaced / stopped
 
-        _activeWorkflowJson = string.Empty;
-        _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.WorkflowStopped);
+            _activeWorkflowId   = string.Empty;
+            _activeWorkflowJson = string.Empty;
+            _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.WorkflowStopped);
+        }
 
         if (msg.Success)
         {
@@ -541,6 +662,9 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
             _log.LogInformation("[{S}] Workflow '{W}' finished OK.", Serial, msg.WorkflowId);
             return;
         }
+
+        if (_circuitBreaker.State == CircuitBreakerState.HalfOpen)
+            _circuitBreaker.RecordFailure(msg.Error);
 
         _log.LogWarning("[{S}] Workflow '{W}' stopped at step {I}: {E}", Serial, msg.WorkflowId, msg.FailedStep, msg.Error);
         await FireAlertAsync(AlertType.ManualInterventionRequired,
@@ -567,20 +691,29 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
     /// </summary>
     public void UpdateNetworkTelemetry(string ip, int latencyMs)
     {
-        _currentProxyIp   = ip ?? string.Empty;
-        _currentLatencyMs = latencyMs;
+        lock (_stateLock)
+        {
+            _currentProxyIp   = ip ?? string.Empty;
+            _currentLatencyMs = latencyMs;
+        }
     }
 
-    public DeviceActorSnapshot GetSnapshot() => new(
-        Serial:                  Serial,
-        State:                   _fsm.State,
-        CurrentProxyIp:          _currentProxyIp,
-        CurrentProxyLatencyMs:   _currentLatencyMs,
-        ActiveWorkflowId:        _activeWorkflowId,
-        WorkflowStepIndex:       _workflowStepIndex,
-        LastActivityUtc:         _lastActivity,
-        CircuitBreakerTripCount: _circuitBreaker.TripCount
-    );
+    public DeviceActorSnapshot GetSnapshot()
+    {
+        lock (_stateLock)
+        {
+            return new DeviceActorSnapshot(
+                Serial:                  Serial,
+                State:                   _fsm.State,
+                CurrentProxyIp:          _currentProxyIp,
+                CurrentProxyLatencyMs:   _currentLatencyMs,
+                ActiveWorkflowId:        _activeWorkflowId,
+                WorkflowStepIndex:       Volatile.Read(ref _workflowStepIndex),
+                LastActivityUtc:         _lastActivity,
+                CircuitBreakerTripCount: _circuitBreaker.TripCount
+            );
+        }
+    }
 
     private int _disposed; // 0 = not disposed, 1 = disposed (atomic flag for idempotency)
 

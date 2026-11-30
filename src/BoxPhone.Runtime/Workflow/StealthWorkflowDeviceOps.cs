@@ -71,23 +71,42 @@ public sealed class StealthWorkflowDeviceOps : IWorkflowDeviceOps
         HardwareTouch down = _humanizer.SampleTouchPoint(bbox);
 
         int pressure = NextHumanPressureRaw();
-        await _bridge.InjectTouchAsync(serial, down with
+        var beginTouch = down with
         {
             NormX       = Math.Clamp(down.NormX, 0f, 1f),
             NormY       = Math.Clamp(down.NormY, 0f, 1f),
             PressureRaw = pressure,
             Phase       = TouchPhase.Begin
-        }, ct);
+        };
+        await _bridge.InjectTouchAsync(serial, beginTouch, ct);
 
-        await Task.Delay(Random.Shared.Next(65, 146), ct);
-
-        await _bridge.InjectTouchAsync(serial, down with
+        bool released = false;
+        try
         {
-            NormX       = Math.Clamp(down.NormX, 0f, 1f),
-            NormY       = Math.Clamp(down.NormY, 0f, 1f),
-            PressureRaw = 0,
-            Phase       = TouchPhase.End
-        }, ct);
+            await Task.Delay(Random.Shared.Next(65, 146), ct);
+            await _bridge.InjectTouchAsync(serial, beginTouch with
+            {
+                PressureRaw = 0,
+                Phase       = TouchPhase.End
+            }, ct);
+            released = true;
+        }
+        finally
+        {
+            if (!released)
+            {
+                using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                try
+                {
+                    await _bridge.InjectTouchAsync(serial, beginTouch with
+                    {
+                        PressureRaw = 0,
+                        Phase       = TouchPhase.End
+                    }, cleanupCts.Token);
+                }
+                catch { /* best-effort finger release */ }
+            }
+        }
     }
 
     public async Task SwipeAsync(string serial, int x1, int y1, int x2, int y2, int screenW, int screenH, CancellationToken ct)
@@ -100,16 +119,38 @@ public sealed class StealthWorkflowDeviceOps : IWorkflowDeviceOps
         IReadOnlyList<(HardwareTouch Touch, TimeSpan Delay)> path =
             _humanizer.SampleSwipeSequence(from, to, SwipeProfile.Default);
 
-        foreach (var (touch, delay) in path)
+        HardwareTouch? activeTouch = null;
+        try
         {
-            if (delay > TimeSpan.Zero) await Task.Delay(delay, ct);
-            int pressure = touch.Phase == TouchPhase.End ? 0 : NextHumanPressureRaw();
-            await _bridge.InjectTouchAsync(serial, touch with
+            foreach (var (touch, delay) in path)
             {
-                NormX       = Math.Clamp(touch.NormX, 0f, 1f),
-                NormY       = Math.Clamp(touch.NormY, 0f, 1f),
-                PressureRaw = pressure
-            }, ct);
+                if (delay > TimeSpan.Zero) await Task.Delay(delay, ct);
+                int pressure = touch.Phase == TouchPhase.End ? 0 : NextHumanPressureRaw();
+                var normalized = touch with
+                {
+                    NormX       = Math.Clamp(touch.NormX, 0f, 1f),
+                    NormY       = Math.Clamp(touch.NormY, 0f, 1f),
+                    PressureRaw = pressure
+                };
+                await _bridge.InjectTouchAsync(serial, normalized, ct);
+                activeTouch = normalized.Phase == TouchPhase.End ? null : normalized;
+            }
+        }
+        finally
+        {
+            if (activeTouch is { } dangling)
+            {
+                using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                try
+                {
+                    await _bridge.InjectTouchAsync(serial, dangling with
+                    {
+                        PressureRaw = 0,
+                        Phase       = TouchPhase.End
+                    }, cleanupCts.Token);
+                }
+                catch { /* best-effort finger release */ }
+            }
         }
     }
 

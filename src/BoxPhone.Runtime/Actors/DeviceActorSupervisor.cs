@@ -11,7 +11,7 @@ namespace BoxPhone.Runtime.Actors;
 public sealed class DeviceActorSupervisor : IAsyncDisposable
 {
     private readonly ILogger<DeviceActorSupervisor>             _log;
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DeviceActor> _actors = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DeviceActor> _actors = new(StringComparer.OrdinalIgnoreCase);
 
     public DeviceActorSupervisor(ILogger<DeviceActorSupervisor> log) => _log = log;
 
@@ -55,8 +55,13 @@ public sealed class DeviceActorSupervisor : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        foreach (var actor in _actors.Values)
-            await actor.DisposeAsync();
+        foreach (var serial in _actors.Keys.ToList())
+        {
+            if (_actors.TryRemove(serial, out var actor))
+            {
+                try { await actor.DisposeAsync(); } catch { /* isolate per-actor disposal error */ }
+            }
+        }
         _actors.Clear();
     }
 }
