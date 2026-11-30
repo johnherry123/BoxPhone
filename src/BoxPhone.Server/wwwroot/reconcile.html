@@ -4,17 +4,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="referrer" content="no-referrer" />
   <title>Cổng Đối Soát Đơn Hàng T3 — BoxPhone</title>
   <script>
     if (localStorage.getItem('bp_ant_theme') === 'dark') {
       document.documentElement.classList.add('dark');
     }
   </script>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link
-    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap"
-    rel="stylesheet" />
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     :root {
@@ -220,11 +216,21 @@
     themeBtn.addEventListener('click', () => applyTheme(!document.documentElement.classList.contains('dark')));
 
     const params = new URLSearchParams(location.search);
-    const rawComposite = params.get('token') || '';
-    const legacyId = params.get('id') || '';
-    const legacySecret = params.get('t') || '';
+    const hashParams = new URLSearchParams((location.hash || '').replace(/^#/, ''));
+    const rawComposite = params.get('token') || hashParams.get('token') || '';
+    const legacyId = params.get('id') || hashParams.get('id') || '';
+    const legacySecret = params.get('t') || hashParams.get('t') || '';
     const compositeToken = rawComposite || (legacyId && legacySecret ? `${legacyId}.${legacySecret}` : '');
-    const initialDate = params.get('date') || '';
+    const initialDate = params.get('date') || hashParams.get('date') || '';
+
+    if ((params.has('token') || params.has('t')) && compositeToken) {
+      try {
+        const frag = initialDate
+          ? `#token=${encodeURIComponent(compositeToken)}&date=${encodeURIComponent(initialDate)}`
+          : `#token=${encodeURIComponent(compositeToken)}`;
+        history.replaceState(null, '', `${location.pathname}${frag}`);
+      } catch (_) { }
+    }
 
     const dateInput = document.getElementById('date-input');
     const searchInput = document.getElementById('search-input');
@@ -349,9 +355,21 @@
     document.getElementById('btn-reload').addEventListener('click', loadReconcile);
     dateInput.addEventListener('change', loadReconcile);
     searchInput.addEventListener('input', renderRows);
-    document.getElementById('btn-excel').addEventListener('click', () => {
+    document.getElementById('btn-excel').addEventListener('click', async () => {
       const dateParam = dateInput.value ? `&date=${encodeURIComponent(dateInput.value)}` : '';
-      window.location.href = `/api/t3/reconcile/export-excel?token=${encodeURIComponent(compositeToken)}${dateParam}`;
+      try {
+        const res = await fetch(`/api/t3/reconcile/export-excel?token=${encodeURIComponent(compositeToken)}${dateParam}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `BoxPhone_Orders_${dateInput.value || 'export'}.xlsx`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+      } catch (err) {
+        alert(`Lỗi tải file Excel: ${err.message}`);
+      }
     });
 
     loadReconcile();

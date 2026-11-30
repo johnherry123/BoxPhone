@@ -27,7 +27,8 @@ public static class DeviceEndpoints
             var accounts = await db.ShopeeAccounts.AsNoTracking().ToListAsync(ct);
             var accMap = accounts
                 .Where(a => !string.IsNullOrWhiteSpace(a.AssignedDeviceSerial))
-                .ToDictionary(a => a.AssignedDeviceSerial!, a => a.Username, StringComparer.OrdinalIgnoreCase);
+                .GroupBy(a => a.AssignedDeviceSerial!, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.OrderByDescending(a => a.UpdatedUtc).First().Username, StringComparer.OrdinalIgnoreCase);
 
             var enriched = list.Select(d => new
             {
@@ -370,8 +371,17 @@ public static class DeviceEndpoints
             if (!url.Contains("://", StringComparison.Ordinal))
                 url = "https://" + url;
 
-            string safeUrl = url.Replace("\"", "").Replace("'", "").Replace(";", "").Replace("&", "\\&");
-            await adb.ShellCommandAsync(serial, $"am start -a android.intent.action.VIEW -d '{safeUrl}'", ct);
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var parsedUri) ||
+                string.Equals(parsedUri.Scheme, "file", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(parsedUri.Scheme, "javascript", StringComparison.OrdinalIgnoreCase) ||
+                url.Any(char.IsControl))
+            {
+                return Results.BadRequest(new { error = "URL hoặc scheme không được phép." });
+            }
+
+            // Inside sh single quotes, `&` is literal; only `'` must be escaped via '\'' so multi-param query strings work cleanly.
+            string shSingleQuoted = "'" + url.Replace("'", "'\"'\"'", StringComparison.Ordinal) + "'";
+            await adb.ShellCommandAsync(serial, $"am start -a android.intent.action.VIEW -d {shSingleQuoted}", ct);
             return Results.Ok(new { serial, url });
         });
 

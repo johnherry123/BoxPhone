@@ -48,7 +48,7 @@ public static class ProxyEndpoints
                     p.Host,
                     p.Port,
                     p.Username,
-                    p.Password,
+                    hasPassword        = !string.IsNullOrEmpty(p.Password),
                     p.ResetLinkUrl,
                     p.RotationUrl,
                     p.ModemGatewayIp,
@@ -70,7 +70,29 @@ public static class ProxyEndpoints
         prx.MapGet("/{id}", async (string id, BoxPhoneDbContext db) =>
         {
             var p = await db.ProxyProfiles.FindAsync(id);
-            return p is null ? Results.NotFound() : Results.Ok(p);
+            return p is null
+                ? Results.NotFound()
+                : Results.Ok(new
+                {
+                    p.Id,
+                    p.Name,
+                    p.Type,
+                    p.Host,
+                    p.Port,
+                    p.Username,
+                    hasPassword = !string.IsNullOrEmpty(p.Password),
+                    p.ResetLinkUrl,
+                    p.RotationUrl,
+                    p.ModemGatewayIp,
+                    p.LocalNicIp,
+                    p.AutoRotateMinutes,
+                    p.LastPublicIp,
+                    p.LastIsp,
+                    p.LastTimezone,
+                    p.IsHealthy,
+                    p.LastRotatedUtc,
+                    p.CreatedUtc
+                });
         });
 
         prx.MapPost("/", async (
@@ -84,6 +106,8 @@ public static class ProxyEndpoints
                     error = "Loại Proxy không hợp lệ. Cấm dùng mạng trực tiếp PC (DirectPc) — chỉ chấp nhận ExternalSocks5, ExternalHttp hoặc DcomHiLink."
                 });
             }
+            if (req.Port is < 1 or > 65535 || string.IsNullOrWhiteSpace(req.Host))
+                return Results.BadRequest(new { error = "Host hoặc Port proxy không hợp lệ (1..65535)." });
 
             var entity = new ProxyProfileEntity
             {
@@ -113,11 +137,17 @@ public static class ProxyEndpoints
             var entity = await db.ProxyProfiles.FindAsync(id);
             if (entity is null) return Results.NotFound();
 
+            if (req.Port is int pVal)
+            {
+                if (pVal is < 1 or > 65535)
+                    return Results.BadRequest(new { error = "Port proxy không hợp lệ (1..65535)." });
+                entity.Port = pVal;
+            }
             entity.Name           = req.Name           ?? entity.Name;
             entity.Host           = req.Host           ?? entity.Host;
-            entity.Port           = req.Port           ?? entity.Port;
             entity.Username       = req.Username       ?? entity.Username;
-            entity.Password       = req.Password       ?? entity.Password;
+            if (req.Password is not null && req.Password != "••••••••")
+                entity.Password = req.Password;
             entity.ResetLinkUrl      = req.ResetLinkUrl      ?? entity.ResetLinkUrl;
             entity.RotationUrl       = req.RotationUrl       ?? entity.RotationUrl;
             entity.ModemGatewayIp    = req.ModemGatewayIp    ?? entity.ModemGatewayIp;
@@ -219,41 +249,61 @@ public static class ProxyEndpoints
 
             int imported = 0;
             var newlyCreatedIds = new List<string>();
+            var rejectedLines   = new List<string>();
+
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+            var existingKeys = (await db.ProxyProfiles.AsNoTracking()
+                .Select(p => new { p.Type, p.Host, p.Port, p.Username })
+                .ToListAsync(ct))
+                .Select(p => $"{p.Type}|{p.Host}|{p.Port}|{p.Username ?? string.Empty}".ToLowerInvariant())
+                .ToHashSet(StringComparer.Ordinal);
+
+            long orderTick = 0;
             foreach (string rawLine in lines)
             {
-                if (FlexibleProxyParserHelper.TryParse(rawLine, out var parsed))
+                if (!FlexibleProxyParserHelper.TryParse(rawLine, out var parsed))
                 {
-                    string? resetUrl = !string.IsNullOrWhiteSpace(parsed.RotationUrl)
-                        ? parsed.RotationUrl
-                        : (!string.IsNullOrWhiteSpace(req.DefaultResetUrl) ? req.DefaultResetUrl.Trim() : null);
-
-                    string pType = parsed.ExplicitHttp ? "ExternalHttp" : defaultType;
-                    var entity = new ProxyProfileEntity
-                    {
-                        Id                = Guid.NewGuid().ToString(),
-                        Name              = $"{parsed.Host}:{parsed.Port}",
-                        Type              = pType,
-                        Host              = parsed.Host,
-                        Port              = parsed.Port,
-                        Username          = parsed.User,
-                        Password          = parsed.Pass,
-                        RotationUrl       = resetUrl,
-                        ResetLinkUrl      = resetUrl,
-                        AutoRotateMinutes = autoMins,
-                        IsHealthy         = true,
-                        CreatedUtc        = DateTimeOffset.UtcNow
-                    };
-                    db.ProxyProfiles.Add(entity);
-                    newlyCreatedIds.Add(entity.Id);
-                    imported++;
+                    if (!rawLine.TrimStart().StartsWith('#'))
+                        rejectedLines.Add(rawLine);
+                    continue;
                 }
+
+                string? resetUrl = !string.IsNullOrWhiteSpace(parsed.RotationUrl)
+                    ? parsed.RotationUrl
+                    : (!string.IsNullOrWhiteSpace(req.DefaultResetUrl) ? req.DefaultResetUrl.Trim() : null);
+
+                string pType = parsed.ExplicitHttp ? "ExternalHttp" : defaultType;
+                string dedupKey = $"{pType}|{parsed.Host}|{parsed.Port}|{parsed.User ?? string.Empty}".ToLowerInvariant();
+                if (!existingKeys.Add(dedupKey))
+                    continue;
+
+                var entity = new ProxyProfileEntity
+                {
+                    Id                = Guid.NewGuid().ToString(),
+                    Name              = $"{parsed.Host}:{parsed.Port}",
+                    Type              = pType,
+                    Host              = parsed.Host,
+                    Port              = parsed.Port,
+                    Username          = parsed.User,
+                    Password          = parsed.Pass,
+                    RotationUrl       = resetUrl,
+                    ResetLinkUrl      = resetUrl,
+                    AutoRotateMinutes = autoMins,
+                    IsHealthy         = true,
+                    CreatedUtc        = DateTimeOffset.UtcNow.AddTicks(orderTick++)
+                };
+                db.ProxyProfiles.Add(entity);
+                newlyCreatedIds.Add(entity.Id);
+                imported++;
             }
             await db.SaveChangesAsync(ct);
 
             // Strict 1-to-1 exclusive assignment: 1 proxy line → AT MOST 1 phone! NEVER reuse an assigned proxy!
             var allProxies = (await db.ProxyProfiles.ToListAsync(ct))
-                .OrderByDescending(p => p.CreatedUtc)
+                .OrderBy(p => p.CreatedUtc)
                 .ToList();
+            var proxyById = allProxies.ToDictionary(p => p.Id, StringComparer.Ordinal);
             var devices = await db.Devices.OrderBy(d => d.Serial).ToListAsync(ct);
 
             var targetSet = req.TargetSerials is { Count: > 0 }
@@ -264,20 +314,25 @@ public static class ProxyEndpoints
                 ? devices.Where(d => targetSet.Contains(d.Serial)).ToList()
                 : devices.Where(d => string.IsNullOrWhiteSpace(d.AssignedProxyId)).ToList();
 
-            // Free proxies = proxies NOT held by any non-candidate device (plus newly imported proxies first)
+            // Free proxies = proxies NOT held by any non-candidate device (preferring newly imported proxies in exact order)
             var candidateSerialSet = candidateDevices.Select(d => d.Serial).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var usedIds = new HashSet<string>(
                 devices.Where(d => !candidateSerialSet.Contains(d.Serial) && !string.IsNullOrWhiteSpace(d.AssignedProxyId))
                        .Select(d => d.AssignedProxyId!),
                 StringComparer.Ordinal);
 
+            var orderedPool = newlyCreatedIds
+                .Select(id => proxyById.TryGetValue(id, out var p) ? p : null)
+                .Where(p => p is not null)
+                .Cast<ProxyProfileEntity>()
+                .Concat(allProxies.Where(p => !newlyCreatedIds.Contains(p.Id)))
+                .ToList();
+
             int assigned = 0;
             var assignedSerials = new List<string>();
             foreach (var dev in candidateDevices)
             {
-                // Prefer newly imported unused proxies first, then any other free proxy in pool — NEVER shared!
-                var free = allProxies.FirstOrDefault(p => newlyCreatedIds.Contains(p.Id) && !usedIds.Contains(p.Id))
-                           ?? allProxies.FirstOrDefault(p => !usedIds.Contains(p.Id));
+                var free = orderedPool.FirstOrDefault(p => !usedIds.Contains(p.Id));
                 if (free is null) break;
 
                 dev.AssignedProxyId = free.Id;
@@ -288,6 +343,7 @@ public static class ProxyEndpoints
                 assignedSerials.Add(dev.Serial);
             }
             await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
 
             foreach (string s in assignedSerials)
             {
@@ -300,7 +356,15 @@ public static class ProxyEndpoints
             }
 
             int lockedWithoutProxy = devices.Count(d => string.IsNullOrWhiteSpace(d.AssignedProxyId));
-            return Results.Ok(new { imported, assigned, lockedWithoutProxy, totalPool = allProxies.Count });
+            return Results.Ok(new
+            {
+                imported,
+                assigned,
+                lockedWithoutProxy,
+                totalPool     = allProxies.Count,
+                rejectedCount = rejectedLines.Count,
+                rejectedLines = rejectedLines.Take(20).ToArray()
+            });
         });
 
         // POST /api/proxies/auto-detect-dcom — Scan PC network interfaces for USB 4G HiLink modems

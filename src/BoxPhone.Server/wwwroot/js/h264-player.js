@@ -53,6 +53,7 @@ export class H264Player {
     this._retryTimer = null;
     this._fallbackStartTimer = null;
     this._fallbackLoopTimer = null;
+    this._fallbackGen = 0;
     this._tailFlushTimer = null;
     this._fallbackBusy = false;
     this._lastRamPullTs = 0;
@@ -92,6 +93,7 @@ export class H264Player {
 
   destroy() {
     this._destroyed = true;
+    this._fallbackGen++;
     clearTimeout(this._retryTimer);
     clearTimeout(this._fallbackStartTimer);
     clearTimeout(this._fallbackLoopTimer);
@@ -132,10 +134,18 @@ export class H264Player {
   // ── Sub-10ms PC-FFmpeg In-RAM JPEG Renderer ───────────────────────────────
 
   _startFallbackLoop() {
+    clearTimeout(this._fallbackStartTimer);
+    this._fallbackStartTimer = null;
+    clearTimeout(this._fallbackLoopTimer);
+    this._fallbackLoopTimer = null;
     if (this._destroyed || (this._frameCount > 0 && (performance.now() - this._lastWebCodecsOutTs < 800))) return;
+
+    const gen = ++this._fallbackGen;
     this._pullRamFrame(false).finally(() => {
-      if (!this._destroyed && this._frameCount === 0) {
-        this._fallbackLoopTimer = setTimeout(() => this._startFallbackLoop(), 140);
+      if (!this._destroyed && this._fallbackGen === gen && this._frameCount === 0) {
+        this._fallbackLoopTimer = setTimeout(() => {
+          if (this._fallbackGen === gen) this._startFallbackLoop();
+        }, 140);
       }
     });
   }
@@ -201,7 +211,7 @@ export class H264Player {
     this._closeWs();
     let url = this.customWsUrl;
     if (!url) {
-      let authParam = `access_token=${encodeURIComponent(this.apiKey)}`;
+      let authParam = '';
       if (!this.skipAuthHeader && this.apiKey) {
         try {
           const res = await fetch(`${this.apiBase}/api/auth/ws-ticket`, {
@@ -213,9 +223,16 @@ export class H264Player {
             if (body?.ticket) authParam = `ws_ticket=${encodeURIComponent(body.ticket)}`;
           }
         } catch (_) { }
+        // Never leak raw long-lived API key in WebSocket URL query; retry until ws-ticket succeeds.
+        if (!authParam) {
+          this._scheduleRetry();
+          return;
+        }
       }
       if (this._destroyed) return;
-      url = `${this.wsBase}/ws/stream/${encodeURIComponent(this.serial)}?${authParam}`;
+      url = authParam
+        ? `${this.wsBase}/ws/stream/${encodeURIComponent(this.serial)}?${authParam}`
+        : `${this.wsBase}/ws/stream/${encodeURIComponent(this.serial)}`;
     }
     try {
       const ws = new WebSocket(url);
@@ -318,6 +335,7 @@ export class H264Player {
     this._frameCount++;
     this._lastWebCodecsOutTs = performance.now();
     if (this._frameCount === 1) {
+      this._fallbackGen++;
       clearTimeout(this._fallbackStartTimer);
       clearTimeout(this._fallbackLoopTimer);
       this._setState('streaming');

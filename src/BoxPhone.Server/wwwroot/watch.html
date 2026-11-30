@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="referrer" content="no-referrer" />
   <title>BoxPhone Live — Điều Khiển &amp; Xem Điện Thoại Trực Tiếp</title>
   <script>
     if (localStorage.getItem('bp_ant_theme') === 'dark') {
@@ -429,10 +430,17 @@
       const pathMatch = location.pathname.match(/\/s\/([a-zA-Z0-9_-]+)/);
       const q = new URLSearchParams(location.search);
       const h = new URLSearchParams((location.hash || '').replace(/^#/, ''));
-      return {
-        id: (pathMatch ? pathMatch[1] : (q.get('id') || h.get('id') || '')).trim(),
-        key: (q.get('k') || q.get('key') || h.get('k') || h.get('key') || '').trim()
-      };
+      const id = (pathMatch ? pathMatch[1] : (q.get('id') || h.get('id') || '')).trim();
+      const key = (q.get('k') || q.get('key') || h.get('k') || h.get('key') || '').trim();
+
+      // Scrub secret key from query string into URL fragment so browser Referer never leaks it
+      if ((q.has('k') || q.has('key')) && key) {
+        try {
+          const frag = pathMatch ? `#k=${encodeURIComponent(key)}` : `#id=${encodeURIComponent(id)}&k=${encodeURIComponent(key)}`;
+          history.replaceState(null, '', `${location.pathname}${frag}`);
+        } catch (_) { }
+      }
+      return { id, key };
     }
 
     function normalizeCanvasPoint(canvas, e) {
@@ -600,9 +608,15 @@
       }
     }
 
+    let pasteChain = Promise.resolve();
+    function queuePaste(serial, txt) {
+      pasteChain = pasteChain.then(() => sendAction(serial, { type: 'paste', text: txt })).catch(() => {});
+      return pasteChain;
+    }
+
     async function sendAction(serial, payload) {
       try {
-        await fetch(
+        const res = await fetch(
           `${apiBase}/api/customer/${encodeURIComponent(creds.id)}/action/${encodeURIComponent(serial)}?k=${encodeURIComponent(creds.key)}`,
           {
             method: 'POST',
@@ -610,7 +624,13 @@
             body: JSON.stringify(payload)
           }
         );
-      } catch (_) {}
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          showToast(err.error || `Lệnh không thực hiện được (HTTP ${res.status})`);
+        }
+      } catch (_) {
+        showToast('Mất kết nối tới máy chủ');
+      }
     }
 
     function createPhoneCard(dev, num) {
@@ -780,7 +800,7 @@
         const txt = textInp.value;
         if (!txt || !allowControl) return;
         textInp.value = '';
-        await sendAction(dev.serial, { type: 'paste', text: txt });
+        await queuePaste(dev.serial, txt);
       });
 
       const pressHardwareKey = (k) => {
@@ -811,7 +831,7 @@
         else if (e.key === 'Escape') { e.preventDefault(); pressHardwareKey(4); }
         else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
           e.preventDefault();
-          sendAction(dev.serial, { type: 'paste', text: e.key });
+          queuePaste(dev.serial, e.key);
         }
       });
 

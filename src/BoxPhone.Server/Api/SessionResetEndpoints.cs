@@ -39,13 +39,22 @@ public static class SessionResetEndpoints
             if (string.IsNullOrWhiteSpace(req.Name))
                 return Results.BadRequest(new { error = "Tên cấu hình không được để trống." });
 
+            string sanitizedPackages = string.Join(",",
+                (string.IsNullOrWhiteSpace(req.TargetPackagesCsv) ? "com.shopee.vn" : req.TargetPackagesCsv)
+                    .Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries)
+                    .Select(AdbSessionResetHardwareOperations.SanitizePackageName)
+                    .Where(p => !string.IsNullOrWhiteSpace(p))
+                    .Distinct(StringComparer.OrdinalIgnoreCase));
+            if (string.IsNullOrWhiteSpace(sanitizedPackages))
+                return Results.BadRequest(new { error = "TargetPackagesCsv không chứa mã gói Android hợp lệ." });
+
             bool approved = req.IsApproved ?? true;
             var entity = new ApprovedProfileTemplateEntity
             {
                 Id                          = Guid.NewGuid().ToString("N")[..12],
                 Name                        = req.Name.Trim(),
                 IsApproved                  = approved,
-                TargetPackagesCsv           = string.IsNullOrWhiteSpace(req.TargetPackagesCsv) ? "com.shopee.vn" : req.TargetPackagesCsv.Trim(),
+                TargetPackagesCsv           = sanitizedPackages,
                 Locale                      = string.IsNullOrWhiteSpace(req.Locale) ? "vi-VN" : req.Locale.Trim(),
                 DefaultTimezone             = string.IsNullOrWhiteSpace(req.DefaultTimezone) ? "Asia/Ho_Chi_Minh" : req.DefaultTimezone.Trim(),
                 RotateSsaidAndGaid          = req.RotateSsaidAndGaid ?? true,
@@ -75,7 +84,17 @@ public static class SessionResetEndpoints
             if (!string.IsNullOrWhiteSpace(req.Name))
                 entity.Name = req.Name.Trim();
             if (!string.IsNullOrWhiteSpace(req.TargetPackagesCsv))
-                entity.TargetPackagesCsv = req.TargetPackagesCsv.Trim();
+            {
+                string sanitized = string.Join(",",
+                    req.TargetPackagesCsv
+                        .Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries)
+                        .Select(AdbSessionResetHardwareOperations.SanitizePackageName)
+                        .Where(p => !string.IsNullOrWhiteSpace(p))
+                        .Distinct(StringComparer.OrdinalIgnoreCase));
+                if (string.IsNullOrWhiteSpace(sanitized))
+                    return Results.BadRequest(new { error = "TargetPackagesCsv không chứa mã gói Android hợp lệ." });
+                entity.TargetPackagesCsv = sanitized;
+            }
             if (!string.IsNullOrWhiteSpace(req.Locale))
                 entity.Locale = req.Locale.Trim();
             if (!string.IsNullOrWhiteSpace(req.DefaultTimezone))
@@ -180,7 +199,7 @@ public static class SessionResetEndpoints
         app.MapPost("/api/devices/batch-reset-session", async (
             [FromBody] BatchSessionResetRequest req,
             DeviceSessionResetOrchestrator orchestrator,
-            CancellationToken ct) =>
+            IHostApplicationLifetime lifetime) =>
         {
             if (req.Serials is not { Count: > 0 })
                 return Results.BadRequest(new { error = "Danh sách thiết bị cần chuyển phiên trống." });
@@ -191,7 +210,7 @@ public static class SessionResetEndpoints
                 .Select(s => orchestrator.ExecuteResetAsync(
                     s,
                     new SessionResetRequest(TemplateId: req.TemplateId, TriggerSource: "Batch"),
-                    ct));
+                    lifetime.ApplicationStopping));
 
             var outcomes = await Task.WhenAll(tasks);
             return Results.Ok(new

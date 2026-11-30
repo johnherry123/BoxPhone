@@ -140,15 +140,20 @@ try {
     $pcWan   = (Invoke-WebRequest -Uri "https://api.ipify.org" -UseBasicParsing -TimeoutSec 8).Content.Trim()
     $phoneIp = AdbShell "curl -s --max-time 5 --proxy socks5h://127.0.0.1:10800 https://api.ipify.org"
 
-    if ($phoneIp -match '^\d{1,3}(\.\d{1,3}){3}$' -and $phoneIp -ne $pcWan) {
+    if ($phoneIp -match '^\d{1,3}(\.\d{1,3}){3}$' -and -not [string]::IsNullOrEmpty($pcWan) -and $phoneIp -ne $pcWan) {
         $results.Add((Pass "C6: IP isolation" "phone=$phoneIp != pc=$pcWan (routing via upstream proxy over USB)"))
     } elseif ($phoneIp -eq $pcWan -and -not [string]::IsNullOrEmpty($pcWan)) {
-        $results.Add((Warn "C6: Direct PC USB" "phone=$phoneIp == pc=$pcWan (Direct PC-over-USB mode active; assign Proxy for separate IP)"))
+        $results.Add((Fail "C6: Direct PC leak" "phone=$phoneIp == pc=$pcWan (Direct PC WAN exposed -- MUST assign dedicated Proxy!)"))
     } else {
-        $results.Add((Pass "C6: Hard Kill-Switch" "Tunnel locked (0 bytes leaked to PC WAN $pcWan before proxy assignment)"))
+        $revCheck = Invoke-Adb @("reverse", "--list")
+        if ($revCheck -match "tcp:10800" -and [string]::IsNullOrWhiteSpace($phoneIp)) {
+            $results.Add((Pass "C6: Hard Kill-Switch" "Tunnel tcp:10800 bound and WAN egress blocked (0 bytes leaked to PC WAN $pcWan)"))
+        } else {
+            $results.Add((Fail "C6: IP isolation" "Unexpected response phoneIp='$phoneIp' rev='$revCheck'"))
+        }
     }
 } catch {
-    $results.Add((Warn "C6: IP isolation" "Could not query ipify.org: $_"))
+    $results.Add((Fail "C6: IP isolation" "Error probing ipify.org: $_"))
 }
 
 # ===========================================================================
@@ -163,14 +168,16 @@ if ($tz -eq "Asia/Ho_Chi_Minh") {
 }
 
 # ===========================================================================
-# CRITERION 8 -- Touch input routed via scrcpy/UHID (not adb shell input)
+# CRITERION 8 -- Touch input routed via scrcpy/UHID (not adb shell input/monkey)
 # ===========================================================================
 Write-Host "[ C8 ] Touch input routed via scrcpy/UHID (not adb shell input)" -ForegroundColor White
-$inputProc = AdbShell "pgrep -af 'adb shell input' 2>/dev/null"
-if ([string]::IsNullOrWhiteSpace($inputProc)) {
-    $results.Add((Pass "C8: Touch path" "No 'adb shell input' process -> binary control socket active"))
+$inputProc = AdbShell "ps -A -o ARGS 2>/dev/null | grep -E 'com\.android\.commands\.input|com\.android\.commands\.monkey' || true"
+$a11ySvcs  = (AdbShell "settings get secure enabled_accessibility_services 2>/dev/null").Trim()
+$a11yClean = [string]::IsNullOrWhiteSpace($a11ySvcs) -or $a11ySvcs -eq "null"
+if ([string]::IsNullOrWhiteSpace($inputProc) -and $a11yClean) {
+    $results.Add((Pass "C8: Touch path" "No Android input/monkey process or accessibility service -> UHID control active"))
 } else {
-    $results.Add((Fail "C8: Touch path" "Process found: $inputProc"))
+    $results.Add((Fail "C8: Touch path" "Detected input/monkey='$inputProc' a11y='$a11ySvcs'"))
 }
 
 # ===========================================================================
@@ -257,13 +264,13 @@ try {
 # CRITERION 13 (Gate 4) -- Uncached DNS & HTTPS resolution (< 3s per domain)
 # ===========================================================================
 Write-Host "[ C13 / Gate 4 ] Uncached DNS & HTTPS domain reachability (< 3s)" -ForegroundColor White
-$randSub = "bp-" + [Guid]::NewGuid().ToString("N").Substring(0, 8) + ".nip.io"
+$dnsNonce = [Guid]::NewGuid().ToString("N").Substring(0, 8)
 $dnsDomains = @("mall.shopee.vn", "play.googleapis.com", "ipinfo.io")
 $dnsAllOk = $true
 $dnsDetails = @()
 foreach ($dom in $dnsDomains) {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    $code = (AdbShell "curl -sS -o /dev/null -w '%{http_code}' --max-time 3 'https://$dom' 2>/dev/null").Trim()
+    $code = (AdbShell "curl -sS -o /dev/null -H 'Cache-Control: no-cache' -w '%{http_code}' --max-time 3 'https://$dom?_bp=$dnsNonce' 2>/dev/null").Trim()
     $sw.Stop()
     if ($code -match '^[234]\d\d$' -and $sw.ElapsedMilliseconds -lt 3000) {
         $dnsDetails += "${dom}:${code}($($sw.ElapsedMilliseconds)ms)"
@@ -296,9 +303,9 @@ if ($postCode -eq "200" -and $swPost.ElapsedMilliseconds -lt 6000) {
 # ===========================================================================
 Write-Host "[ C15 / Gate 7 ] Live Smoke Test (CH Play + Shopee) & logcat network error scan" -ForegroundColor White
 $null = AdbShell "logcat -c 2>/dev/null"
-$null = AdbShell "input keyevent 224; wm dismiss-keyguard; monkey -p com.android.vending -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1"
+$null = AdbShell "input keyevent 224; wm dismiss-keyguard; am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.android.vending >/dev/null 2>&1"
 Start-Sleep -Seconds 8
-$null = AdbShell "monkey -p com.shopee.vn -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1"
+$null = AdbShell "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.shopee.vn >/dev/null 2>&1"
 Start-Sleep -Seconds 10
 $netErrs = AdbShell "logcat -d 2>/dev/null | grep -E 'com\.shopee\.vn|com\.android\.vending|Finsky' | grep -E 'UnknownHostException|SSLHandshakeException|CertPathValidatorException|SocketTimeoutException|ERR_NAME_NOT_RESOLVED|ERR_CONNECTION_RESET|DF-DFERH-01' | head -n 5"
 if ([string]::IsNullOrWhiteSpace($netErrs)) {
