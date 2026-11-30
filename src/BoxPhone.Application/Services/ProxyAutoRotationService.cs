@@ -56,9 +56,14 @@ public sealed class ProxyAutoRotationService : BackgroundService
         if (snapshots.Count == 0) return;
 
         var eligibleSerials = snapshots
-            .Where(s => s.State != DeviceLifecycleState.ResettingSession &&
-                        s.State != DeviceLifecycleState.WaitingForIpRotation &&
-                        s.State != DeviceLifecycleState.ShuttingDown)
+            .Where(s => s.State is not (
+                DeviceLifecycleState.Offline or
+                DeviceLifecycleState.Bootstrapping or
+                DeviceLifecycleState.CaptchaDetected or
+                DeviceLifecycleState.Faulted or
+                DeviceLifecycleState.ResettingSession or
+                DeviceLifecycleState.WaitingForIpRotation or
+                DeviceLifecycleState.ShuttingDown))
             .Select(s => s.Serial)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
@@ -72,14 +77,22 @@ public sealed class ProxyAutoRotationService : BackgroundService
             .Where(d => d.AssignedProxyId != null)
             .ToListAsync(ct);
 
+        var profilesById = await db.ProxyProfiles
+            .AsNoTracking()
+            .ToDictionaryAsync(p => p.Id, StringComparer.Ordinal, ct);
+
         foreach (var dev in activeProxyDevices)
         {
             if (!eligibleSerials.Contains(dev.Serial)) continue;
-            var profile = await db.ProxyProfiles.AsNoTracking().FirstOrDefaultAsync(p => p.Id == dev.AssignedProxyId, ct);
-            if (profile is null) continue;
+            if (string.IsNullOrWhiteSpace(dev.AssignedProxyId) ||
+                !profilesById.TryGetValue(dev.AssignedProxyId, out var profile))
+            {
+                continue;
+            }
 
             string? rotUrl = profile.RotationUrl ?? profile.ResetLinkUrl;
-            if (profile.AutoRotateMinutes > 0 && !string.IsNullOrWhiteSpace(rotUrl))
+            bool isDcomHiLink = string.Equals(profile.Type, "DcomHiLink", StringComparison.OrdinalIgnoreCase);
+            if (profile.AutoRotateMinutes > 0 && (isDcomHiLink || !string.IsNullOrWhiteSpace(rotUrl)))
             {
                 var upstream = _netCoordinator.ProxyFactory.Create(dev.Serial);
                 if (upstream.IsPinned)

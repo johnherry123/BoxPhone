@@ -18,13 +18,15 @@ public sealed class DynamicDeviceUpstreamProxy : IUpstreamProxy
 {
     private static readonly ConcurrentDictionary<string, (string Key, IUpstreamProxy Proxy)> SharedProxyRegistry
         = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Lock RegistryLock = new();
 
-    private readonly string               _serial;
-    private readonly IServiceScopeFactory _scopeFactory;
-    private readonly ILoggerFactory       _loggerFactory;
-    private volatile ProxyType            _lastKnownType = ProxyType.ExternalSocks5;
-    private volatile bool                 _typeResolved;
-    private int                           _criticalSectionPinCount;
+    private readonly string                              _serial;
+    private readonly IServiceScopeFactory                _scopeFactory;
+    private readonly ILoggerFactory                      _loggerFactory;
+    private readonly ILogger<DynamicDeviceUpstreamProxy> _log;
+    private volatile ProxyType                           _lastKnownType = ProxyType.ExternalSocks5;
+    private volatile bool                                _typeResolved;
+    private int                                          _criticalSectionPinCount;
 
     public bool IsPinned => Volatile.Read(ref _criticalSectionPinCount) > 0;
 
@@ -52,6 +54,7 @@ public sealed class DynamicDeviceUpstreamProxy : IUpstreamProxy
         _serial        = serial;
         _scopeFactory  = scopeFactory;
         _loggerFactory = loggerFactory;
+        _log           = loggerFactory.CreateLogger<DynamicDeviceUpstreamProxy>();
     }
 
     public ProxyType Type => _typeResolved ? _lastKnownType : (ResolveCurrent()?.Type ?? ProxyType.ExternalSocks5);
@@ -106,11 +109,14 @@ public sealed class DynamicDeviceUpstreamProxy : IUpstreamProxy
                     }
 
                     string key = $"{p.Id}|{p.Type}|{p.Host}|{p.Port}|{p.Username}|{p.Password}|{p.RotationUrl}|{p.ResetLinkUrl}|{p.LocalNicIp}";
-                    if (SharedProxyRegistry.TryGetValue(_serial, out var cached) && cached.Key == key)
+                    lock (RegistryLock)
                     {
-                        _lastKnownType = cached.Proxy.Type;
-                        _typeResolved  = true;
-                        return cached.Proxy;
+                        if (SharedProxyRegistry.TryGetValue(_serial, out var cached) && cached.Key == key)
+                        {
+                            _lastKnownType = cached.Proxy.Type;
+                            _typeResolved  = true;
+                            return cached.Proxy;
+                        }
                     }
 
                     IUpstreamProxy built;
@@ -143,30 +149,50 @@ public sealed class DynamicDeviceUpstreamProxy : IUpstreamProxy
                         built = new SmartAutoUpstreamProxy(_loggerFactory, opts, preferHttp);
                     }
 
-                    if (SharedProxyRegistry.TryGetValue(_serial, out var oldEntry) &&
-                        !ReferenceEquals(oldEntry.Proxy, built) &&
-                        oldEntry.Proxy is IAsyncDisposable oldDisposable)
+                    IAsyncDisposable? toDispose = null;
+                    lock (RegistryLock)
                     {
-                        _ = oldDisposable.DisposeAsync();
+                        if (SharedProxyRegistry.TryGetValue(_serial, out var existing) && existing.Key == key)
+                        {
+                            if (built is IAsyncDisposable unused) _ = unused.DisposeAsync();
+                            _lastKnownType = existing.Proxy.Type;
+                            _typeResolved  = true;
+                            return existing.Proxy;
+                        }
+
+                        if (SharedProxyRegistry.TryGetValue(_serial, out var oldEntry) &&
+                            !ReferenceEquals(oldEntry.Proxy, built) &&
+                            oldEntry.Proxy is IAsyncDisposable oldDisp)
+                        {
+                            toDispose = oldDisp;
+                        }
+
+                        SharedProxyRegistry[_serial] = (key, built);
                     }
 
-                    SharedProxyRegistry[_serial] = (key, built);
+                    if (toDispose is not null) _ = toDispose.DisposeAsync();
                     _lastKnownType = built.Type;
                     _typeResolved  = true;
                     return built;
                 }
             }
 
-            if (SharedProxyRegistry.TryRemove(_serial, out var evicted) && evicted.Proxy is IAsyncDisposable evictedDisp)
+            IAsyncDisposable? evictedDisp = null;
+            lock (RegistryLock)
             {
-                _ = evictedDisp.DisposeAsync();
+                if (SharedProxyRegistry.TryRemove(_serial, out var evicted) && evicted.Proxy is IAsyncDisposable d)
+                    evictedDisp = d;
             }
+            if (evictedDisp is not null) _ = evictedDisp.DisposeAsync();
         }
         catch (InvalidOperationException)
         {
             throw;
         }
-        catch { }
+        catch (Exception ex)
+        {
+            _log.LogDebug(ex, "[{S}] Proxy resolution warning.", _serial);
+        }
 
         return null;
     }

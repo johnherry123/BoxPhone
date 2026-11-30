@@ -57,8 +57,8 @@ public sealed class PcUsbNetworkCoordinator
     private readonly ConcurrentDictionary<string, int> _activeSessionResets = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, (string PreRotateIp, DateTimeOffset StartedUtc)> _recentManualRotations
         = new(StringComparer.OrdinalIgnoreCase);
-    private readonly SemaphoreSlim _pcWanLock          = new(1, 1);
-    private readonly SemaphoreSlim _proxyAssignmentLock = new(1, 1);
+    private readonly SemaphoreSlim _pcWanLock           = new(1, 1);
+    internal static readonly SemaphoreSlim ProxyAssignmentLock = new(1, 1);
 
     public SemaphoreSlim GetDeviceLock(string serial)
         => _deviceLocks.GetOrAdd(serial, static _ => new SemaphoreSlim(1, 1));
@@ -389,7 +389,7 @@ public sealed class PcUsbNetworkCoordinator
 
         // 2. STRICT 1-DEVICE = 1-UNIQUE-PROXY (serialized across concurrent onboarding threads):
         ProxyProfileEntity? assignedProfile = null;
-        await _proxyAssignmentLock.WaitAsync(ct);
+        await ProxyAssignmentLock.WaitAsync(ct);
         try
         {
             var usedByOthers = (await db.Devices
@@ -440,7 +440,7 @@ public sealed class PcUsbNetworkCoordinator
         }
         finally
         {
-            _proxyAssignmentLock.Release();
+            ProxyAssignmentLock.Release();
         }
         var dynProxy = _proxyFactory.Create(serial);
         DeviceActor? targetActor = _supervisor.TryGet(serial, out var foundActor) ? foundActor as DeviceActor : null;

@@ -30,8 +30,8 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
     private readonly PcUsbNetworkCoordinator             _netCoordinator;
     private readonly IHostEnvironment                    _env;
     private readonly Lazy<byte[]>                        _serverJar;
-    private DateTimeOffset                               _lastAdbAutoStartAttempt     = DateTimeOffset.MinValue;
-    private DateTimeOffset                               _lastOfflineReconnectAttempt = DateTimeOffset.MinValue;
+    private long                                         _lastAdbAutoStartAttemptTicks     = DateTimeOffset.MinValue.UtcTicks;
+    private long                                         _lastOfflineReconnectAttemptTicks = DateTimeOffset.MinValue.UtcTicks;
 
     private readonly bool    _allowUnsafePcDirectNetwork;
     private readonly bool    _requireZeroTunStealth;
@@ -90,10 +90,12 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
                 .Select(d => d.Serial)
                 .ToList();
 
+            long lastOfflineTicks = Interlocked.Read(ref _lastOfflineReconnectAttemptTicks);
+            long nowTicks = DateTimeOffset.UtcNow.UtcTicks;
             if (offlineSerials.Count > 0 &&
-                DateTimeOffset.UtcNow - _lastOfflineReconnectAttempt >= TimeSpan.FromSeconds(12))
+                (nowTicks - lastOfflineTicks) >= TimeSpan.FromSeconds(12).Ticks &&
+                Interlocked.CompareExchange(ref _lastOfflineReconnectAttemptTicks, nowTicks, lastOfflineTicks) == lastOfflineTicks)
             {
-                _lastOfflineReconnectAttempt = DateTimeOffset.UtcNow;
                 _log.LogWarning(
                     "[USB] Phát hiện thiết bị ADB bị treo 'offline' ({Serials}) — đang tự động gửi host:reconnect-offline (nếu vẫn offline, hãy rút cáp USB cắm lại hoặc tắt/bật Gỡ lỗi USB trên điện thoại).",
                     string.Join(", ", offlineSerials));
@@ -115,8 +117,10 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
 
     private void TryAutoStartAdbDaemon()
     {
-        if (DateTimeOffset.UtcNow - _lastAdbAutoStartAttempt < TimeSpan.FromSeconds(15)) return;
-        _lastAdbAutoStartAttempt = DateTimeOffset.UtcNow;
+        long lastTicks = Interlocked.Read(ref _lastAdbAutoStartAttemptTicks);
+        long nowTicks  = DateTimeOffset.UtcNow.UtcTicks;
+        if ((nowTicks - lastTicks) < TimeSpan.FromSeconds(15).Ticks) return;
+        if (Interlocked.CompareExchange(ref _lastAdbAutoStartAttemptTicks, nowTicks, lastTicks) != lastTicks) return;
 
         string? adbExe = FindAdbExecutable();
         if (adbExe is null) return;
@@ -124,7 +128,7 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
         try
         {
             _log.LogInformation("Starting local ADB daemon via {AdbExe}...", adbExe);
-            Process.Start(new ProcessStartInfo
+            using var proc = Process.Start(new ProcessStartInfo
             {
                 FileName        = adbExe,
                 Arguments       = "start-server",
@@ -196,7 +200,7 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
         // 3. Upsert device profile in SQLite WAL DB
         await UpsertDeviceInDbAsync(serial, model, manufacturer, width, height, ct);
 
-        // 4. Connect transport (ADB handshake → reverse port 10800→108XX → push & start scrcpy-server)
+        // 4. Connect transport + reverse port + local bridge with rollback on any error
         var prelimDescriptor = new DeviceDescriptor(serial, model, manufacturer, width, height, 10801);
         var transport = new DeviceTransportImpl(
             _loggerFactory.CreateLogger<DeviceTransportImpl>(),
@@ -205,63 +209,78 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
             prelimDescriptor,
             _serverJar.Value);
 
-        await transport.ConnectAsync(ct);
-
-        int assignedPcPort = _portMgr.GetPort(serial) ?? 10801;
-
-        // Also map phone:1080 → PC:assignedPcPort alongside phone:10800 → PC:assignedPcPort
-        await _adb.SetupReversePortAsync(serial, 1080, assignedPcPort, ct);
-        ReverseTunnelRegistry.Register(serial, assignedPcPort);
-
-        // 5. Start local Dual-Protocol (HTTP + SOCKS5 + DNS-over-TCP) Bridge on 127.0.0.1:<assignedPcPort>
-        //    Default (_allowUnsafePcDirectNetwork == false): strictly uses DatabaseUpstreamProxyFactory + HardKillSwitch Lock!
-        IUpstreamProxy upstreamProxy;
-        if (_allowUnsafePcDirectNetwork)
-        {
-            upstreamProxy = new DirectPcUpstreamProxy(
-                allowUnsafePcDirectNetwork: _allowUnsafePcDirectNetwork,
-                environmentName:            _env.EnvironmentName);
-        }
-        else if (!string.IsNullOrWhiteSpace(_pcVpnAdapterName))
-        {
-            upstreamProxy = new PcVpnAdapterUpstream(
-                new PcVpnAdapterOptions(_pcVpnAdapterName.Trim()),
-                _loggerFactory.CreateLogger<PcVpnAdapterUpstream>());
-        }
-        else
-        {
-            upstreamProxy = _proxyFactory.Create(serial);
-        }
-        var tunnelBridge = new Socks5TunnelBridge(
-            _loggerFactory.CreateLogger<Socks5TunnelBridge>(),
-            upstreamProxy,
-            _killSwitch,
-            serial,
-            assignedPcPort);
+        Socks5TunnelBridge? tunnelBridge = null;
+        bool reverse1080Added = false;
+        var lifecycleCts = new CancellationTokenSource();
 
         try
         {
+            await transport.ConnectAsync(ct);
+
+            int assignedPcPort = _portMgr.GetPort(serial) ?? 10801;
+
+            // Also map phone:1080 → PC:assignedPcPort alongside phone:10800 → PC:assignedPcPort
+            reverse1080Added = await _adb.SetupReversePortAsync(serial, 1080, assignedPcPort, ct);
+            ReverseTunnelRegistry.Register(serial, assignedPcPort);
+
+            // 5. Start local Dual-Protocol (HTTP + SOCKS5 + DNS-over-TCP) Bridge on 127.0.0.1:<assignedPcPort>
+            IUpstreamProxy upstreamProxy;
+            if (_allowUnsafePcDirectNetwork)
+            {
+                upstreamProxy = new DirectPcUpstreamProxy(
+                    allowUnsafePcDirectNetwork: _allowUnsafePcDirectNetwork,
+                    environmentName:            _env.EnvironmentName);
+            }
+            else if (!string.IsNullOrWhiteSpace(_pcVpnAdapterName))
+            {
+                upstreamProxy = new PcVpnAdapterUpstream(
+                    new PcVpnAdapterOptions(_pcVpnAdapterName.Trim()),
+                    _loggerFactory.CreateLogger<PcVpnAdapterUpstream>());
+            }
+            else
+            {
+                upstreamProxy = _proxyFactory.Create(serial);
+            }
+
+            tunnelBridge = new Socks5TunnelBridge(
+                _loggerFactory.CreateLogger<Socks5TunnelBridge>(),
+                upstreamProxy,
+                _killSwitch,
+                serial,
+                assignedPcPort);
+
             await tunnelBridge.StartAsync(ct);
         }
         catch
         {
+            lifecycleCts.Cancel();
+            lifecycleCts.Dispose();
             ReverseTunnelRegistry.Unregister(serial);
-            await transport.DisposeAsync();
+            if (tunnelBridge is not null)
+            {
+                try { await tunnelBridge.StopAsync(); } catch { }
+            }
+            if (reverse1080Added)
+            {
+                try { await _adb.RemoveReversePortAsync(serial, 1080, CancellationToken.None); } catch { }
+            }
+            try { await transport.DisposeAsync(); } catch { }
             throw;
         }
 
-        // Activate & verify Assigned Proxy + Timezone sync in background (keeps HardKillSwitch LOCKED if no proxy assigned!)
+        // Activate & verify Assigned Proxy + Timezone sync in background (tied to adapter lifetime!)
+        CancellationToken adapterLifeCt = lifecycleCts.Token;
         if (!_allowUnsafePcDirectNetwork)
         {
             _ = Task.Run(async () =>
             {
                 try
                 {
-                    await Task.Delay(500, CancellationToken.None);
-                    for (int attempt = 1; attempt <= 3; attempt++)
+                    await Task.Delay(500, adapterLifeCt);
+                    for (int attempt = 1; attempt <= 3 && !adapterLifeCt.IsCancellationRequested; attempt++)
                     {
                         var res = await _netCoordinator.ApplyAndVerifyDeviceNetworkAsync(
-                            serial, forceRotate: false, ct: CancellationToken.None);
+                            serial, forceRotate: false, ct: adapterLifeCt);
                         if (res.Success ||
                             res.Message.Contains("bắt buộc phải có 1 Proxy riêng biệt", StringComparison.Ordinal))
                         {
@@ -273,12 +292,16 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
                             _log.LogWarning(
                                 "[{S}] Initial USB network activation attempt {Attempt}/3 did not succeed ({Msg}) — retrying in 2.5s...",
                                 serial, attempt, res.Message);
-                            await Task.Delay(2_500, CancellationToken.None);
+                            await Task.Delay(2_500, adapterLifeCt);
                         }
                     }
                 }
-                catch { }
-            });
+                catch (OperationCanceledException) { }
+                catch (Exception ex)
+                {
+                    _log.LogWarning(ex, "[{S}] Background initial USB network activation failed.", serial);
+                }
+            }, CancellationToken.None);
         }
         else
         {
@@ -288,14 +311,15 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
             {
                 try
                 {
-                    await Task.Delay(500, CancellationToken.None);
-                    await _netCoordinator.EnsureUsbCableTunnelAsync(_adb, serial, CancellationToken.None);
+                    await Task.Delay(500, adapterLifeCt);
+                    await _netCoordinator.EnsureUsbCableTunnelAsync(_adb, serial, adapterLifeCt);
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (OperationCanceledException) { }
+                catch (Exception ex)
                 {
                     _log.LogWarning(ex, "[{S}] Dev-mode USB cable tunnel bootstrap warning.", serial);
                 }
-            });
+            }, CancellationToken.None);
         }
 
         // 6. Wire H.264 NAL fan-out: ScrcpyVideoSocket → H264FrameDecoder + VideoNalBroadcaster + Actor
@@ -319,7 +343,7 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
         {
             VisionFps = 20
         };
-        decoder.Start(ct);
+        decoder.Start(adapterLifeCt);
 
         var broadcaster = new VideoNalBroadcaster();
         DecoderRegistry.Register(serial, decoder);
@@ -340,30 +364,29 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
             ScrcpyControlRegistry.Register(serial, newCtrl, getScreenSize);
         };
 
-        var pumpCts  = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var pumpTask = Task.Run(async () =>
         {
             try
             {
-                while (!pumpCts.Token.IsCancellationRequested)
+                while (!adapterLifeCt.IsCancellationRequested)
                 {
                     var currentVideo = transport.VideoSocket;
                     if (currentVideo is null)
                     {
-                        await Task.Delay(200, pumpCts.Token);
+                        await Task.Delay(200, adapterLifeCt);
                         continue;
                     }
 
-                    await foreach (var nal in currentVideo.NalUnits.ReadAllAsync(pumpCts.Token))
+                    await foreach (var nal in currentVideo.NalUnits.ReadAllAsync(adapterLifeCt))
                     {
                         decoderChannel.Writer.TryWrite(nal);
                         broadcaster.Publish(nal);
                         actorChannel.Writer.TryWrite(nal);
                     }
 
-                    if (!pumpCts.Token.IsCancellationRequested)
+                    if (!adapterLifeCt.IsCancellationRequested)
                     {
-                        await Task.Delay(200, pumpCts.Token);
+                        await Task.Delay(200, adapterLifeCt);
                     }
                 }
             }
@@ -401,9 +424,9 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
                 ReverseTunnelRegistry.Unregister(serial);
                 try { await _adb.RemoveReversePortAsync(serial, 1080, CancellationToken.None); } catch { }
 
-                await pumpCts.CancelAsync();
+                await lifecycleCts.CancelAsync();
                 try { await pumpTask.WaitAsync(TimeSpan.FromSeconds(2)); } catch { }
-                pumpCts.Dispose();
+                lifecycleCts.Dispose();
 
                 await decoder.DisposeAsync();
                 await tunnelBridge.StopAsync();
@@ -483,21 +506,31 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
 
             if (string.IsNullOrWhiteSpace(entity.AssignedProxyId))
             {
-                var usedIds = await db.Devices
-                    .Where(d => d.AssignedProxyId != null && d.Serial != serial)
-                    .Select(d => d.AssignedProxyId!)
-                    .ToListAsync(ct);
-
-                var freeProxy = await db.ProxyProfiles
-                    .FirstOrDefaultAsync(p => !usedIds.Contains(p.Id), ct);
-
-                if (freeProxy is not null)
+                await PcUsbNetworkCoordinator.ProxyAssignmentLock.WaitAsync(ct);
+                try
                 {
-                    entity.AssignedProxyId = freeProxy.Id;
-                    entity.ProxyProfileId  = freeProxy.Id;
-                    entity.NetworkMode     = "pc-proxy";
-                    _log.LogInformation("[{S}] Auto-assigned proxy {Host}:{Port} from pool.",
-                        serial, freeProxy.Host, freeProxy.Port);
+                    var usedIds = await db.Devices
+                        .Where(d => d.AssignedProxyId != null && d.Serial != serial)
+                        .Select(d => d.AssignedProxyId!)
+                        .ToListAsync(ct);
+
+                    var freeProxy = await db.ProxyProfiles
+                        .FirstOrDefaultAsync(p => !usedIds.Contains(p.Id), ct);
+
+                    if (freeProxy is not null)
+                    {
+                        entity.AssignedProxyId = freeProxy.Id;
+                        entity.ProxyProfileId  = freeProxy.Id;
+                        entity.NetworkMode     = "pc-proxy";
+                        _log.LogInformation("[{S}] Auto-assigned proxy {Host}:{Port} from pool.",
+                            serial, freeProxy.Host, freeProxy.Port);
+                    }
+                    await db.SaveChangesAsync(ct);
+                    return;
+                }
+                finally
+                {
+                    PcUsbNetworkCoordinator.ProxyAssignmentLock.Release();
                 }
             }
 

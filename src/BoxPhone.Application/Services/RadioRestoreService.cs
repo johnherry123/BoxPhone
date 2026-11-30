@@ -33,11 +33,13 @@ public sealed class RadioRestoreService : IHostedService
 
         try
         {
-            var devices = await adb.GetDeviceListAsync(cancellationToken);
+            using var listCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            listCts.CancelAfter(PerDeviceTimeout);
+            var devices = await adb.GetDeviceListAsync(listCts.Token);
             var ready = devices.Where(d => d.State == "device").Select(d => d.Serial).ToList();
             await Task.WhenAll(ready.Select(serial => RestoreAsync(serial, cancellationToken)));
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             _log.LogWarning(ex, "Radio restore on shutdown skipped.");
         }

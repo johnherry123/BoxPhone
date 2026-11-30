@@ -35,11 +35,19 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
 
     private const string BinaryPath  = "/data/local/tmp/sing-box";
     private const string ConfigPath  = "/data/local/tmp/sing-box.json";
-    private const string ReadyMarker = "/data/local/tmp/.bp_singbox_redirect_v2";
+    public  const string ReadyMarker = "/data/local/tmp/.bp_singbox_redirect_v2";
     private const int    BypassGid   = 23333;
     private const int    RedirPort   = 10888;
     private const int    DnsPort     = 10853;
     private const int    SocksPort   = 10800;
+
+    public static string HealthProbeCommand =>
+        $"[ -f {ReadyMarker} ] && " +
+        $"su -c 'pidof sing-box >/dev/null 2>&1 && " +
+        $"ip addr show bp0 2>/dev/null | grep -q 10.254.0.1 && " +
+        $"iptables -t nat -L BP_NAT_OUT -n 2>/dev/null | grep -q {RedirPort} && " +
+        $"iptables -t filter -L BP_FLT_OUT -n 2>/dev/null | grep -q REJECT' && " +
+        "echo BP_SINGBOX_ACTIVE || echo NO_ROOT_MARKER";
 
     public string StrategyName => "RootTProxy";
 

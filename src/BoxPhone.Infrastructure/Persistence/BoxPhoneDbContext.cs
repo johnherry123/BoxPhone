@@ -4,7 +4,9 @@
 // ===========================================================================
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using System.Data.Common;
+using System.Globalization;
 using BoxPhone.Infrastructure.Persistence.Entities;
 
 namespace BoxPhone.Infrastructure.Persistence;
@@ -25,7 +27,7 @@ internal sealed class SqliteWalInterceptor : DbConnectionInterceptor
     {
         await using var cmd = connection.CreateCommand();
         cmd.CommandText =
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-65536; PRAGMA busy_timeout=5000;";
+            "PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-65536;";
         await cmd.ExecuteNonQueryAsync(ct);
         await base.ConnectionOpenedAsync(connection, eventData, ct);
     }
@@ -34,9 +36,18 @@ internal sealed class SqliteWalInterceptor : DbConnectionInterceptor
     {
         using var cmd = connection.CreateCommand();
         cmd.CommandText =
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-65536; PRAGMA busy_timeout=5000;";
+            "PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-65536;";
         cmd.ExecuteNonQuery();
     }
+}
+
+internal sealed class UtcDateTimeOffsetConverter : ValueConverter<DateTimeOffset, string>
+{
+    public UtcDateTimeOffsetConverter()
+        : base(
+            v => v.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ", CultureInfo.InvariantCulture),
+            s => DateTimeOffset.Parse(s, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal))
+    { }
 }
 
 // ---------------------------------------------------------------------------
@@ -45,6 +56,11 @@ internal sealed class SqliteWalInterceptor : DbConnectionInterceptor
 public sealed class BoxPhoneDbContext : DbContext
 {
     public BoxPhoneDbContext(DbContextOptions<BoxPhoneDbContext> options) : base(options) { }
+
+    protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+    {
+        configurationBuilder.Properties<DateTimeOffset>().HaveConversion<UtcDateTimeOffsetConverter>();
+    }
 
     public DbSet<DeviceEntity>             Devices           => Set<DeviceEntity>();
     public DbSet<ProxyProfileEntity>       ProxyProfiles     => Set<ProxyProfileEntity>();

@@ -38,7 +38,9 @@ public sealed class ReverseTunnelWatchdog : BackgroundService
     private readonly TimeSpan                         _interval;
     private readonly bool                             _unsafeDirect;
 
-    private readonly ConcurrentDictionary<string, (int Failures, DateTimeOffset NextTry)> _backoff
+    private readonly ConcurrentDictionary<string, (int Failures, DateTimeOffset NextTry)> _reverseBackoff
+        = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, (int Failures, DateTimeOffset NextTry)> _healthBackoff
         = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, int> _probeTicks
         = new(StringComparer.OrdinalIgnoreCase);
@@ -102,50 +104,68 @@ public sealed class ReverseTunnelWatchdog : BackgroundService
         var missing = ReverseTunnelHealth.FindMissing(actual, pcPort);
         if (missing.Count == 0)
         {
+            _reverseBackoff.TryRemove(serial, out _);
+
             if (!_unsafeDirect)
             {
                 int tick = _probeTicks.AddOrUpdate(serial, 1, static (_, prev) => prev + 1);
                 if (tick % 5 == 0)
                 {
-                    bool vpnNeedsRepair = false;
+                    bool tunnelNeedsRepair = false;
                     try
                     {
 #pragma warning disable CS0618
                         string probe = await adb.ShellCommandAsync(
                             serial,
-                            $"[ -f {VpnApkBootstrapper.ReadyMarker} ] && ({VpnApkBootstrapper.HealthProbeCommand}) || echo NO_VPN_MARKER",
+                            $"if [ -f {RootTProxyBootstrapper.ReadyMarker} ]; then {RootTProxyBootstrapper.HealthProbeCommand}; " +
+                            $"elif [ -f {VpnApkBootstrapper.ReadyMarker} ]; then ({VpnApkBootstrapper.HealthProbeCommand}); " +
+                            "else echo NO_MARKER; fi",
                             ct);
-                        if (!probe.Contains("NO_VPN_MARKER", StringComparison.Ordinal) &&
-                            !VpnApkBootstrapper.IsVpnTunnelHealthy(probe))
+
+                        if (probe.Contains("NO_MARKER", StringComparison.Ordinal))
                         {
-                            vpnNeedsRepair = true;
+                            // Neither root sing-box nor VPN marker exists yet
+                        }
+                        else if (probe.Contains("NO_ROOT_MARKER", StringComparison.Ordinal))
+                        {
+                            tunnelNeedsRepair = true;
+                        }
+                        else if (!probe.Contains("BP_SINGBOX_ACTIVE", StringComparison.Ordinal) &&
+                                 !VpnApkBootstrapper.IsVpnTunnelHealthy(probe))
+                        {
+                            tunnelNeedsRepair = true;
                         }
 #pragma warning restore CS0618
                     }
                     catch (OperationCanceledException) { throw; }
                     catch { /* ignore transient shell hiccup */ }
 
-                    if (vpnNeedsRepair)
+                    if (tunnelNeedsRepair)
                     {
-                        if (_backoff.TryGetValue(serial, out var vb) && DateTimeOffset.UtcNow < vb.NextTry)
+                        if (_healthBackoff.TryGetValue(serial, out var vb) && DateTimeOffset.UtcNow < vb.NextTry)
                             return false;
 
                         _killSwitch.Engage(serial, KillReason.ProxyDisconnected);
-                        _log.LogWarning("[{S}] VPN tun0 or underlying network inactive — re-applying tunnel.", serial);
+                        _log.LogWarning("[{S}] In-device proxy/VPN health check failed — re-applying tunnel.", serial);
                         var healRes = await _net.ApplyAndVerifyDeviceNetworkAsync(
                             serial, forceRotate: false, ct: ct, isBackgroundPoll: false);
                         if (!healRes.Success)
                         {
-                            int fails = _backoff.TryGetValue(serial, out var prev) ? prev.Failures + 1 : 1;
+                            int fails = _healthBackoff.TryGetValue(serial, out var prev) ? prev.Failures + 1 : 1;
                             var wait  = TimeSpan.FromSeconds(Math.Min(15, 1 << Math.Min(fails, 4)));
-                            _backoff[serial] = (fails, DateTimeOffset.UtcNow + wait);
+                            _healthBackoff[serial] = (fails, DateTimeOffset.UtcNow + wait);
                             return false;
                         }
                     }
+
+                    _healthBackoff.TryRemove(serial, out _);
                 }
             }
+            else
+            {
+                _healthBackoff.TryRemove(serial, out _);
+            }
 
-            _backoff.TryRemove(serial, out _);
             return true;
         }
 
@@ -154,7 +174,7 @@ public sealed class ReverseTunnelWatchdog : BackgroundService
         _log.LogWarning("[{S}] adb reverse mapping LOST for phone port(s) {Ports} — Kill-Switch ENGAGED, repairing.",
             serial, string.Join(",", missing));
 
-        if (_backoff.TryGetValue(serial, out var b) && DateTimeOffset.UtcNow < b.NextTry)
+        if (_reverseBackoff.TryGetValue(serial, out var b) && DateTimeOffset.UtcNow < b.NextTry)
             return false;
 
         // 2. re-create mappings
@@ -165,9 +185,9 @@ public sealed class ReverseTunnelWatchdog : BackgroundService
         var after = allOk ? await adb.ListReversePortsAsync(serial, ct) : actual;
         if (!allOk || ReverseTunnelHealth.FindMissing(after, pcPort).Count > 0)
         {
-            int fails = _backoff.TryGetValue(serial, out var prev) ? prev.Failures + 1 : 1;
+            int fails = _reverseBackoff.TryGetValue(serial, out var prev) ? prev.Failures + 1 : 1;
             var wait  = TimeSpan.FromSeconds(Math.Min(15, 1 << Math.Min(fails, 4)));
-            _backoff[serial] = (fails, DateTimeOffset.UtcNow + wait);
+            _reverseBackoff[serial] = (fails, DateTimeOffset.UtcNow + wait);
             _log.LogError("[{S}] Reverse mapping repair failed (#{N}) — staying locked, retry in {W}s.", serial, fails, wait.TotalSeconds);
             return false;
         }
@@ -183,12 +203,16 @@ public sealed class ReverseTunnelWatchdog : BackgroundService
                 serial, forceRotate: false, ct: ct, isBackgroundPoll: false);
             if (!res.Success)
             {
+                int fails = _reverseBackoff.TryGetValue(serial, out var prev) ? prev.Failures + 1 : 1;
+                var wait  = TimeSpan.FromSeconds(Math.Min(15, 1 << Math.Min(fails, 4)));
+                _reverseBackoff[serial] = (fails, DateTimeOffset.UtcNow + wait);
                 _log.LogWarning("[{S}] Reverse mapping restored but network re-verification failed: {Msg}", serial, res.Message);
                 return false;
             }
         }
 
-        _backoff.TryRemove(serial, out _);
+        _reverseBackoff.TryRemove(serial, out _);
+        _healthBackoff.TryRemove(serial, out _);
         _log.LogInformation("[{S}] Reverse tunnel repaired and network re-verified.", serial);
         return true;
     }

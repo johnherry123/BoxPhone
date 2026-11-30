@@ -31,7 +31,12 @@ public sealed class DeviceClockSyncService : BackgroundService
             var adb = ScrcpyControlRegistry.SharedAdb;
             if (adb is null) continue;
 
-            foreach (var snap in _supervisor.GetAllSnapshots())
+            var snapshots = _supervisor.GetAllSnapshots();
+            var activeSerials = snapshots.Select(s => s.Serial).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (string staleKey in _lastSync.Keys.Where(k => !activeSerials.Contains(k)).ToList())
+                _lastSync.Remove(staleKey);
+
+            foreach (var snap in snapshots)
             {
                 if (snap.State is DeviceLifecycleState.Offline or DeviceLifecycleState.Bootstrapping
                     or DeviceLifecycleState.ResettingSession or DeviceLifecycleState.ShuttingDown)
@@ -46,7 +51,7 @@ public sealed class DeviceClockSyncService : BackgroundService
                     _lastSync[snap.Serial] = DateTimeOffset.UtcNow;
                     _log.LogDebug("[{S}] Phone clock synced from PC.", snap.Serial);
                 }
-                catch (OperationCanceledException) { return; }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
                 catch (Exception ex)
                 {
                     _log.LogDebug("[{S}] Clock sync skipped: {Msg}", snap.Serial, ex.Message);

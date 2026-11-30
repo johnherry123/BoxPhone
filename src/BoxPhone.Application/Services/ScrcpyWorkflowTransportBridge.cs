@@ -36,9 +36,11 @@ public sealed partial class ScrcpyWorkflowTransportBridge(
         string xml = await Adb.ShellCommandAsync(serial, "uiautomator dump /dev/stdout 2>/dev/null", ct);
         if (xml.Contains("<hierarchy", StringComparison.OrdinalIgnoreCase)) return xml;
 
-        string file = $"/data/local/tmp/bp_wf_{serial}.xml";
+        string safeSerial = new string(serial.Where(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.').ToArray());
+        if (string.IsNullOrEmpty(safeSerial)) safeSerial = "dev";
+        string file = $"/data/local/tmp/bp_wf_{safeSerial}.xml";
         return await Adb.ShellCommandAsync(serial,
-            $"rm -f {file}; uiautomator dump {file} >/dev/null 2>&1 && cat {file}", ct);
+            $"rm -f {file}; uiautomator dump {file} >/dev/null 2>&1 && cat {file}; rm -f {file}", ct);
     }
 
     [GeneratedRegex(@"(\d{3,5})x(\d{3,5})", RegexOptions.CultureInvariant)]
@@ -46,6 +48,8 @@ public sealed partial class ScrcpyWorkflowTransportBridge(
 
     public async ValueTask<(int Width, int Height)> GetDeviceSizeAsync(string serial, CancellationToken ct)
     {
+        var live = ScrcpyControlRegistry.GetScreenSize(serial);
+        if (live.Width > 0 && live.Height > 0) return live;
         if (_sizes.TryGetValue(serial, out var cached)) return cached;
 
         string wm = await Adb.ShellCommandAsync(serial, "wm size", ct);
@@ -54,7 +58,8 @@ public sealed partial class ScrcpyWorkflowTransportBridge(
         if (!m.Success) return (0, 0);
 
         var size = (int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value));
-        _sizes[serial] = size;
+        if (size.Item1 > 0 && size.Item2 > 0)
+            _sizes[serial] = size;
         return size;
     }
 
