@@ -15,6 +15,7 @@ public static class ScrcpyControlRegistry
     private static readonly ConcurrentDictionary<string, Action<string, string>> _clipboardHandlers = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, Func<(int Width, int Height)>> _screenSizes = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, string> _pendingUsb = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Lock _regLock = new();
     private static AdbSmartSocketClient? _sharedAdb;
 
     /// <summary>
@@ -27,18 +28,29 @@ public static class ScrcpyControlRegistry
 
     public static void Register(string serial, ScrcpyControlSocket control, Func<(int Width, int Height)>? getScreenSize = null)
     {
-        Unregister(serial);
+        lock (_regLock)
+        {
+            UnregisterCore(serial);
 
-        Action<string, string> handler = (s, text) =>
-            OnClipboardReceived?.Invoke(string.IsNullOrWhiteSpace(s) ? serial : s, text);
+            Action<string, string> handler = (s, text) =>
+                OnClipboardReceived?.Invoke(string.IsNullOrWhiteSpace(s) ? serial : s, text);
 
-        control.OnClipboardReceived += handler;
-        _clipboardHandlers[serial] = handler;
-        _controls[serial] = control;
-        if (getScreenSize is not null) _screenSizes[serial] = getScreenSize;
+            control.OnClipboardReceived += handler;
+            _clipboardHandlers[serial] = handler;
+            _controls[serial] = control;
+            if (getScreenSize is not null) _screenSizes[serial] = getScreenSize;
+        }
     }
 
     public static void Unregister(string serial)
+    {
+        lock (_regLock)
+        {
+            UnregisterCore(serial);
+        }
+    }
+
+    private static void UnregisterCore(string serial)
     {
         if (_controls.TryRemove(serial, out var oldControl) &&
             _clipboardHandlers.TryRemove(serial, out var oldHandler))

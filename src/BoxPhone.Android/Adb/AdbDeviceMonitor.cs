@@ -44,22 +44,42 @@ public sealed class AdbDeviceMonitor : IAsyncDisposable
 
     public void Start()
     {
-        if (_monitorTask is not null)
-            throw new InvalidOperationException("AdbDeviceMonitor is already running.");
+        lock (_stateLock)
+        {
+            if (_monitorTask is not null)
+                throw new InvalidOperationException("AdbDeviceMonitor is already running.");
 
-        _cts         = new CancellationTokenSource();
-        _monitorTask = Task.Run(() => MonitorLoopAsync(_cts.Token));
+            _cts         = new CancellationTokenSource();
+            _monitorTask = Task.Run(() => MonitorLoopAsync(_cts.Token));
+        }
         _log.LogInformation("AdbDeviceMonitor started.");
     }
 
     public async ValueTask StopAsync()
     {
-        if (_cts is null) return;
-        await _cts.CancelAsync();
-        if (_monitorTask is not null)
+        CancellationTokenSource? cts;
+        Task? monitorTask;
+        lock (_stateLock)
         {
-            try { await _monitorTask.ConfigureAwait(false); }
-            catch (OperationCanceledException) { }
+            cts          = _cts;
+            monitorTask  = _monitorTask;
+            _cts         = null;
+            _monitorTask = null;
+        }
+        if (cts is null) return;
+
+        try
+        {
+            await cts.CancelAsync();
+            if (monitorTask is not null)
+            {
+                try { await monitorTask.ConfigureAwait(false); }
+                catch (OperationCanceledException) { }
+            }
+        }
+        finally
+        {
+            cts.Dispose();
         }
         _eventChannel.Writer.TryComplete();
         _log.LogInformation("AdbDeviceMonitor stopped.");
@@ -139,7 +159,11 @@ public sealed class AdbDeviceMonitor : IAsyncDisposable
         while (!ct.IsCancellationRequested)
         {
             await ReadExactAsync(stream, lenBuf.AsMemory(), ct);
-            int len = Convert.ToInt32(Encoding.ASCII.GetString(lenBuf), 16);
+            if (!int.TryParse(Encoding.ASCII.GetString(lenBuf), System.Globalization.NumberStyles.HexNumber, null, out int len) ||
+                len < 0 || len > 1024 * 1024)
+            {
+                throw new AdbException("Invalid host:track-devices length prefix.");
+            }
 
             string deviceList = string.Empty;
             if (len > 0)

@@ -263,9 +263,13 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
                 "echo CFG:$(settings get global bp_test_net_id 2>/dev/null); dumpsys connectivity 2>/dev/null | grep 'type: TEST_NETWORK'",
                 ct);
             var cfgMatch = Regex.Match(probe, @"CFG:(\d+)");
-            var netMatch = Regex.Match(probe, @"type:\s*TEST_NETWORK.*state:\s*CONNECTED/CONNECTED.*network\{(\d+)\}");
-            if (cfgMatch.Success && netMatch.Success &&
-                string.Equals(cfgMatch.Groups[1].Value, netMatch.Groups[1].Value, StringComparison.Ordinal))
+            var netMatch = Regex.Match(
+                probe,
+                @"(?:network\{(\d+)\}[^\r\n]*type:\s*TEST_NETWORK[^\r\n]*state:\s*CONNECTED/CONNECTED|type:\s*TEST_NETWORK[^\r\n]*state:\s*CONNECTED/CONNECTED[^\r\n]*network\{(\d+)\})",
+                RegexOptions.CultureInvariant);
+            string? activeNet = netMatch.Success ? (netMatch.Groups[1].Success ? netMatch.Groups[1].Value : netMatch.Groups[2].Value) : null;
+            if (cfgMatch.Success && activeNet is not null &&
+                string.Equals(cfgMatch.Groups[1].Value, activeNet, StringComparison.Ordinal))
             {
                 return;
             }
@@ -289,10 +293,11 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
             {
                 try
                 {
-                    await _adb.ShellCommandAsync(serial, BuildStartUnmeteredTestNetCommand(RemoteJar), CancellationToken.None);
+                    using var helperCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                    await _adb.ShellCommandAsync(serial, BuildStartUnmeteredTestNetCommand(RemoteJar), helperCts.Token);
                 }
                 catch { /* detached daemon holds shell fd until killed */ }
-            });
+            }, CancellationToken.None);
 
             for (int i = 0; i < 6; i++)
             {

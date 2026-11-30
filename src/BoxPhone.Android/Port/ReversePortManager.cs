@@ -2,6 +2,7 @@
 // BoxPhone.Android.Port — Reverse Port Manager
 // Quản lý ánh xạ cổng ngược USB: Phone:10800 → PC:108XX
 // ===========================================================================
+using System.Collections.Concurrent;
 using BoxPhone.Android.Adb;
 
 namespace BoxPhone.Android.Port;
@@ -16,9 +17,10 @@ public sealed class ReversePortManager
     private const int PortRangeEnd   = 10899;
     private const int PhonePort      = 10800;
 
-    private readonly object          _lock         = new();
-    private readonly HashSet<int>    _usedPorts    = [];
-    private readonly Dictionary<string, int> _serialToPort = [];
+    private readonly object                         _lock         = new();
+    private readonly HashSet<int>                   _usedPorts    = [];
+    private readonly Dictionary<string, int>        _serialToPort = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _serialOps = new(StringComparer.Ordinal);
 
     public ReversePortManager(ILogger<ReversePortManager> log, AdbSmartSocketClient adb)
     {
@@ -29,43 +31,71 @@ public sealed class ReversePortManager
     /// <summary>Cấp phát port và thiết lập reverse forwarding cho 1 thiết bị.</summary>
     public async ValueTask<int> AllocateAndSetupAsync(string serial, CancellationToken ct)
     {
-        int port = AllocatePort(serial);
-        _log.LogInformation("[{S}] Setting up reverse port {Phone}→{Pc}...", serial, PhonePort, port);
-
-        bool success = await _adb.SetupReversePortAsync(serial, PhonePort, port, ct);
-        if (!success)
+        var gate = _serialOps.GetOrAdd(serial, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
         {
-            ReleasePort(serial);
-            throw new InvalidOperationException(
-                $"Failed to setup reverse port for {serial}. ADB returned failure.");
-        }
+            int port = AllocatePort(serial);
+            _log.LogInformation("[{S}] Setting up reverse port {Phone}→{Pc}...", serial, PhonePort, port);
 
-        _log.LogInformation("[{S}] Reverse port established: Phone:{Phone} → PC:{Pc}",
-                             serial, PhonePort, port);
-        return port;
+            bool success = false;
+            try
+            {
+                success = await _adb.SetupReversePortAsync(serial, PhonePort, port, ct);
+            }
+            catch
+            {
+                ReleasePort(serial);
+                throw;
+            }
+
+            if (!success)
+            {
+                ReleasePort(serial);
+                throw new InvalidOperationException(
+                    $"Failed to setup reverse port for {serial}. ADB returned failure.");
+            }
+
+            _log.LogInformation("[{S}] Reverse port established: Phone:{Phone} → PC:{Pc}",
+                                 serial, PhonePort, port);
+            return port;
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 
     /// <summary>Giải phóng và xóa reverse port forwarding.</summary>
     public async ValueTask ReleaseAsync(string serial, CancellationToken ct)
     {
-        int port;
-        lock (_lock)
-        {
-            if (!_serialToPort.TryGetValue(serial, out port)) return;
-        }
-
+        var gate = _serialOps.GetOrAdd(serial, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
         try
         {
-            await _adb.RemoveReversePortAsync(serial, PhonePort, ct);
-            _log.LogInformation("[{S}] Reverse port {P} released.", serial, port);
-        }
-        catch (Exception ex)
-        {
-            _log.LogWarning(ex, "[{S}] Failed to remove reverse port {P} from ADB.", serial, port);
+            int port;
+            lock (_lock)
+            {
+                if (!_serialToPort.TryGetValue(serial, out port)) return;
+            }
+
+            try
+            {
+                await _adb.RemoveReversePortAsync(serial, PhonePort, ct);
+                _log.LogInformation("[{S}] Reverse port {P} released.", serial, port);
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning(ex, "[{S}] Failed to remove reverse port {P} from ADB.", serial, port);
+            }
+            finally
+            {
+                ReleasePort(serial);
+            }
         }
         finally
         {
-            ReleasePort(serial);
+            gate.Release();
         }
     }
 
@@ -100,7 +130,10 @@ public sealed class ReversePortManager
     {
         try
         {
-            using var probe = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            using var probe = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
+            {
+                ExclusiveAddressUse = true
+            };
             probe.Bind(new IPEndPoint(IPAddress.Loopback, port));
             return true;
         }

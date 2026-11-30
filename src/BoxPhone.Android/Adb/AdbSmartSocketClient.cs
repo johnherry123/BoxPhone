@@ -284,9 +284,9 @@ public sealed class AdbSmartSocketClient : IAsyncDisposable
 
     internal async ValueTask<AdbSession> OpenSessionAsync(CancellationToken ct)
     {
-        Socket? socket = null;
         for (int attempt = 0; attempt < AdbConstants.ConnectMaxRetries; attempt++)
         {
+            Socket? socket = null;
             try
             {
                 socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
@@ -301,10 +301,14 @@ public sealed class AdbSmartSocketClient : IAsyncDisposable
                                               && !ct.IsCancellationRequested)
             {
                 socket?.Dispose();
-                socket = null;
                 _log.LogWarning("ADB connect attempt {A}/{Max} failed: {Msg}. Retry in {D}ms...",
                     attempt + 1, AdbConstants.ConnectMaxRetries, ex.Message, AdbConstants.ConnectRetryMs);
                 await Task.Delay(AdbConstants.ConnectRetryMs * (attempt + 1), ct); // linear back-off
+            }
+            catch
+            {
+                socket?.Dispose();
+                throw;
             }
         }
 
@@ -416,10 +420,16 @@ public sealed class AdbSession : IAsyncDisposable
     /// <summary>Switches this session's transport to a specific device serial.</summary>
     internal async ValueTask SwitchTransportAsync(string serial, CancellationToken ct)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(serial);
         string cmd = $"host:transport:{serial}";
         await WriteHostMessageAsync(cmd, ct);
 
         string status = await ReadExactStringAsync(4, ct);
+        if (status == "FAIL")
+        {
+            string err = await TryReadFailureReasonAsync(ct);
+            throw new AdbException($"Transport switch to '{serial}' rejected: {err}");
+        }
         if (status != "OKAY")
             throw new AdbException($"Transport switch to '{serial}' rejected: status='{status}'.");
     }
@@ -431,6 +441,11 @@ public sealed class AdbSession : IAsyncDisposable
         await WriteHostMessageAsync(service, ct);
 
         string status = await ReadExactStringAsync(4, ct);
+        if (status == "FAIL")
+        {
+            string err = await TryReadFailureReasonAsync(ct);
+            throw new AdbException($"Shell command rejected '{command}': {err}");
+        }
         if (status != "OKAY")
             throw new AdbException($"Shell command rejected '{command}': status='{status}'.");
 
@@ -460,6 +475,11 @@ public sealed class AdbSession : IAsyncDisposable
         await WriteHostMessageAsync(service, ct);
 
         string status = await ReadExactStringAsync(4, ct);
+        if (status == "FAIL")
+        {
+            string err = await TryReadFailureReasonAsync(ct);
+            throw new AdbException($"Exec command rejected '{command}': {err}");
+        }
         if (status != "OKAY")
             throw new AdbException($"Exec command rejected '{command}': status='{status}'.");
 
@@ -485,6 +505,11 @@ public sealed class AdbSession : IAsyncDisposable
     {
         await WriteHostMessageAsync(socketSpec, ct);
         string status = await ReadExactStringAsync(4, ct);
+        if (status == "FAIL")
+        {
+            string err = await TryReadFailureReasonAsync(ct);
+            throw new AdbException($"Cannot open raw socket '{socketSpec}': {err}");
+        }
         if (status != "OKAY")
             throw new AdbException(
                 $"Cannot open raw socket '{socketSpec}': status='{status}'.");
@@ -497,15 +522,22 @@ public sealed class AdbSession : IAsyncDisposable
                                             string remotePath, int permissions,
                                             CancellationToken ct)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(remotePath);
+
         // 1. Open SYNC service
         await WriteHostMessageAsync("sync:", ct);
         string ok = await ReadExactStringAsync(4, ct);
+        if (ok == "FAIL")
+            throw new AdbException($"SYNC service open failed: {await TryReadFailureReasonAsync(ct)}");
         if (ok != "OKAY")
-            throw new AdbException("SYNC service open failed.");
+            throw new AdbException($"SYNC service open failed (status='{ok}').");
 
         // 2. SEND request  — opcode(4LE) + pathlen(4LE) + "path,perm"
         string pathAndMode = $"{remotePath},{permissions}";
         byte[] pathBytes   = Encoding.UTF8.GetBytes(pathAndMode);
+        if (pathBytes.Length > 1024)
+            throw new ArgumentException($"ADB remote path exceeds 1024 bytes: {remotePath}", nameof(remotePath));
+
         byte[] sendHdr     = new byte[8];
         BinaryPrimitives.WriteUInt32LittleEndian(sendHdr.AsSpan(0), (uint)SyncOpcode.Send);
         BinaryPrimitives.WriteUInt32LittleEndian(sendHdr.AsSpan(4), (uint)pathBytes.Length);
@@ -542,10 +574,16 @@ public sealed class AdbSession : IAsyncDisposable
         if (respCode == (uint)SyncOpcode.Fail)
         {
             uint errLen = BinaryPrimitives.ReadUInt32LittleEndian(resp.AsSpan(4));
-            byte[] errBuf = new byte[errLen];
+            int boundedLen = (int)Math.Min(errLen, 65_536u);
+            if (boundedLen == 0)
+                throw new AdbException("SYNC PUSH failed (FAIL with empty reason).");
+
+            byte[] errBuf = new byte[boundedLen];
             await ReadExactAsync(errBuf.AsMemory(), ct);
             throw new AdbException($"SYNC PUSH failed: {Encoding.UTF8.GetString(errBuf)}");
         }
+        if (respCode != (uint)SyncOpcode.Okay)
+            throw new AdbException($"SYNC PUSH returned unexpected opcode 0x{respCode:X8}.");
     }
 
     // ---- Raw stream access (for callers that need to drive the socket) ------
@@ -557,8 +595,12 @@ public sealed class AdbSession : IAsyncDisposable
 
     private async ValueTask WriteHostMessageAsync(string command, CancellationToken ct)
     {
+        ArgumentException.ThrowIfNullOrEmpty(command);
         // ADB text framing: 4 uppercase hex digits of UTF-8 byte count, then the command.
         byte[] cmdBytes = Encoding.UTF8.GetBytes(command);
+        if (cmdBytes.Length > 0xFFFF)
+            throw new ArgumentException($"ADB command exceeds 65535 UTF-8 bytes ({cmdBytes.Length} bytes).", nameof(command));
+
         byte[] frame    = new byte[4 + cmdBytes.Length];
         // Write length as 4-char uppercase hex ASCII
         string hexLen   = cmdBytes.Length.ToString("X4");
@@ -568,11 +610,27 @@ public sealed class AdbSession : IAsyncDisposable
         await _stream.FlushAsync(ct);
     }
 
+    private async ValueTask<string> TryReadFailureReasonAsync(CancellationToken ct)
+    {
+        try
+        {
+            return _stream.DataAvailable ? await ReadLengthPrefixedStringAsync(ct) : "status=FAIL";
+        }
+        catch
+        {
+            return "status=FAIL";
+        }
+    }
+
     private async ValueTask<string> ReadLengthPrefixedStringAsync(CancellationToken ct)
     {
         byte[] lenBuf = new byte[4];
         await ReadExactAsync(lenBuf.AsMemory(), ct);
-        int len = Convert.ToInt32(Encoding.ASCII.GetString(lenBuf), 16);
+        if (!int.TryParse(Encoding.ASCII.GetString(lenBuf), System.Globalization.NumberStyles.HexNumber, null, out int len) ||
+            len < 0 || len > 4 * 1024 * 1024)
+        {
+            throw new AdbException("ADB returned invalid length prefix.");
+        }
         if (len == 0) return string.Empty;
         byte[] data = new byte[len];
         await ReadExactAsync(data.AsMemory(), ct);

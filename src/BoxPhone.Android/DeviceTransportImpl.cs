@@ -141,18 +141,26 @@ public sealed class DeviceTransportImpl : IDeviceTransport
             _fsm.Fire(TransportTrigger.ScrcpyOk);
 
             // ── 4. Start video read loop with automatic self-healing ──────────
-            _readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            // Lifetime CTS independent of caller's initial connect timeout token
+            _readCts = new CancellationTokenSource();
+            var readTok = _readCts.Token;
             _readLoopTask = Task.Run(
-                () => RunVideoAndAutoHealLoopAsync(screenW, screenH, _readCts.Token),
-                _readCts.Token);
+                () => RunVideoAndAutoHealLoopAsync(screenW, screenH, readTok),
+                CancellationToken.None);
 
             _fsm.Fire(TransportTrigger.ReadLoopStarted);
             _log.LogInformation("[{S}] Transport READY.", Descriptor.Serial);
         }
         catch (Exception ex)
         {
-            _log.LogError(ex, "[{S}] Transport connect failed.", Descriptor.Serial);
+            _log.LogError(ex, "[{S}] Transport connect failed — cleaning up partial resources.", Descriptor.Serial);
             SafeFire(TransportTrigger.Fault);
+            if (_scrcpy is not null)
+            {
+                try { await _scrcpy.DisposeAsync(); } catch { }
+                _scrcpy = null;
+            }
+            try { await _portMgr.ReleaseAsync(Descriptor.Serial, CancellationToken.None); } catch { }
             throw;
         }
     }
@@ -209,6 +217,7 @@ public sealed class DeviceTransportImpl : IDeviceTransport
 
     private async Task RunVideoAndAutoHealLoopAsync(int screenW, int screenH, CancellationToken ct)
     {
+        int consecutiveFailures = 0;
         while (!ct.IsCancellationRequested && Volatile.Read(ref _disposed) == 0)
         {
             var video = VideoSocket;
@@ -220,12 +229,13 @@ public sealed class DeviceTransportImpl : IDeviceTransport
             if (ct.IsCancellationRequested || Volatile.Read(ref _disposed) != 0)
                 break;
 
-            _log.LogWarning("[{S}] scrcpy video loop exited unexpectedly — auto-restarting scrcpy-server in 1s...",
-                Descriptor.Serial);
+            int backoffMs = Math.Min(10_000, 1_000 * (1 << Math.Min(consecutiveFailures, 3)));
+            _log.LogWarning("[{S}] scrcpy video loop exited unexpectedly — auto-restarting scrcpy-server in {Ms}ms...",
+                Descriptor.Serial, backoffMs);
 
             try
             {
-                await Task.Delay(1000, ct);
+                await Task.Delay(backoffMs, ct);
                 if (_scrcpy is not null)
                 {
                     await _scrcpy.DisposeAsync();
@@ -238,8 +248,18 @@ public sealed class DeviceTransportImpl : IDeviceTransport
                     Descriptor.Serial,
                     screenW, screenH);
 
-                await nextScrcpy.StartAsync(_serverJar, ct);
+                try
+                {
+                    await nextScrcpy.StartAsync(_serverJar, ct);
+                }
+                catch
+                {
+                    await nextScrcpy.DisposeAsync();
+                    throw;
+                }
+
                 _scrcpy = nextScrcpy;
+                consecutiveFailures = 0;
 
                 if (nextScrcpy.VideoSocket is not null && nextScrcpy.ControlSocket is not null)
                 {
@@ -253,7 +273,8 @@ public sealed class DeviceTransportImpl : IDeviceTransport
             }
             catch (Exception ex)
             {
-                _log.LogWarning(ex, "[{S}] scrcpy auto-restart attempt failed; retrying in 2s...", Descriptor.Serial);
+                consecutiveFailures++;
+                _log.LogWarning(ex, "[{S}] scrcpy auto-restart attempt failed (#{N}); retrying after backoff.", Descriptor.Serial, consecutiveFailures);
                 try { await Task.Delay(1000, ct); } catch { break; }
             }
         }

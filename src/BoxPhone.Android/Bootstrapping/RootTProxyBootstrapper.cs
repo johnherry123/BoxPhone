@@ -17,6 +17,7 @@
 //     Shopee / TikTok QUIC (HTTP/3) immediately falls back to TCP TLS 443
 //     with zero UDP leakage.
 // ===========================================================================
+using System.Collections.Concurrent;
 using BoxPhone.Android.Adb;
 using BoxPhone.Android.Commands;
 
@@ -30,6 +31,9 @@ namespace BoxPhone.Android.Bootstrapping;
 /// </summary>
 public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
 {
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> DeviceTunnelLocks
+        = new(StringComparer.OrdinalIgnoreCase);
+
     private readonly AdbSmartSocketClient _adb;
     private readonly ILogger              _log;
 
@@ -62,31 +66,38 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
 
     public async ValueTask<bool> EnsureTunnelAsync(string serial, CancellationToken ct = default)
     {
-        // 1. Configure underlying radio and clear any leftover Android global http_proxy
-        await _adb.ShellCommandAsync(
-            serial,
-            RadioCommands.Apply(_keepUnderlyingNetwork) + "; " +
-            ProxyCommands.ClearSystemHttpProxy,
-            ct);
+        var gate = DeviceTunnelLocks.GetOrAdd(serial, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            return await EnsureTunnelCoreAsync(serial, ct);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
 
-        // 2. Fast check if sing-box + bp0 dummy route + iptables REDIRECT + UDP filter are already active
+    private async ValueTask<bool> EnsureTunnelCoreAsync(string serial, CancellationToken ct)
+    {
+        // 1. Fast read-only probe before mutating radios
         string check = await _adb.ShellCommandAsync(
             serial,
-            $"[ -f {ReadyMarker} ] && " +
-            $"su -c 'pgrep -f {BinaryPath} >/dev/null 2>&1 && " +
-            $"ip addr show bp0 2>/dev/null | grep -q 10.254.0.1 && " +
-            $"iptables -t nat -L BP_NAT_OUT -n 2>/dev/null | grep -q {RedirPort} && " +
-            $"iptables -t filter -L BP_FLT_OUT -n 2>/dev/null | grep -q REJECT' && " +
-            "echo BP_SINGBOX_ACTIVE",
+            HealthProbeCommand,
             ct);
 
         if (check.Contains("BP_SINGBOX_ACTIVE", StringComparison.Ordinal))
         {
+            await _adb.ShellCommandAsync(
+                serial,
+                RadioCommands.Apply(_keepUnderlyingNetwork) + "; " +
+                ProxyCommands.ClearSystemHttpProxy,
+                ct);
             _log.LogDebug("[{S}] Root sing-box REDIRECT tunnel already active, skipping re-init.", serial);
             return true;
         }
 
-        // 3. Verify root access (KernelSU / APatch / Magisk)
+        // 2. Verify root access (KernelSU / APatch / Magisk) BEFORE mutating radios
         string rootCheck = await _adb.ShellCommandAsync(
             serial,
             "su -c 'id -u' 2>/dev/null || echo NO_ROOT",
@@ -97,15 +108,13 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
             return false;
         }
 
-        // 3b. Uninstall any third-party VPN packages (sockstun) once Root is confirmed
-        await _adb.ShellCommandAsync(serial, ProxyCommands.CleanupLegacyVpnPackages, ct);
-
-        // 4. Push sing-box binary to /data/local/tmp/sing-box if not yet present on device
+        // 3. Ensure sing-box binary is available locally or on device BEFORE mutating radios
         string binaryCheck = await _adb.ShellCommandAsync(
             serial,
             $"su -c '[ -x {BinaryPath} ] && echo BINARY_EXISTS'",
             ct);
 
+        byte[]? localBinaryBytes = null;
         if (!binaryCheck.Contains("BINARY_EXISTS", StringComparison.Ordinal))
         {
             string[] candidates =
@@ -123,9 +132,20 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
                 _log.LogError("[{S}] Missing sing-box binary in tools/ (and not found at {Path} on device).", serial, BinaryPath);
                 return false;
             }
+            localBinaryBytes = await File.ReadAllBytesAsync(binaryFile, ct);
+        }
 
-            byte[] binaryBytes = await File.ReadAllBytesAsync(binaryFile, ct);
-            await _adb.PushFileAsync(serial, binaryBytes, BinaryPath, 0x1ED, ct); // 0755
+        // 4. Now configure underlying radio and clear any leftover Android global http_proxy & VPN APKs
+        await _adb.ShellCommandAsync(
+            serial,
+            RadioCommands.Apply(_keepUnderlyingNetwork) + "; " +
+            ProxyCommands.ClearSystemHttpProxy + "; " +
+            ProxyCommands.CleanupLegacyVpnPackages,
+            ct);
+
+        if (localBinaryBytes is not null)
+        {
+            await _adb.PushFileAsync(serial, localBinaryBytes, BinaryPath, 0x1ED, ct); // 0755
             await _adb.ShellCommandAsync(serial, $"su -c 'chown 0:{BypassGid} {BinaryPath} 2>/dev/null; chmod 755 {BinaryPath}'", ct);
         }
 
@@ -276,7 +296,11 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         su -c '
         set -e
         rm -f {{ReadyMarker}}
-        pkill -9 -f {{BinaryPath}} 2>/dev/null || true
+        for p in /proc/[0-9]*/cmdline; do
+          spid=${p#/proc/}; spid=${spid%/cmdline}
+          [ "$spid" = "$$" ] && continue
+          tr "\0" " " < "$p" 2>/dev/null | grep -q "^{{BinaryPath}} run" && kill -9 "$spid" 2>/dev/null || true
+        done
 
         # 0) Sync UTC clock + Asia/Ho_Chi_Minh timezone, remove third-party VPN packages, clear static proxy & enable core Play Store / WebView packages
         date -u @{{epoch}} >/dev/null 2>&1 || true
@@ -298,7 +322,6 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         ip link set bp0 up
         ip addr replace 10.254.0.1/30 dev bp0 2>/dev/null || ip addr add 10.254.0.1/30 dev bp0 2>/dev/null || true
         ip route replace default dev bp0
-        ip route replace default dev bp0 table local 2>/dev/null || true
 
         # 2) Start sing-box under dedicated GID {{BypassGid}} to prevent OUTPUT routing loops
         chmod 755 {{BinaryPath}}
@@ -309,7 +332,14 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
           su -g {{BypassGid}} -c "nohup {{BinaryPath}} run -c {{ConfigPath}} >/data/local/tmp/sing-box.log 2>&1 &"
         fi
         sleep 0.4
-        pgrep -f {{BinaryPath}} >/dev/null 2>&1
+        sb_pid=""
+        for p in /proc/[0-9]*/cmdline; do
+          spid=${p#/proc/}; spid=${spid%/cmdline}
+          if tr "\0" " " < "$p" 2>/dev/null | grep -q "^{{BinaryPath}} run"; then
+            grep -qE "^Gid:[[:space:]]*.*{{BypassGid}}" "/proc/$spid/status" 2>/dev/null && sb_pid="$spid" && break
+          fi
+        done
+        [ -n "$sb_pid" ]
 
         # 3) iptables nat OUTPUT -> BP_NAT_OUT & BOXPHONE_OUT (bypass GID {{BypassGid}} & loopback, redirect TCP->{{RedirPort}}, DNS->{{DnsPort}})
         iptables -t nat -N BP_NAT_OUT 2>/dev/null || true

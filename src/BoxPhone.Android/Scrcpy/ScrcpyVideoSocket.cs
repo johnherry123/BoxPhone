@@ -20,7 +20,7 @@ namespace BoxPhone.Android.Scrcpy;
 /// </summary>
 public sealed class ScrcpyVideoSocket : IDisposable
 {
-    private readonly Socket        _socket;
+    private readonly Socket?       _socket;
     private readonly NetworkStream _stream;
     private readonly ILogger       _log;
 
@@ -45,7 +45,7 @@ public sealed class ScrcpyVideoSocket : IDisposable
     public int Width  => _width;
     public int Height => _height;
 
-    public ScrcpyVideoSocket(Socket socket, NetworkStream stream, ILogger log,
+    public ScrcpyVideoSocket(Socket? socket, NetworkStream stream, ILogger log,
                               int screenWidth = 1080, int screenHeight = 2220)
     {
         _socket  = socket;
@@ -266,6 +266,6 @@ public sealed class ScrcpyVideoSocket : IDisposable
         _disposed = true;
         _channel.Writer.TryComplete();
         try { _stream.Dispose(); } catch { }
-        try { _socket.Dispose(); } catch { }
+        try { _socket?.Dispose(); } catch { }
     }
 }

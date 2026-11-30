@@ -88,17 +88,19 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
                                   permissions: 0x1A4, ct);  // 0644 octal
         _log.LogDebug("[{S}] JAR pushed.", _serial);
 
-        // ── Step 2: Launch server (fire-and-forget shell) ───────────────────
+        // ── Step 2..7: Launch server and open video + control with full rollback on error ──
         string socketName = $"scrdsp_{_scid:x8}";
         string shellCmd   = BuildServerArgs(socketName);
 
-        _shellCts  = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        // Lifetime CTS independent of caller's initial StartAsync handshake token
+        _shellCts = new CancellationTokenSource();
+        var shellToken = _shellCts.Token;
         _shellTask = Task.Run(async () =>
         {
             try
             {
                 _log.LogDebug("[{S}] Starting scrcpy-server process...", _serial);
-                await _adb.ShellCommandAsync(_serial, shellCmd, _shellCts.Token);
+                await _adb.ShellCommandAsync(_serial, shellCmd, shellToken);
             }
             catch (OperationCanceledException) { /* expected on shutdown */ }
             catch (Exception ex)
@@ -106,75 +108,67 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
                 if (!_disposed)
                     _log.LogError(ex, "[{S}] scrcpy-server shell exited unexpectedly.", _serial);
             }
-        }, CancellationToken.None); // Don't cancel the Task itself — use _shellCts internally
+        }, CancellationToken.None);
 
-        // ── Step 3 & 4: Connect VIDEO socket (first connection) & read 1-byte dummy ──
-        // IMPORTANT: Do NOT open and close a separate probe socket — scrcpy-server
-        // accepts exactly 2 connections (1st = video, 2nd = control).
-        _log.LogDebug("[{S}] Connecting video localabstract:{Sock}...", _serial, socketName);
-        _videoSession = await ConnectVideoSessionWithRetryAsync(socketName, ct);
-        var videoStream = _videoSession.Stream;
-
-        // ── Step 5: Open CONTROL connection (second connection) ──────────────
-        _log.LogDebug("[{S}] Opening control socket...", _serial);
-        _controlSession = await _adb.OpenLocalAbstractSocketAsync(_serial, socketName, ct);
-
-        // ── Step 6: Read 80-byte stream metadata from the VIDEO socket ───────
-        // scrcpy 5.x (send_device_meta=true):
-        //   [0..63]  64 bytes device name (UTF-8, NUL-padded)
-        //   [64..67] 4 bytes codec_id ("h264")
-        //   [68..71] 4 bytes stream flags (e.g. 0x80000000)
-        //   [72..75] 4 bytes initial video width (uint32 BE)
-        //   [76..79] 4 bytes initial video height (uint32 BE)
-        byte[] meta = new byte[80];
-        await ReadExactAsync(videoStream, meta.AsMemory(), ct);
-        string deviceName = Encoding.UTF8.GetString(meta, 0, 64).TrimEnd('\0');
-
-        int reportedWidth  = (meta[72] << 24) | (meta[73] << 16) | (meta[74] << 8) | meta[75];
-        int reportedHeight = (meta[76] << 24) | (meta[77] << 16) | (meta[78] << 8) | meta[79];
-        int w = reportedWidth  > 0 && reportedWidth  <= 8192 ? reportedWidth  : _screenWidth;
-        int h = reportedHeight > 0 && reportedHeight <= 8192 ? reportedHeight : _screenHeight;
-        VideoWidth  = w;
-        VideoHeight = h;
-
-        _log.LogInformation("[{S}] scrcpy connected: device={Dev}, stream={W}×{H}",
-                            _serial, deviceName, w, h);
-
-        // Hot-delete the temporary JAR and any stale markers from /data/local/tmp/ now that app_process has loaded it into RAM
         try
         {
-            await _adb.ShellCommandAsync(
-                _serial,
-                $"rm -f {RemoteJarPath} /data/local/tmp/.hw_composer_*.jar /data/local/tmp/scrcpy-server.jar /data/local/tmp/.bp_sockstun_apk_v6 /data/local/tmp/.bp_udp_tcp_ready_v2 /data/local/tmp/bp_tn.log /data/local/tmp/*.xml /data/local/tmp/*.png 2>/dev/null || true",
-                ct);
+            // ── Step 3 & 4: Connect VIDEO socket (first connection) & read 1-byte dummy ──
+            _log.LogDebug("[{S}] Connecting video localabstract:{Sock}...", _serial, socketName);
+            _videoSession = await ConnectVideoSessionWithRetryAsync(socketName, ct);
+            var videoStream = _videoSession.Stream;
+
+            // ── Step 5: Open CONTROL connection (second connection) ──────────────
+            _log.LogDebug("[{S}] Opening control socket...", _serial);
+            _controlSession = await _adb.OpenLocalAbstractSocketAsync(_serial, socketName, ct);
+
+            // ── Step 6: Read 80-byte stream metadata from the VIDEO socket ───────
+            byte[] meta = new byte[80];
+            await ReadExactAsync(videoStream, meta.AsMemory(), ct);
+            string deviceName = Encoding.UTF8.GetString(meta, 0, 64).TrimEnd('\0');
+
+            int reportedWidth  = (meta[72] << 24) | (meta[73] << 16) | (meta[74] << 8) | meta[75];
+            int reportedHeight = (meta[76] << 24) | (meta[77] << 16) | (meta[78] << 8) | meta[79];
+            int w = reportedWidth  > 0 && reportedWidth  <= 8192 ? reportedWidth  : _screenWidth;
+            int h = reportedHeight > 0 && reportedHeight <= 8192 ? reportedHeight : _screenHeight;
+            VideoWidth  = w;
+            VideoHeight = h;
+
+            _log.LogInformation("[{S}] scrcpy connected: device={Dev}, stream={W}×{H}",
+                                _serial, deviceName, w, h);
+
+            // Hot-delete the temporary JAR and any stale markers from /data/local/tmp/ now that app_process has loaded it into RAM
+            try
+            {
+                await _adb.ShellCommandAsync(
+                    _serial,
+                    $"rm -f {RemoteJarPath} /data/local/tmp/.hw_composer_*.jar /data/local/tmp/scrcpy-server.jar /data/local/tmp/.bp_sockstun_apk_v6 /data/local/tmp/.bp_udp_tcp_ready_v2 /data/local/tmp/bp_tn.log /data/local/tmp/*.xml /data/local/tmp/*.png 2>/dev/null || true",
+                    ct);
+            }
+            catch (Exception ex)
+            {
+                _log.LogDebug(ex, "[{S}] Non-fatal post-handshake JAR cleanup warning.", _serial);
+            }
+
+            // ── Step 7: Wrap video & control streams (sessions own underlying sockets) ──
+            VideoSocket = new ScrcpyVideoSocket(null, videoStream, _log, w, h);
+
+            var controlStream = _controlSession.Stream;
+            ControlSocket = new ScrcpyControlSocket(null, controlStream, _log, _serial);
+
+            await ControlSocket.CreateUhidDeviceAsync(ct);
+
+            // Read reverse device->PC messages (SC_DEVICE_MSG_TYPE_CLIPBOARD, ACK_CLIPBOARD, UHID_OUTPUT)
+            _controlDrainTask = Task.Run(
+                () => ControlSocket.ReceiveDeviceMessagesLoopAsync(_serial, shellToken),
+                CancellationToken.None);
+
+            _log.LogInformation("[{S}] scrcpy READY (UHID=Active). Video={W}×{H}@60fps.", _serial, w, h);
         }
-        catch (Exception ex)
+        catch
         {
-            _log.LogDebug(ex, "[{S}] Non-fatal post-handshake JAR cleanup warning.", _serial);
+            await DisposeAsync();
+            throw;
         }
-
-        // ── Step 7: Wrap video & control sockets ─────────────────────────────
-        VideoSocket = new ScrcpyVideoSocket(
-            GetSocketFromSession(_videoSession),
-            videoStream,
-            _log, w, h);
-
-        var controlStream = _controlSession.Stream;
-        ControlSocket = new ScrcpyControlSocket(
-            GetSocketFromSession(_controlSession),
-            controlStream,
-            _log,
-            _serial);
-
-        await ControlSocket.CreateUhidDeviceAsync(ct);
-
-        // Read reverse device->PC messages (SC_DEVICE_MSG_TYPE_CLIPBOARD, ACK_CLIPBOARD, UHID_OUTPUT)
-        var drainToken = _shellCts.Token;
-        _controlDrainTask = Task.Run(
-            () => ControlSocket.ReceiveDeviceMessagesLoopAsync(_serial, drainToken),
-            CancellationToken.None);
-
-        _log.LogInformation("[{S}] scrcpy READY (UHID=Active). Video={W}×{H}@60fps.", _serial, w, h);
     }
 
     // -------------------------------------------------------------------------
@@ -241,20 +235,6 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
             $"[{_serial}] scrcpy-server did not start within {MaxAttempts * DelayMs / 1000} s.");
     }
 
-    /// <summary>
-    /// Extracts the underlying Socket from an AdbSession via reflection-free approach.
-    /// We store a stub socket here because ScrcpyVideoSocket/ControlSocket own their
-    /// stream lifecycle via the AdbSession. This provides a compatible Socket handle.
-    /// </summary>
-    private static Socket GetSocketFromSession(AdbSession session)
-    {
-        // The AdbSession's Stream wraps the socket. We create a companion handle.
-        // In practice, Dispose() of the AdbSession disposes the socket.
-        // We pass a disconnected dummy here so ScrcpyVideoSocket.Dispose() doesn't
-        // double-free — the actual dispose is handled by DisposeAsync() below.
-        return new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-    }
-
     private static async ValueTask ReadExactAsync(Stream stream, Memory<byte> buf,
                                                    CancellationToken ct)
     {
@@ -279,13 +259,19 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
 
         _log.LogDebug("[{S}] ScrcpyServerManager disposing...", _serial);
 
-        VideoSocket?.Dispose();
-        ControlSocket?.Dispose();
-
         if (_shellCts is not null)
         {
             await _shellCts.CancelAsync();
             _shellCts.Dispose();
+        }
+
+        VideoSocket?.Dispose();
+        ControlSocket?.Dispose();
+
+        if (_controlDrainTask is not null)
+        {
+            try { await _controlDrainTask.WaitAsync(TimeSpan.FromSeconds(2)); }
+            catch { }
         }
 
         if (_shellTask is not null)
