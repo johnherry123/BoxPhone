@@ -353,7 +353,7 @@ public class OrderExcelAndT3Service
                 if (!telegramSent)
                     errors.Add($"Telegram HTTP {(int)tgResp.StatusCode}");
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 _log.LogWarning(ex, "[T3Sync] Telegram sendDocument warning.");
                 errors.Add($"Telegram: {ex.Message}");
@@ -383,7 +383,7 @@ public class OrderExcelAndT3Service
                     if (!webhookSent)
                         errors.Add($"Webhook HTTP {(int)hookResp.StatusCode}");
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                 {
                     _log.LogWarning(ex, "[T3Sync] Partner webhook warning.");
                     errors.Add($"Webhook: {ex.Message}");
@@ -391,9 +391,11 @@ public class OrderExcelAndT3Service
             }
         }
 
-        bool anyChannelConfigured = (!string.IsNullOrWhiteSpace(tgToken) && !string.IsNullOrWhiteSpace(tgChatId))
-                                 || !string.IsNullOrWhiteSpace(hookUrl);
-        bool succeeded = !anyChannelConfigured || telegramSent || webhookSent;
+        bool tgConfigured         = !string.IsNullOrWhiteSpace(tgToken) && !string.IsNullOrWhiteSpace(tgChatId);
+        bool hookConfigured       = !string.IsNullOrWhiteSpace(hookUrl);
+        bool anyChannelConfigured = tgConfigured || hookConfigured;
+        bool succeeded = !anyChannelConfigured
+            || ((!tgConfigured || telegramSent) && (!hookConfigured || webhookSent) && errors.Count == 0);
 
         if (succeeded && orders.Count > 0)
         {

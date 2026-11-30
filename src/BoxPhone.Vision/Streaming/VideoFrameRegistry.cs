@@ -10,10 +10,10 @@ namespace BoxPhone.Vision;
 public static class VideoFrameRegistry
 {
     private static readonly ConcurrentDictionary<string, ChannelReader<H264NalUnit>>
-        _registry = new();
+        _registry = new(StringComparer.OrdinalIgnoreCase);
 
     private static readonly ConcurrentDictionary<string, VideoNalBroadcaster>
-        _broadcasters = new();
+        _broadcasters = new(StringComparer.OrdinalIgnoreCase);
 
     public static void Register(string serial, ChannelReader<H264NalUnit> reader)
         => _registry[serial] = reader;

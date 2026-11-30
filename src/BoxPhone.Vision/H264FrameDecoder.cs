@@ -46,9 +46,10 @@ public sealed class H264FrameDecoder : IAsyncDisposable
     private IntPtr  _codecCtxPtr;        // AVCodecContext*
     private IntPtr  _yuv420FramePtr;     // AVFrame*
     private IntPtr  _bgrFramePtr;        // AVFrame*
-    private IntPtr  _swsCtxPtr;          // SwsContext*
-    private int     _swsSrcW;
-    private int     _swsSrcH;
+    private IntPtr        _swsCtxPtr;          // SwsContext*
+    private int           _swsSrcW;
+    private int           _swsSrcH;
+    private AVPixelFormat _swsSrcFmt = AVPixelFormat.AV_PIX_FMT_NONE;
     private IntPtr  _packetPtr;          // AVPacket*
     private bool    _stubMode;           // true when codec DLLs unavailable
 
@@ -59,10 +60,8 @@ public sealed class H264FrameDecoder : IAsyncDisposable
     private long                         _decodedFrameCount;
 
     // ── SPS/PPS + IDR keyframe replay buffer ─────────────────────────────────
-    private readonly object          _keyframeLock  = new();
-#pragma warning disable CS0649 // assigned in CacheIdrFrame; suppressed for field declaration
-    private byte[]?                  _spsPpsBuffer;         // codec extradata (set when SPS NAL arrives)
-#pragma warning restore CS0649
+    private readonly Lock            _keyframeLock  = new();
+    private byte[]?                  _spsPpsBuffer;         // codec extradata (set when SPS/PPS NAL arrives)
     private byte[]?                  _lastIdrBuffer;        // last IDR NAL
     private long                     _lastIdrPts;
 
@@ -234,10 +233,12 @@ public sealed class H264FrameDecoder : IAsyncDisposable
         VideoDecodePolicy policy,
         ref long lastIdrDecodedTick)
     {
+        if (annexBPacket.Length < 4) return false;
         if (policy == VideoDecodePolicy.Paused) return false;
         if (policy == VideoDecodePolicy.FullRealtime) return true;
 
-        for (int i = 0; i < annexBPacket.Length - 4; i++)
+        bool hasIdr = false;
+        for (int i = 0; i <= annexBPacket.Length - 4; i++)
         {
             int nalOffset = (annexBPacket[i] == 0 && annexBPacket[i + 1] == 0 && annexBPacket[i + 2] == 1) ? i + 3
                           : (annexBPacket[i] == 0 && annexBPacket[i + 1] == 0 && annexBPacket[i + 2] == 0 && annexBPacket[i + 3] == 1) ? i + 4
@@ -246,17 +247,32 @@ public sealed class H264FrameDecoder : IAsyncDisposable
 
             int nalType = annexBPacket[nalOffset] & 0x1F;
             if (nalType is 7 or 8) return true;
+            if (nalType == 5) hasIdr = true;
+        }
 
-            if (nalType == 5)
+        if (hasIdr)
+        {
+            long now = Environment.TickCount64;
+            if (lastIdrDecodedTick == 0 || now - lastIdrDecodedTick >= 3000)
             {
-                long now = Environment.TickCount64;
-                if (lastIdrDecodedTick == 0 || now - lastIdrDecodedTick >= 3000)
-                {
-                    lastIdrDecodedTick = now;
-                    return true;
-                }
-                return false;
+                lastIdrDecodedTick = now;
+                return true;
             }
+        }
+        return false;
+    }
+
+    private static bool ContainsSpsOrPps(ReadOnlySpan<byte> annexBPacket)
+    {
+        for (int i = 0; i <= annexBPacket.Length - 4; i++)
+        {
+            int nalOffset = (annexBPacket[i] == 0 && annexBPacket[i + 1] == 0 && annexBPacket[i + 2] == 1) ? i + 3
+                          : (annexBPacket[i] == 0 && annexBPacket[i + 1] == 0 && annexBPacket[i + 2] == 0 && annexBPacket[i + 3] == 1) ? i + 4
+                          : -1;
+            if (nalOffset == -1 || nalOffset >= annexBPacket.Length) continue;
+
+            int nalType = annexBPacket[nalOffset] & 0x1F;
+            if (nalType is 7 or 8) return true;
         }
         return false;
     }
@@ -276,9 +292,11 @@ public sealed class H264FrameDecoder : IAsyncDisposable
         {
             await foreach (H264NalUnit nal in _inputChannel.Reader.ReadAllAsync(ct))
             {
-                // Always cache SPS/PPS and IDR keyframes for instant WebSocket replay,
+                if (nal.Data.IsEmpty) continue;
+
+                // Always cache SPS/PPS config packets and IDR keyframes for instant WebSocket replay,
                 // even when FFmpeg native libraries are running in stub mode.
-                if (nal.IsKeyFrame)
+                if (nal.IsKeyFrame || nal.PresentationTimestampUs < 0 || ContainsSpsOrPps(nal.Data.Span))
                     CacheIdrFrame(nal);
 
                 if (_stubMode)
@@ -325,11 +343,13 @@ public sealed class H264FrameDecoder : IAsyncDisposable
         baseDir     ??= AppContext.BaseDirectory;
         envOverride ??= Environment.GetEnvironmentVariable("BOXPHONE_FFMPEG_DIR");
 
+        // Match FFmpeg 7.1 ABI (avcodec 61) specifically so incompatible versions on PATH
+        // (e.g. scrcpy's avcodec-63.dll without swscale) are never loaded by mistake.
         static bool HasLibs(string? dir) =>
             !string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir) &&
-            (Directory.GetFiles(dir, "avcodec-*.dll").Length > 0 ||
-             Directory.GetFiles(dir, "libavcodec.so*").Length > 0 ||
-             Directory.GetFiles(dir, "libavcodec*.dylib").Length > 0);
+            (File.Exists(Path.Combine(dir, "avcodec-61.dll")) ||
+             Directory.GetFiles(dir, "libavcodec*.so.61*").Length > 0 ||
+             Directory.GetFiles(dir, "libavcodec.61*.dylib").Length > 0);
 
         var candidates = new List<string?>
         {
@@ -372,6 +392,14 @@ public sealed class H264FrameDecoder : IAsyncDisposable
 
     private unsafe void InitializeFfmpeg()
     {
+        if (TargetWidth <= 0 || TargetHeight <= 0)
+        {
+            _log.LogWarning("[{S}] Invalid decoder target size {W}x{H} — stub mode.",
+                _deviceSerial, TargetWidth, TargetHeight);
+            _stubMode = true;
+            return;
+        }
+
         // Set FFmpeg binary directory (binaries shipped by FFmpeg.AutoGen NuGet
         // expect ffmpeg DLLs in the same folder as the executable on Windows)
         try
@@ -412,17 +440,25 @@ public sealed class H264FrameDecoder : IAsyncDisposable
             _yuv420FramePtr = new IntPtr(ffmpeg.av_frame_alloc());
             _bgrFramePtr    = new IntPtr(ffmpeg.av_frame_alloc());
             _packetPtr      = new IntPtr(ffmpeg.av_packet_alloc());
+
+            if (_yuv420FramePtr == IntPtr.Zero || _bgrFramePtr == IntPtr.Zero || _packetPtr == IntPtr.Zero)
+            {
+                _log.LogWarning("[{S}] Failed to allocate FFmpeg frame/packet buffers — stub mode.", _deviceSerial);
+                FreeFfmpegResources();
+                _stubMode = true;
+            }
         }
         catch (Exception ex)
         {
             _log.LogWarning(ex, "[{S}] FFmpeg initialization failed — stub mode.", _deviceSerial);
+            FreeFfmpegResources();
             _stubMode = true;
         }
     }
 
     private unsafe void FeedNalToDecoder(H264NalUnit nal)
     {
-        if (_codecCtxPtr == IntPtr.Zero || _packetPtr == IntPtr.Zero) return;
+        if (nal.Data.IsEmpty || _codecCtxPtr == IntPtr.Zero || _packetPtr == IntPtr.Zero) return;
 
         AVCodecContext* ctx    = (AVCodecContext*)_codecCtxPtr;
         AVPacket*       packet = (AVPacket*)_packetPtr;
@@ -444,7 +480,8 @@ public sealed class H264FrameDecoder : IAsyncDisposable
 
     private unsafe bool ReceiveAndConvertFrame(bool convertToBgr)
     {
-        if (_codecCtxPtr == IntPtr.Zero || _yuv420FramePtr == IntPtr.Zero) return false;
+        if (_codecCtxPtr == IntPtr.Zero || _yuv420FramePtr == IntPtr.Zero || _bgrFramePtr == IntPtr.Zero)
+            return false;
 
         AVCodecContext* ctx      = (AVCodecContext*)_codecCtxPtr;
         AVFrame*        yuv420   = (AVFrame*)_yuv420FramePtr;
@@ -467,15 +504,16 @@ public sealed class H264FrameDecoder : IAsyncDisposable
                 continue;
             }
 
-            int srcW = yuv420->width;
-            int srcH = yuv420->height;
-            if (srcW == 0 || srcH == 0)
+            int srcW   = yuv420->width;
+            int srcH   = yuv420->height;
+            int rawFmt = yuv420->format;
+            if (srcW <= 0 || srcH <= 0 || rawFmt < 0)
             {
                 ffmpeg.av_frame_unref(yuv420);
                 continue;
             }
 
-            InitOrUpdateSwsContext(srcW, srcH);
+            InitOrUpdateSwsContext(srcW, srcH, (AVPixelFormat)rawFmt);
 
             SwsContext* swsCtx = (SwsContext*)_swsCtxPtr;
             if (swsCtx == null)
@@ -487,7 +525,14 @@ public sealed class H264FrameDecoder : IAsyncDisposable
             bgrFrame->format = (int)AVPixelFormat.AV_PIX_FMT_BGR24;
             bgrFrame->width  = TargetWidth;
             bgrFrame->height = TargetHeight;
-            ffmpeg.av_frame_get_buffer(bgrFrame, 0);
+            int bufRet = ffmpeg.av_frame_get_buffer(bgrFrame, 0);
+            if (bufRet < 0 || bgrFrame->data[0] == null)
+            {
+                _log.LogError("[{S}] av_frame_get_buffer failed: {E}", _deviceSerial, AvErr(bufRet));
+                ffmpeg.av_frame_unref(yuv420);
+                ffmpeg.av_frame_unref(bgrFrame);
+                continue;
+            }
 
             ffmpeg.sws_scale(
                 swsCtx,
@@ -508,31 +553,32 @@ public sealed class H264FrameDecoder : IAsyncDisposable
         return convertedAny;
     }
 
-    private unsafe void InitOrUpdateSwsContext(int srcW, int srcH)
+    private unsafe void InitOrUpdateSwsContext(int srcW, int srcH, AVPixelFormat srcFmt)
     {
         SwsContext* existing = (SwsContext*)_swsCtxPtr;
 
         if (existing != null)
         {
-            if (_swsSrcW == srcW && _swsSrcH == srcH) return;
+            if (_swsSrcW == srcW && _swsSrcH == srcH && _swsSrcFmt == srcFmt) return;
 
             ffmpeg.sws_freeContext(existing);
             _swsCtxPtr = IntPtr.Zero;
         }
 
         SwsContext* newCtx = ffmpeg.sws_getContext(
-            srcW, srcH, AVPixelFormat.AV_PIX_FMT_YUV420P,
+            srcW, srcH, srcFmt,
             TargetWidth, TargetHeight, AVPixelFormat.AV_PIX_FMT_BGR24,
             ffmpeg.SWS_BILINEAR, null, null, null);
 
         if (newCtx == null)
         {
-            _log.LogError("[{S}] sws_getContext failed.", _deviceSerial);
+            _log.LogError("[{S}] sws_getContext failed (src={W}x{H} {Fmt}).", _deviceSerial, srcW, srcH, srcFmt);
             return;
         }
 
         _swsSrcW   = srcW;
         _swsSrcH   = srcH;
+        _swsSrcFmt = srcFmt;
         _swsCtxPtr = new IntPtr(newCtx);
     }
 
@@ -562,8 +608,9 @@ public sealed class H264FrameDecoder : IAsyncDisposable
         }
     }
 
-    private void CacheIdrFrame(H264NalUnit nal)
+    internal void CacheIdrFrame(H264NalUnit nal)
     {
+        if (nal.Data.IsEmpty) return;
         byte[] data = nal.Data.ToArray();
         lock (_keyframeLock)
         {
@@ -574,11 +621,17 @@ public sealed class H264FrameDecoder : IAsyncDisposable
                 return;
             }
 
-            // If SPS/PPS hasn't been stored yet and this keyframe starts with SPS (type 7),
-            // also ensure _spsPpsBuffer is non-null so replay checks succeed.
-            _spsPpsBuffer ??= [];
-            _lastIdrBuffer = data;
-            _lastIdrPts    = nal.PresentationTimestampUs;
+            if (ContainsSpsOrPps(data) && !nal.IsKeyFrame)
+            {
+                _spsPpsBuffer = data;
+                return;
+            }
+
+            if (nal.IsKeyFrame)
+            {
+                _lastIdrBuffer = data;
+                _lastIdrPts    = nal.PresentationTimestampUs;
+            }
         }
     }
 

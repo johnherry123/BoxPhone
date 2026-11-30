@@ -7,4 +7,7 @@ public interface ISessionResetHardwareOperations
     Task<bool> EnsureUsbTunnelAsync(string serial, CancellationToken ct);
     IReadOnlyList<(string FileName, byte[] Bytes)> ResolvePackageApks(string packageName);
     Task<double?> MeasureFrameColorStdDevAsync(string serial, CancellationToken ct);
+    long GetDecoderFrameCount(string serial) => 0;
+    Task<double?> MeasureFreshFrameColorStdDevAsync(string serial, long? baselineFrameCount, CancellationToken ct)
+        => MeasureFrameColorStdDevAsync(serial, ct);
 }

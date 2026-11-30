@@ -41,7 +41,7 @@ public sealed partial class DeviceSessionResetOrchestrator
     public const string FullReinstallTemplateId   = "tpl-shopee-vn-reinstall";
     public const double MinHealthyFrameColorStdDev = 3.5;
 
-    [GeneratedRegex(@"\[(\d+)\]|\b(\d+)\b", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"created install session\s*\[(\d+)\]|\[(\d+)\]", RegexOptions.CultureInvariant)]
     private static partial Regex SessionIdRegex();
 
     [GeneratedRegex(@"\b(?:\d{1,3}\.){3}\d{1,3}\b", RegexOptions.CultureInvariant)]
@@ -167,17 +167,15 @@ public sealed partial class DeviceSessionResetOrchestrator
         serial = serial.Trim();
         request ??= new SessionResetRequest();
 
-        // Mark session reset active & preempt any in-flight manual IP rotation on this device
-        // so both share the exact same per-device lock and PcUsbNetworkCoordinator can NEVER
-        // release HardKillSwitch during Steps 1..4!
-        _netCoordinator.SetSessionResetActive(serial, true);
+        // Preempt any in-flight manual IP rotation on this device, then acquire the shared per-device
+        // gate BEFORE marking SessionReset active so canceled waiters never leave the flag stuck.
         _netCoordinator.CancelActiveNetworkOperation(serial);
 
         var gate = _netCoordinator.GetDeviceLock(serial);
         await gate.WaitAsync(ct);
+        _netCoordinator.SetSessionResetActive(serial, true);
         try
         {
-            _netCoordinator.SetSessionResetActive(serial, true);
             return await ExecutePipelineCoreAsync(serial, request, ct);
         }
         finally
@@ -225,7 +223,8 @@ public sealed partial class DeviceSessionResetOrchestrator
                 var capture = capScope.ServiceProvider.GetService<OrderCaptureCoordinator>();
                 if (capture is not null)
                 {
-                    var capRes = await capture.ProcessClipboardAsync(serial, request.FinalOrderSnOrText, null, ct);
+                    var capRes = await capture.ProcessClipboardAsync(
+                        serial, request.FinalOrderSnOrText, targetOrderSn: null, suppressAutoReset: true, ct: ct);
                     finalizedSn = capRes.Order?.OrderSn;
                 }
             }
@@ -286,16 +285,25 @@ public sealed partial class DeviceSessionResetOrchestrator
                 if (_netCoordinator.TryGetRecentManualRotationBaselineIp(serial, TimeSpan.FromSeconds(75), out string preManualRotateIp) &&
                     !string.IsNullOrWhiteSpace(preManualRotateIp))
                 {
-                    canReuseFreshlyRotatedUnusedIp = true;
-                    recentPreRotationBaselineIp    = preManualRotateIp;
-                    oldIp                          = preManualRotateIp;
+                    DateTimeOffset manualSince = assignedProxy?.LastRotatedUtc ?? DateTimeOffset.UtcNow.AddSeconds(-75);
+                    bool hasOrderSinceManual = finalizedSn is not null || (await db.ShopeeOrders.AsNoTracking()
+                        .Where(o => o.DeviceSerial == serial)
+                        .ToListAsync(ct))
+                        .Any(o => o.CreatedUtc >= manualSince);
+
+                    if (!hasOrderSinceManual)
+                    {
+                        canReuseFreshlyRotatedUnusedIp = true;
+                        recentPreRotationBaselineIp    = preManualRotateIp;
+                        oldIp                          = preManualRotateIp;
+                    }
                 }
                 else if (assignedProxy?.LastRotatedUtc is DateTimeOffset lastRotUtc &&
                          DateTimeOffset.UtcNow - lastRotUtc <= TimeSpan.FromSeconds(65))
                 {
                     // Check if the user triggered two consecutive resets within 65s (provider cooldown window)
                     // with zero new orders placed on the freshly-rotated IP.
-                    bool hasOrderSinceLastRotate = (await db.ShopeeOrders.AsNoTracking()
+                    bool hasOrderSinceLastRotate = finalizedSn is not null || (await db.ShopeeOrders.AsNoTracking()
                         .Where(o => o.DeviceSerial == serial)
                         .ToListAsync(ct))
                         .Any(o => o.CreatedUtc >= lastRotUtc);
@@ -369,6 +377,7 @@ public sealed partial class DeviceSessionResetOrchestrator
             }
 
             IpMetadataProbe.IpMeta meta;
+            bool rotatedFreshlyInStep2 = false;
             if (preRotatedMeta is not null)
             {
                 meta = preRotatedMeta;
@@ -380,6 +389,7 @@ public sealed partial class DeviceSessionResetOrchestrator
                 if (!rot.Success)
                     throw new InvalidOperationException(rot.FailureReason ?? "RotateIpAsync thất bại ở Bước 2.");
 
+                rotatedFreshlyInStep2 = true;
                 meta = await IpMetadataProbe.QueryViaProxyAsync(proxy, ct);
                 _netCoordinator.ClearRecentManualRotation(serial);
             }
@@ -446,11 +456,29 @@ public sealed partial class DeviceSessionResetOrchestrator
             bool forceReinstall = request.ForceReinstallApks ?? template.ForceReinstallApks;
             var packagesNeedingApkInstall = new List<string>();
             var packagesFastWiped         = new List<string>();
+            var preResolvedApks           = new Dictionary<string, IReadOnlyList<(string FileName, byte[] Bytes)>>(StringComparer.OrdinalIgnoreCase);
+
+            IReadOnlyList<(string FileName, byte[] Bytes)> RequirePackageApks(string pkg)
+            {
+                if (!preResolvedApks.TryGetValue(pkg, out var files))
+                {
+                    files = _hw.ResolvePackageApks(pkg);
+                    preResolvedApks[pkg] = files;
+                }
+                if (files.Count == 0)
+                {
+                    throw new FileNotFoundException(
+                        $"Không tìm thấy bộ cài APK cho gói '{pkg}' trong thư mục tools/apks/{pkg}/ trên PC.");
+                }
+                return files;
+            }
 
             foreach (string pkg in targetPackages)
             {
                 if (forceReinstall)
                 {
+                    // Verify PC APK availability BEFORE uninstalling the app from the device
+                    RequirePackageApks(pkg);
                     string uninstallAndWipeCmd =
                         $"pm uninstall {pkg} 2>/dev/null || cmd package uninstall {pkg} 2>/dev/null || true; " +
                         $"rm -rf /sdcard/Android/data/{pkg} /sdcard/Android/obb/{pkg} " +
@@ -477,6 +505,7 @@ public sealed partial class DeviceSessionResetOrchestrator
                         }
                         else
                         {
+                            RequirePackageApks(pkg);
                             string fallbackUninstallCmd =
                                 $"pm uninstall {pkg} 2>/dev/null || cmd package uninstall {pkg} 2>/dev/null || true; " +
                                 $"rm -rf /sdcard/Android/data/{pkg} /sdcard/Android/obb/{pkg}";
@@ -486,6 +515,7 @@ public sealed partial class DeviceSessionResetOrchestrator
                     }
                     else
                     {
+                        RequirePackageApks(pkg);
                         packagesNeedingApkInstall.Add(pkg);
                     }
                 }
@@ -562,12 +592,7 @@ public sealed partial class DeviceSessionResetOrchestrator
 
             foreach (string pkg in packagesNeedingApkInstall)
             {
-                var apkFiles = _hw.ResolvePackageApks(pkg);
-                if (apkFiles.Count == 0)
-                {
-                    throw new FileNotFoundException(
-                        $"Không tìm thấy bộ cài APK cho gói '{pkg}' trong thư mục tools/apks/{pkg}/ trên PC.");
-                }
+                var apkFiles = RequirePackageApks(pkg);
 
                 string remoteDir = $"/data/local/tmp/bp_install/{pkg}";
                 string? activeSessionId = null;
@@ -676,11 +701,11 @@ public sealed partial class DeviceSessionResetOrchestrator
                     "(su -c \"curl -sS --max-time 8 https://api.ipify.org 2>/dev/null || " +
                     "curl -sS --max-time 8 http://ip-api.com/line/?fields=query 2>/dev/null || " +
                     "wget -qO- -T 8 http://ip-api.com/line/?fields=query 2>/dev/null || " +
-                    "toybox wget -qO- http://ip-api.com/line/?fields=query 2>/dev/null\") 2>/dev/null || " +
+                    "timeout 9 toybox wget -qO- http://ip-api.com/line/?fields=query 2>/dev/null\") 2>/dev/null || " +
                     "curl -sS --max-time 8 https://api.ipify.org 2>/dev/null || " +
                     "curl -sS --max-time 8 http://ip-api.com/line/?fields=query 2>/dev/null || " +
                     "wget -qO- -T 8 http://ip-api.com/line/?fields=query 2>/dev/null || " +
-                    "toybox wget -qO- http://ip-api.com/line/?fields=query 2>/dev/null",
+                    "timeout 9 toybox wget -qO- http://ip-api.com/line/?fields=query 2>/dev/null",
                     ct);
 
                 inDeviceIp = ExtractFirstIpv4OrTrimmed(inDeviceProbeOut);
@@ -698,6 +723,8 @@ public sealed partial class DeviceSessionResetOrchestrator
 
             foreach (string pkg in reinstalledPackages)
             {
+                long baselineFrame = _hw.GetDecoderFrameCount(serial);
+
                 // Launch via standard MAIN/LAUNCHER intent (NEVER use monkey or `input keyevent`, which set monkey/Injected flags!)
                 await _hw.ExecuteShellAsync(
                     serial,
@@ -707,8 +734,8 @@ public sealed partial class DeviceSessionResetOrchestrator
                     $"else am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p {pkg}; fi",
                     ct);
 
-                int[] waitSlices = _appLaunchVerifyDelayMs >= 1_500
-                    ? [1_500, 1_300, Math.Max(200, _appLaunchVerifyDelayMs - 2_800)]
+                int[] waitSlices = _appLaunchVerifyDelayMs >= 2_500
+                    ? [2_500, Math.Max(200, _appLaunchVerifyDelayMs - 2_500)]
                     : [_appLaunchVerifyDelayMs];
 
                 string  lastPidOut   = string.Empty;
@@ -733,8 +760,11 @@ public sealed partial class DeviceSessionResetOrchestrator
                     if (lastWinCheck.Contains("Application Not Responding", StringComparison.OrdinalIgnoreCase))
                         throw new InvalidOperationException($"Ứng dụng '{pkg}' bị treo ANR ở Bước 5.");
 
-                    lastStdDev = await _hw.MeasureFrameColorStdDevAsync(serial, ct);
-                    if (pidAlive && lastStdDev.HasValue && lastStdDev.Value >= MinHealthyFrameColorStdDev)
+                    bool focusValid = !lastWinCheck.Contains("mCurrentFocus", StringComparison.OrdinalIgnoreCase)
+                                   || lastWinCheck.Contains(pkg, StringComparison.OrdinalIgnoreCase);
+
+                    lastStdDev = await _hw.MeasureFreshFrameColorStdDevAsync(serial, baselineFrame, ct);
+                    if (pidAlive && focusValid && lastStdDev.HasValue && lastStdDev.Value >= MinHealthyFrameColorStdDev)
                     {
                         appHealthy = true;
                         break;
@@ -750,6 +780,12 @@ public sealed partial class DeviceSessionResetOrchestrator
                     {
                         throw new InvalidOperationException(
                             $"Ứng dụng '{pkg}' không chạy ổn định sau {_appLaunchVerifyDelayMs}ms (pidof trống).");
+                    }
+                    if (lastWinCheck.Contains("mCurrentFocus", StringComparison.OrdinalIgnoreCase) &&
+                        !lastWinCheck.Contains(pkg, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException(
+                            $"Cửa sổ foreground không phải '{pkg}': {lastWinCheck.Trim()}");
                     }
                     throw new InvalidOperationException(
                         $"Khung hình '{pkg}' không hợp lệ (StdDev màu={lastStdDev?.ToString("F2") ?? "null"} < {MinHealthyFrameColorStdDev}) — nghi treo màn hình đen/trắng!");
@@ -796,7 +832,8 @@ public sealed partial class DeviceSessionResetOrchestrator
                         p.LastIsp        = newIsp;
                         p.LastTimezone   = syncedTimezone;
                         p.IsHealthy      = true;
-                        p.LastRotatedUtc = completedUtc;
+                        if (rotatedFreshlyInStep2)
+                            p.LastRotatedUtc = completedUtc;
                     }
                 }
 
@@ -885,6 +922,51 @@ public sealed partial class DeviceSessionResetOrchestrator
                 DurationMs:          sw.ElapsedMilliseconds,
                 Message:             readyMsg);
         }
+        catch (OperationCanceledException)
+        {
+            sw.Stop();
+            _log.LogWarning("[{S}] Session reset CANCELLED at Step {Step}/6 — re-engaging HardKillSwitch and resetting Actor.",
+                serial, currentStep);
+
+            _killSwitch.Engage(serial, KillReason.IpRotationInProgress);
+            actor?.CompleteSessionReset(false, string.Empty, 0);
+
+            try
+            {
+                using var errScope = _scopeFactory.CreateScope();
+                var db = errScope.ServiceProvider.GetRequiredService<BoxPhoneDbContext>();
+                db.SessionResetAudits.Add(new SessionResetAuditEntity
+                {
+                    DeviceSerial               = serial,
+                    TemplateId                 = templateId,
+                    TemplateName               = templateName,
+                    TriggerSource              = request.TriggerSource ?? "Manual",
+                    FinalizedOrderSn           = finalizedSn,
+                    OldIp                      = oldIp,
+                    NewIp                      = newIp,
+                    NewIsp                     = newIsp,
+                    SyncedTimezone             = syncedTimezone,
+                    ReinstalledPackagesCsv     = string.Join(",", reinstalledPackages),
+                    PlayStoreInstallerVerified = installerVerified,
+                    InDeviceIpVerified         = inDeviceIpVerified,
+                    AppLaunchAndFrameVerified  = appAndFrameVerified,
+                    Success                    = false,
+                    FailedStep                 = currentStep,
+                    FailureReason              = "Session reset bị hủy giữa chừng.",
+                    DurationMs                 = sw.ElapsedMilliseconds,
+                    StartedUtc                 = startedUtc,
+                    CompletedUtc               = DateTimeOffset.UtcNow
+                });
+                await db.SaveChangesAsync(CancellationToken.None);
+            }
+            catch { }
+
+            await PublishProgressAsync(
+                serial, currentStep, $"Đã hủy tại Bước {currentStep}/6", "Cancelled",
+                oldIp, newIp, newIsp, false,
+                $"Đã hủy tại Bước {currentStep}/6 — Đã khóa cứng HardKillSwitch.", CancellationToken.None);
+            throw;
+        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             sw.Stop();
@@ -958,11 +1040,11 @@ public sealed partial class DeviceSessionResetOrchestrator
         string newGaid)
     {
         var safeTargets = targetPackages
+            .Select(SanitizePackageName)
             .Where(p => !string.IsNullOrWhiteSpace(p)
                      && !p.StartsWith("com.google.android.gsf", StringComparison.OrdinalIgnoreCase)
                      && !p.StartsWith("com.google.android.gms", StringComparison.OrdinalIgnoreCase)
                      && !string.Equals(p, "com.android.vending", StringComparison.OrdinalIgnoreCase))
-            .Select(SanitizePackageName)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
@@ -1031,7 +1113,7 @@ public sealed partial class DeviceSessionResetOrchestrator
     }
 
     private static string SanitizePackageName(string raw)
-        => new(raw.Where(c => char.IsLetterOrDigit(c) || c is '.' or '_').ToArray());
+        => AdbSessionResetHardwareOperations.SanitizePackageName(raw);
 
     private void EnsureKillSwitchRemainsLocked(string serial, int step)
     {
@@ -1115,9 +1197,16 @@ public sealed partial class DeviceSessionResetOrchestrator
 
     private static string ExtractInstallSessionId(string output)
     {
-        var m = SessionIdRegex().Match(output ?? string.Empty);
-        if (!m.Success)
+        if (string.IsNullOrWhiteSpace(output) ||
+            output.Contains("Failure", StringComparison.OrdinalIgnoreCase) ||
+            output.Contains("Error", StringComparison.OrdinalIgnoreCase))
+        {
             throw new InvalidOperationException($"Không lấy được mã phiên pm install-create: '{output?.Trim()}'");
+        }
+
+        var m = SessionIdRegex().Match(output);
+        if (!m.Success)
+            throw new InvalidOperationException($"Không lấy được mã phiên pm install-create: '{output.Trim()}'");
         return !string.IsNullOrEmpty(m.Groups[1].Value) ? m.Groups[1].Value : m.Groups[2].Value;
     }
 

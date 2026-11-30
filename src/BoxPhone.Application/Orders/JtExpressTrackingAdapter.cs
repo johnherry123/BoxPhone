@@ -11,7 +11,7 @@ public sealed class JtExpressTrackingAdapter(IConfiguration? config = null) : IC
 
     public bool CanHandle(string carrierCode, string trackingNumber)
         => string.Equals(carrierCode, "JT", StringComparison.OrdinalIgnoreCase)
-        || (trackingNumber.StartsWith("84", StringComparison.Ordinal) && trackingNumber.Length >= 11 && trackingNumber.All(char.IsDigit));
+        || (trackingNumber.StartsWith("84", StringComparison.Ordinal) && trackingNumber.Length is >= 12 and <= 14 && trackingNumber.All(char.IsDigit));
 
     public async Task<CarrierTrackingLookupResult?> QueryAsync(
         string trackingNumber, HttpClient http, CancellationToken ct)

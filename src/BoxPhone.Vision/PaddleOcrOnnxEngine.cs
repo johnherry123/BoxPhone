@@ -20,6 +20,7 @@ public sealed class PaddleOcrOnnxEngine : IAsyncDisposable
     private readonly ILogger<PaddleOcrOnnxEngine> _log;
     private readonly string                       _modelPath;
     private readonly string[]                     _charset;
+    private readonly ReaderWriterLockSlim         _sessionLock = new();
     private InferenceSession?                     _session;
     private bool                                  _stubMode;
     private int                                   _disposed;
@@ -50,14 +51,28 @@ public sealed class PaddleOcrOnnxEngine : IAsyncDisposable
 
         try
         {
-            var opts = new SessionOptions();
-            try { opts.AppendExecutionProvider_DML(0); }
-            catch { opts = new SessionOptions(); }
+            using var dmlOpts = new SessionOptions();
+            try
+            {
+                dmlOpts.AppendExecutionProvider_DML(0);
+                dmlOpts.GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL;
+                dmlOpts.EnableMemoryPattern    = false;
+                _session  = new InferenceSession(_modelPath, dmlOpts);
+                _stubMode = false;
+                _log.LogInformation("PaddleOCR ONNX loaded with DirectML GPU from {Path} (charset={Len}).", _modelPath, _charset.Length);
+                return Task.CompletedTask;
+            }
+            catch (Exception dmlEx)
+            {
+                _log.LogWarning(dmlEx, "PaddleOCR DirectML unavailable/failed — falling back to CPU.");
+            }
 
-            opts.GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL;
-            _session  = new InferenceSession(_modelPath, opts);
+            using var cpuOpts = new SessionOptions();
+            cpuOpts.GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL;
+            cpuOpts.EnableMemoryPattern    = true;
+            _session  = new InferenceSession(_modelPath, cpuOpts);
             _stubMode = false;
-            _log.LogInformation("PaddleOCR ONNX loaded from {Path} (charset={Len}).", _modelPath, _charset.Length);
+            _log.LogInformation("PaddleOCR ONNX loaded with CPU EP from {Path} (charset={Len}).", _modelPath, _charset.Length);
         }
         catch (Exception ex)
         {
@@ -71,17 +86,18 @@ public sealed class PaddleOcrOnnxEngine : IAsyncDisposable
     public OcrRegionResult RecognizeText(Mat frameBgr, Rect? roi = null)
     {
         Rect target = roi ?? new Rect(0, 0, frameBgr.Cols, frameBgr.Rows);
-        if (frameBgr.Empty() || target.Width <= 0 || target.Height <= 0 || _stubMode || _session is null)
+        if (frameBgr.Empty() || target.Width <= 0 || target.Height <= 0 || _stubMode || Volatile.Read(ref _disposed) != 0)
             return new OcrRegionResult(target, string.Empty, 0f);
 
         Rect clamped = target & new Rect(0, 0, frameBgr.Cols, frameBgr.Rows);
         if (clamped.Width <= 0 || clamped.Height <= 0)
             return new OcrRegionResult(target, string.Empty, 0f);
 
-        using var crop    = new Mat(frameBgr, clamped);
-        int targetW       = Math.Clamp((int)MathF.Ceiling(crop.Cols * (RecInputHeight / (float)Math.Max(1, crop.Rows))), 16, RecMaxWidth);
+        using var crop = new Mat(frameBgr, clamped);
+        using var bgrCrop = EnsureThreeChannelBgr(crop);
+        int targetW = Math.Clamp((int)MathF.Ceiling(bgrCrop.Cols * (RecInputHeight / (float)Math.Max(1, bgrCrop.Rows))), 16, RecMaxWidth);
         using var resized = new Mat();
-        Cv2.Resize(crop, resized, new OpenCvSharp.Size(targetW, RecInputHeight), 0, 0, InterpolationFlags.Linear);
+        Cv2.Resize(bgrCrop, resized, new OpenCvSharp.Size(targetW, RecInputHeight), 0, 0, InterpolationFlags.Linear);
 
         var tensor = new DenseTensor<float>([1, 3, RecInputHeight, targetW]);
         unsafe
@@ -101,11 +117,38 @@ public sealed class PaddleOcrOnnxEngine : IAsyncDisposable
             }
         }
 
-        string inputName = _session.InputMetadata.Keys.First();
-        using var results = _session.Run([NamedOnnxValue.CreateFromTensor(inputName, tensor)]);
-        var output = results[0].AsTensor<float>();
+        _sessionLock.EnterReadLock();
+        try
+        {
+            var session = _session;
+            if (session is null || Volatile.Read(ref _disposed) != 0)
+                return new OcrRegionResult(target, string.Empty, 0f);
 
-        return DecodeCtcGreedy(output, clamped);
+            string inputName = session.InputMetadata.Keys.First();
+            using var results = session.Run([NamedOnnxValue.CreateFromTensor(inputName, tensor)]);
+            var output = results[0].AsTensor<float>();
+
+            return DecodeCtcGreedy(output, clamped);
+        }
+        finally
+        {
+            _sessionLock.ExitReadLock();
+        }
+    }
+
+    internal static Mat EnsureThreeChannelBgr(Mat src)
+    {
+        if (src.Type() == MatType.CV_8UC3)
+            return src.Clone();
+
+        var dst = new Mat();
+        if (src.Channels() == 1)
+            Cv2.CvtColor(src, dst, ColorConversionCodes.GRAY2BGR);
+        else if (src.Channels() == 4)
+            Cv2.CvtColor(src, dst, ColorConversionCodes.BGRA2BGR);
+        else
+            src.ConvertTo(dst, MatType.CV_8UC3);
+        return dst;
     }
 
     public IReadOnlyList<OcrRegionResult> RecognizeAll(Mat frameBgr, IEnumerable<Rect> regions)
@@ -155,8 +198,17 @@ public sealed class PaddleOcrOnnxEngine : IAsyncDisposable
     public ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return ValueTask.CompletedTask;
-        _session?.Dispose();
-        _session = null;
+        _sessionLock.EnterWriteLock();
+        try
+        {
+            _session?.Dispose();
+            _session = null;
+        }
+        finally
+        {
+            _sessionLock.ExitWriteLock();
+        }
+        _sessionLock.Dispose();
         return ValueTask.CompletedTask;
     }
 }

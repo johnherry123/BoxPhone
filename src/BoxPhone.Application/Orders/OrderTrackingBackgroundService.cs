@@ -29,8 +29,11 @@ namespace BoxPhone.Application.Orders;
 /// </summary>
 public sealed partial class OrderTrackingBackgroundService : BackgroundService
 {
-    [GeneratedRegex(@"\b(SPXVN[A-Z0-9]+|G[A-Z0-9]{7,}|84\d{9,}|VN\d+[A-Z0-9]*)\b", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b(SPXVN[A-Z0-9]+|G[A-Z0-9]{7,}|84\d{10,12}|VN\d+[A-Z0-9]*)\b", RegexOptions.CultureInvariant)]
     private static partial Regex EmbeddedTrackingRegex();
+
+    [GeneratedRegex(@"\b2\d[01]\d[0-3]\d[A-Z0-9]{8}\b", RegexOptions.CultureInvariant)]
+    private static partial Regex EmbeddedOrderSnRegex();
 
     private readonly IServiceScopeFactory                    _scopeFactory;
     private readonly CarrierTrackingClient                   _carrierClient;
@@ -103,7 +106,7 @@ public sealed partial class OrderTrackingBackgroundService : BackgroundService
             .ToListAsync(ct);
 
         int checkedCount = 0;
-        int updatedCount = 0;
+        var changedOrders = new List<BoxPhone.Infrastructure.Persistence.Entities.ShopeeOrderEntity>();
 
         foreach (var order in activeOrders)
         {
@@ -121,25 +124,23 @@ public sealed partial class OrderTrackingBackgroundService : BackgroundService
             var prevStatus = order.Status;
             var prevRaw    = order.RawStatusText;
 
-            if (ShopeeStatusMapper.TryApplyStatusUpdate(order, lookup.Status, lookup.RawStatusText, DateTimeOffset.UtcNow))
+            if (ShopeeStatusMapper.TryApplyStatusUpdate(order, lookup.Status, lookup.RawStatusText, DateTimeOffset.UtcNow) &&
+                (order.Status != prevStatus || order.RawStatusText != prevRaw))
             {
-                if (order.Status != prevStatus || order.RawStatusText != prevRaw)
-                {
-                    updatedCount++;
-                    if (_telemetry is not null)
-                    {
-                        await _telemetry.PublishAsync(TelemetryEvents.OnOrderUpdated,
-                            OrderDtoMapper.ToDto(order),
-                            ct);
-                    }
-                }
+                changedOrders.Add(order);
             }
         }
 
         if (checkedCount > 0)
             await db.SaveChangesAsync(ct);
 
-        return (checkedCount, updatedCount);
+        if (_telemetry is not null)
+        {
+            foreach (var order in changedOrders)
+                await _telemetry.PublishAsync(TelemetryEvents.OnOrderUpdated, OrderDtoMapper.ToDto(order), ct);
+        }
+
+        return (checkedCount, changedOrders.Count);
     }
 
     /// <summary>
@@ -161,7 +162,7 @@ public sealed partial class OrderTrackingBackgroundService : BackgroundService
         if (pendingByDevice.Count == 0)
             return 0;
 
-        int updated = 0;
+        var changedOrders = new List<BoxPhone.Infrastructure.Persistence.Entities.ShopeeOrderEntity>();
         foreach (var group in pendingByDevice.GroupBy(o => o.DeviceSerial, StringComparer.OrdinalIgnoreCase))
         {
             string serial = group.Key;
@@ -183,23 +184,39 @@ public sealed partial class OrderTrackingBackgroundService : BackgroundService
                 if (string.IsNullOrWhiteSpace(uiXml))
                     continue;
 
+                var orderSnMatches = EmbeddedOrderSnRegex().Matches(uiXml)
+                    .Cast<Match>()
+                    .Select(m => (Start: m.Index, End: m.Index + m.Length, Value: m.Value))
+                    .ToList();
+
                 foreach (var order in group)
                 {
                     if (order.IsFinalState) continue;
                     int snIdx = uiXml.IndexOf(order.OrderSn, StringComparison.OrdinalIgnoreCase);
                     if (snIdx < 0) continue;
 
-                    // Restrict parsing strictly to the local XML card window around OrderSn so top tab labels
-                    // ("Chờ xác nhận | Đang giao | Hoàn thành | Đã hủy") NEVER misclassify open orders!
-                    int winStart = Math.Max(0, snIdx - 1200);
-                    int winLen   = Math.Min(uiXml.Length - winStart, 2400);
-                    string cardXml = uiXml.Substring(winStart, winLen);
+                    // Bound window strictly between neighboring OrderSns so adjacent cards never bleed status/tracking
+                    int winStart = Math.Max(0, snIdx - 900);
+                    int winEnd   = Math.Min(uiXml.Length, snIdx + 1200);
+                    foreach (var m in orderSnMatches)
+                    {
+                        if (string.Equals(m.Value, order.OrderSn, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        if (m.End <= snIdx && m.End > winStart)
+                            winStart = m.End;
+                        if (m.Start > snIdx && m.Start < winEnd)
+                            winEnd = m.Start;
+                    }
+                    string cardXml = winEnd > winStart ? uiXml[winStart..winEnd] : string.Empty;
+                    if (string.IsNullOrEmpty(cardXml)) continue;
 
+                    bool mutated = false;
                     var trkMatch = EmbeddedTrackingRegex().Match(cardXml);
                     if (trkMatch.Success && !string.Equals(trkMatch.Value, order.OrderSn, StringComparison.OrdinalIgnoreCase))
                     {
                         order.TrackingNumber = trkMatch.Value;
                         order.CarrierCode    = OrderCaptureCoordinator.DetectCarrierCode(trkMatch.Value);
+                        mutated = true;
                     }
 
                     // Only accept unambiguous detail-card status phrases, never short tab labels
@@ -208,24 +225,18 @@ public sealed partial class OrderTrackingBackgroundService : BackgroundService
                     {
                         var (mappedStatus, _) = ShopeeStatusMapper.ClassifyStatus("Giao hàng thành công");
                         if (ShopeeStatusMapper.TryApplyStatusUpdate(order, mappedStatus, "Giao hàng thành công", DateTimeOffset.UtcNow))
-                        {
-                            updated++;
-                            if (_telemetry is not null)
-                                await _telemetry.PublishAsync(TelemetryEvents.OnOrderUpdated, OrderDtoMapper.ToDto(order), ct);
-                        }
+                            mutated = true;
                     }
                     else if (cardXml.Contains("Đã hủy đơn hàng", StringComparison.OrdinalIgnoreCase) ||
-                             cardXml.Contains("Đơn hàng đã bị hủy", StringComparison.OrdinalIgnoreCase) ||
-                             cardXml.Contains("Giao hàng không thành công", StringComparison.OrdinalIgnoreCase))
+                             cardXml.Contains("Đơn hàng đã bị hủy", StringComparison.OrdinalIgnoreCase))
                     {
                         var (mappedStatus, _) = ShopeeStatusMapper.ClassifyStatus("Đã hủy đơn hàng");
                         if (ShopeeStatusMapper.TryApplyStatusUpdate(order, mappedStatus, "Đã hủy đơn hàng", DateTimeOffset.UtcNow))
-                        {
-                            updated++;
-                            if (_telemetry is not null)
-                                await _telemetry.PublishAsync(TelemetryEvents.OnOrderUpdated, OrderDtoMapper.ToDto(order), ct);
-                        }
+                            mutated = true;
                     }
+
+                    if (mutated)
+                        changedOrders.Add(order);
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -234,9 +245,16 @@ public sealed partial class OrderTrackingBackgroundService : BackgroundService
             }
         }
 
-        if (updated > 0)
+        if (changedOrders.Count > 0)
+        {
             await db.SaveChangesAsync(ct);
+            if (_telemetry is not null)
+            {
+                foreach (var order in changedOrders)
+                    await _telemetry.PublishAsync(TelemetryEvents.OnOrderUpdated, OrderDtoMapper.ToDto(order), ct);
+            }
+        }
 
-        return updated;
+        return changedOrders.Count;
     }
 }

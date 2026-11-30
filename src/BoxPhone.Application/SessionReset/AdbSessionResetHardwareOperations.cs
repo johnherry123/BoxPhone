@@ -97,7 +97,11 @@ internal sealed class AdbSessionResetHardwareOperations(
 
         foreach (string root in EnumerateApkRoots(config))
         {
-            string pkgDir = Path.Combine(root, safePkg);
+            string fullRoot = Path.GetFullPath(root);
+            string pkgDir   = Path.GetFullPath(Path.Combine(fullRoot, safePkg));
+            if (!pkgDir.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase))
+                continue;
+
             if (Directory.Exists(pkgDir))
             {
                 var files = Directory.GetFiles(pkgDir, "*.apk", SearchOption.TopDirectoryOnly)
@@ -109,8 +113,8 @@ internal sealed class AdbSessionResetHardwareOperations(
                 if (files.Count > 0) return files;
             }
 
-            string singleApk = Path.Combine(root, $"{safePkg}.apk");
-            if (File.Exists(singleApk))
+            string singleApk = Path.GetFullPath(Path.Combine(fullRoot, $"{safePkg}.apk"));
+            if (singleApk.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase) && File.Exists(singleApk))
             {
                 byte[] bytes = File.ReadAllBytes(singleApk);
                 if (bytes.Length > 0)
@@ -121,9 +125,22 @@ internal sealed class AdbSessionResetHardwareOperations(
         return Array.Empty<(string, byte[])>();
     }
 
-    public async Task<double?> MeasureFrameColorStdDevAsync(string serial, CancellationToken ct)
+    public long GetDecoderFrameCount(string serial)
+        => DecoderRegistry.TryGet(serial, out var decoder) && decoder is not null
+            ? decoder.DecodedFrameCount
+            : 0L;
+
+    public Task<double?> MeasureFrameColorStdDevAsync(string serial, CancellationToken ct)
+        => MeasureFreshFrameColorStdDevAsync(serial, baselineFrameCount: null, ct);
+
+    public async Task<double?> MeasureFreshFrameColorStdDevAsync(
+        string serial, long? baselineFrameCount, CancellationToken ct)
     {
-        if (DecoderRegistry.TryGet(serial, out var decoder) && decoder is not null)
+        if (DecoderRegistry.TryGet(serial, out var decoder) &&
+            decoder is not null &&
+            decoder.DecodePolicy != VideoDecodePolicy.Paused &&
+            baselineFrameCount.HasValue &&
+            decoder.DecodedFrameCount > baselineFrameCount.Value)
         {
             double? decodedStdDev = decoder.TryComputeLatestFrameColorStdDev();
             if (decodedStdDev.HasValue)
@@ -159,6 +176,14 @@ internal sealed class AdbSessionResetHardwareOperations(
             yield return Path.Combine(parent.FullName, "tools", "apks");
     }
 
+    private static readonly Regex StrictPackageRegex = new(
+        @"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
     internal static string SanitizePackageName(string raw)
-        => new(raw.Trim().Where(c => char.IsLetterOrDigit(c) || c is '.' or '_').ToArray());
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        string trimmed = raw.Trim();
+        return StrictPackageRegex.IsMatch(trimmed) ? trimmed : string.Empty;
+    }
 }

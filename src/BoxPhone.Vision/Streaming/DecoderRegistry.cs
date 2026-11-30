@@ -6,7 +6,7 @@ namespace BoxPhone.Vision;
 public static class DecoderRegistry
 {
     private static readonly ConcurrentDictionary<string, BoxPhone.Vision.H264FrameDecoder>
-        _registry = new();
+        _registry = new(StringComparer.OrdinalIgnoreCase);
 
     public static void Register(string serial, BoxPhone.Vision.H264FrameDecoder decoder)
         => _registry[serial] = decoder;

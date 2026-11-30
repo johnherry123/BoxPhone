@@ -25,7 +25,7 @@ public sealed partial class OrderCaptureCoordinator : IHostedService
     [GeneratedRegex(@"^2\d[01]\d[0-3]\d[A-Z0-9]{8}$", RegexOptions.CultureInvariant)]
     private static partial Regex ShopeeOrderSnPattern();
 
-    [GeneratedRegex(@"^(SPXVN\w+|G[A-Z0-9]{7,}|84\d{9,}|VN\d+\w*)$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^(SPXVN\w+|G[A-Z0-9]{7,}|84\d{10,12}|VN\d+\w*)$", RegexOptions.CultureInvariant)]
     private static partial Regex CarrierTrackingPattern();
 
     private readonly IServiceScopeFactory             _scopeFactory;
@@ -35,6 +35,7 @@ public sealed partial class OrderCaptureCoordinator : IHostedService
     private readonly ILogger<OrderCaptureCoordinator> _log;
 
     private readonly SemaphoreSlim _dbWriteGate = new(1, 1);
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _serialGates = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, string> _recentOrderBySerial = new(StringComparer.OrdinalIgnoreCase);
 
     public OrderCaptureCoordinator(
@@ -103,24 +104,44 @@ public sealed partial class OrderCaptureCoordinator : IHostedService
     /// Processes clipboard text copied on a device, matching either a 14-char Shopee Order SN
     /// or a carrier tracking number, persisting idempotently to SQLite, and pushing SignalR telemetry.
     /// </summary>
-    public async Task<OrderCaptureOutcome> ProcessClipboardAsync(
+    public Task<OrderCaptureOutcome> ProcessClipboardAsync(
         string            serial,
         string            rawText,
         string?           targetOrderSn = null,
         CancellationToken ct            = default)
+        => ProcessClipboardAsync(serial, rawText, targetOrderSn, suppressAutoReset: false, ct);
+
+    public async Task<OrderCaptureOutcome> ProcessClipboardAsync(
+        string            serial,
+        string            rawText,
+        string?           targetOrderSn,
+        bool              suppressAutoReset,
+        CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(rawText))
             return new OrderCaptureOutcome(ClipboardCaptureKind.Ignored, false, null, "Clipboard rỗng.");
 
         string candidate = NormalizeClipboardToken(rawText);
 
-        if (IsShopeeOrderSn(candidate))
-            return await UpsertOrderSnAsync(serial, candidate, ct);
+        bool isOrderSn  = IsShopeeOrderSn(candidate);
+        bool isTracking = !isOrderSn && IsCarrierTrackingNumber(candidate);
+        if (!isOrderSn && !isTracking)
+            return new OrderCaptureOutcome(ClipboardCaptureKind.Ignored, false, null, "Không phải mã đơn hoặc mã vận đơn.");
 
-        if (IsCarrierTrackingNumber(candidate))
-            return await AttachTrackingNumberAsync(serial, candidate, targetOrderSn, ct);
-
-        return new OrderCaptureOutcome(ClipboardCaptureKind.Ignored, false, null, "Không phải mã đơn hoặc mã vận đơn.");
+        // Serialize per device so copying OrderSn then TrackingNumber milliseconds apart
+        // strictly executes in sequence after _recentOrderBySerial and SQLite commit.
+        var serialGate = _serialGates.GetOrAdd(serial ?? "MANUAL", _ => new SemaphoreSlim(1, 1));
+        await serialGate.WaitAsync(ct);
+        try
+        {
+            return isOrderSn
+                ? await UpsertOrderSnAsync(serial!, candidate, suppressAutoReset, ct)
+                : await AttachTrackingNumberAsync(serial!, candidate, targetOrderSn, ct);
+        }
+        finally
+        {
+            serialGate.Release();
+        }
     }
 
     private static string NormalizeClipboardToken(string raw)
@@ -137,7 +158,8 @@ public sealed partial class OrderCaptureCoordinator : IHostedService
         return trimmed;
     }
 
-    private async Task<OrderCaptureOutcome> UpsertOrderSnAsync(string serial, string orderSn, CancellationToken ct)
+    private async Task<OrderCaptureOutcome> UpsertOrderSnAsync(
+        string serial, string orderSn, bool suppressAutoReset, CancellationToken ct)
     {
         // Capture proof image outside the DB write lock so video/disk I/O never blocks SQLite
         string? proofPath = await TryCaptureOrderProofJpegAsync(serial, orderSn, ct);
@@ -239,7 +261,7 @@ public sealed partial class OrderCaptureCoordinator : IHostedService
             "[OrderCapture] {Mode} Shopee order {OrderSn} on {Serial} (account='{Acc}', ip='{Ip}').",
             isNew ? "Captured NEW" : "Updated existing", orderSn, serial, entity.AccountUsername, entity.ExitProxyIp);
 
-        if (isNew && shouldAutoResetSession && !string.Equals(serial, "MANUAL", StringComparison.OrdinalIgnoreCase))
+        if (isNew && shouldAutoResetSession && !suppressAutoReset && !string.Equals(serial, "MANUAL", StringComparison.OrdinalIgnoreCase))
         {
             _ = Task.Run(async () =>
             {
@@ -283,27 +305,35 @@ public sealed partial class OrderCaptureCoordinator : IHostedService
             using var scope = _scopeFactory.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<BoxPhoneDbContext>();
 
-            string? candidateSn = !string.IsNullOrWhiteSpace(preferredOrderSn)
-                ? preferredOrderSn.Trim()
-                : (_recentOrderBySerial.TryGetValue(serial, out var recent) ? recent : null);
-
-            if (!string.IsNullOrWhiteSpace(candidateSn))
+            if (!string.IsNullOrWhiteSpace(preferredOrderSn))
             {
-                var exact = await db.ShopeeOrders.FindAsync([candidateSn], ct);
+                var exact = await db.ShopeeOrders.FindAsync([preferredOrderSn.Trim()], ct);
                 if (exact is not null && !exact.IsFinalState)
                     target = exact;
             }
-
-            if (target is null)
+            else
             {
-                var openOrders = await db.ShopeeOrders
-                    .Where(o => o.DeviceSerial == serial && !o.IsFinalState)
-                    .ToListAsync(ct);
+                if (_recentOrderBySerial.TryGetValue(serial, out var recent) && !string.IsNullOrWhiteSpace(recent))
+                {
+                    var exact = await db.ShopeeOrders.FindAsync([recent], ct);
+                    if (exact is not null && !exact.IsFinalState &&
+                        (string.IsNullOrWhiteSpace(exact.TrackingNumber) ||
+                         string.Equals(exact.TrackingNumber, trackingNumber, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        target = exact;
+                    }
+                }
 
-                target = openOrders
-                    .OrderByDescending(o => string.IsNullOrEmpty(o.TrackingNumber))
-                    .ThenByDescending(o => o.CreatedUtc)
-                    .FirstOrDefault();
+                if (target is null)
+                {
+                    var openUntracked = await db.ShopeeOrders
+                        .Where(o => o.DeviceSerial == serial && !o.IsFinalState && (o.TrackingNumber == null || o.TrackingNumber == ""))
+                        .ToListAsync(ct);
+
+                    target = openUntracked
+                        .OrderByDescending(o => o.CreatedUtc)
+                        .FirstOrDefault();
+                }
             }
 
             if (target is null)

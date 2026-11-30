@@ -37,11 +37,12 @@ public sealed class YoloOnnxVisionEngine : IVisionEngine
     private readonly ILogger<YoloOnnxVisionEngine> _log;
     private readonly string                        _modelPath;
 
-    // Shared session — thread-safe per OnnxRuntime docs
-    private InferenceSession? _session;
-    private string[]          _classNames = [];
-    private bool              _stubMode;
-    private int               _disposed;
+    // Shared session — thread-safe per OnnxRuntime docs; protected against DisposeAsync race
+    private readonly ReaderWriterLockSlim _sessionLock = new();
+    private InferenceSession?              _session;
+    private string[]                       _classNames = [];
+    private bool                           _stubMode;
+    private int                            _disposed;
 
     // YOLO input size
     private const int   InputW          = 640;
@@ -84,24 +85,26 @@ public sealed class YoloOnnxVisionEngine : IVisionEngine
 
         try
         {
-            var opts = new SessionOptions();
+            using var dmlOpts = new SessionOptions();
             try
             {
-                // Try DirectML GPU first (device 0)
-                opts.AppendExecutionProvider_DML(0);
-                _log.LogInformation("ONNX: DirectML (GPU) execution provider enabled.");
+                dmlOpts.AppendExecutionProvider_DML(0);
+                dmlOpts.GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL;
+                dmlOpts.EnableMemoryPattern    = false; // DirectML requires EnableMemoryPattern = false
+                _session = new InferenceSession(_modelPath, dmlOpts);
+                _log.LogInformation("YOLO model loaded with DirectML GPU: {Path}", _modelPath);
+                return Task.CompletedTask;
             }
-            catch (Exception ex)
+            catch (Exception dmlEx)
             {
-                _log.LogWarning(ex, "DirectML unavailable — falling back to CPU.");
-                opts = new SessionOptions();
+                _log.LogWarning(dmlEx, "DirectML unavailable/failed — falling back to CPU.");
             }
 
-            opts.GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL;
-            opts.EnableMemoryPattern    = true;
-            _session = new InferenceSession(_modelPath, opts);
-
-            _log.LogInformation("YOLO model loaded: {Path}", _modelPath);
+            using var cpuOpts = new SessionOptions();
+            cpuOpts.GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL;
+            cpuOpts.EnableMemoryPattern    = true;
+            _session = new InferenceSession(_modelPath, cpuOpts);
+            _log.LogInformation("YOLO model loaded with CPU EP: {Path}", _modelPath);
         }
         catch (Exception ex)
         {
@@ -119,7 +122,7 @@ public sealed class YoloOnnxVisionEngine : IVisionEngine
     public async ValueTask<IReadOnlyList<DetectionResult>> DetectAsync(
         H264NalUnit frame, string[] classFilter, CancellationToken ct = default)
     {
-        if (_stubMode || _session is null)
+        if (_stubMode || Volatile.Read(ref _disposed) != 0)
             return Array.Empty<DetectionResult>();
 
         // Decode NAL bytes to Mat
@@ -129,17 +132,36 @@ public sealed class YoloOnnxVisionEngine : IVisionEngine
         int origW = mat.Width;
         int origH = mat.Height;
 
-        // Letterbox + normalize → NCHW float tensor
-        var (letterboxMat, scaleX, scaleY, padLeft, padTop) = Letterbox(mat, InputW, InputH);
-        DenseTensor<float> tensor = MatToTensor(letterboxMat);
-        letterboxMat.Dispose();
+        DenseTensor<float> tensor;
+        var lb = Letterbox(mat, InputW, InputH);
+        try { tensor = MatToTensor(lb.Letterboxed); }
+        finally { lb.Letterboxed.Dispose(); }
 
-        // Run inference
-        string inputName = _session.InputMetadata.Keys.First();
-        var    inputList = new[] { NamedOnnxValue.CreateFromTensor(inputName, tensor) };
+        float scaleX  = lb.ScaleX;
+        float scaleY  = lb.ScaleY;
+        int   padLeft = lb.PadLeft;
+        int   padTop  = lb.PadTop;
 
-        IDisposableReadOnlyCollection<DisposableNamedOnnxValue> outputs =
-            await Task.Run(() => _session.Run(inputList), ct);
+        // Run inference under read lock so DisposeAsync waits for in-flight inference
+        IDisposableReadOnlyCollection<DisposableNamedOnnxValue> outputs = await Task.Run(() =>
+        {
+            _sessionLock.EnterReadLock();
+            try
+            {
+                var session = _session;
+                if (session is null || Volatile.Read(ref _disposed) != 0)
+                    return null!;
+                string inputName = session.InputMetadata.Keys.First();
+                var    inputList = new[] { NamedOnnxValue.CreateFromTensor(inputName, tensor) };
+                return session.Run(inputList);
+            }
+            finally
+            {
+                _sessionLock.ExitReadLock();
+            }
+        }, ct);
+
+        if (outputs is null) return Array.Empty<DetectionResult>();
 
         using (outputs)
         {
@@ -163,7 +185,7 @@ public sealed class YoloOnnxVisionEngine : IVisionEngine
 
     public bool IsCaptchaFrame(H264NalUnit frame)
     {
-        if (_stubMode || _session is null) return false;
+        if (_stubMode || Volatile.Read(ref _disposed) != 0) return false;
 
         using var mat = NalToMat(frame);
         if (mat is null || mat.Empty()) return false;
@@ -171,53 +193,85 @@ public sealed class YoloOnnxVisionEngine : IVisionEngine
         // Quick pass: run synchronously on small resized frame for speed
         using var small = new Mat();
         Cv2.Resize(mat, small, new OpenCvSharp.Size(320, 320));
-        var (lb, sx, sy, pl, pt) = Letterbox(small, InputW, InputH);
-        var tensor = MatToTensor(lb);
-        lb.Dispose();
+        var lb = Letterbox(small, InputW, InputH);
+        DenseTensor<float> tensor;
+        try { tensor = MatToTensor(lb.Letterboxed); }
+        finally { lb.Letterboxed.Dispose(); }
 
-        string inputName = _session.InputMetadata.Keys.First();
-        var    inputList = new[] { NamedOnnxValue.CreateFromTensor(inputName, tensor) };
-        using  var outs  = _session.Run(inputList);
-        var    raw       = outs.First().AsTensor<float>();
-        var    dets      = ParseYoloOutput(raw, small.Width, small.Height, sx, sy, pl, pt);
+        _sessionLock.EnterReadLock();
+        try
+        {
+            var session = _session;
+            if (session is null || Volatile.Read(ref _disposed) != 0) return false;
 
-        return dets.Any(d =>
-            DangerousClasses.Contains(d.Label) &&
-            d.Confidence >= 0.55f);
+            string inputName = session.InputMetadata.Keys.First();
+            var    inputList = new[] { NamedOnnxValue.CreateFromTensor(inputName, tensor) };
+            using  var outs  = session.Run(inputList);
+            var    raw       = outs.First().AsTensor<float>();
+            var    dets      = ParseYoloOutput(raw, small.Width, small.Height, lb.ScaleX, lb.ScaleY, lb.PadLeft, lb.PadTop);
+
+            return dets.Any(d =>
+                DangerousClasses.Contains(d.Label) &&
+                d.Confidence >= 0.55f);
+        }
+        finally
+        {
+            _sessionLock.ExitReadLock();
+        }
     }
 
     public AppErrorCode DetectErrorCode(H264NalUnit frame)
     {
-        if (_stubMode || _session is null) return AppErrorCode.None;
+        if (_stubMode || Volatile.Read(ref _disposed) != 0) return AppErrorCode.None;
 
         // Run detection and map dangerous class to AppErrorCode
         using var mat = NalToMat(frame);
         if (mat is null || mat.Empty()) return AppErrorCode.None;
 
-        var (lb, sx, sy, pl, pt) = Letterbox(mat, InputW, InputH);
-        var tensor = MatToTensor(lb);
-        lb.Dispose();
+        var lb = Letterbox(mat, InputW, InputH);
+        DenseTensor<float> tensor;
+        try { tensor = MatToTensor(lb.Letterboxed); }
+        finally { lb.Letterboxed.Dispose(); }
 
-        string inputName = _session.InputMetadata.Keys.First();
-        var    inputList = new[] { NamedOnnxValue.CreateFromTensor(inputName, tensor) };
-        using  var outs  = _session.Run(inputList);
-        var    raw       = outs.First().AsTensor<float>();
-        var    dets      = ParseYoloOutput(raw, mat.Width, mat.Height, sx, sy, pl, pt);
+        IReadOnlyList<UiDetection> dets;
+        _sessionLock.EnterReadLock();
+        try
+        {
+            var session = _session;
+            if (session is null || Volatile.Read(ref _disposed) != 0) return AppErrorCode.None;
 
-        foreach (var d in dets.OrderByDescending(x => x.Confidence))
+            string inputName = session.InputMetadata.Keys.First();
+            var    inputList = new[] { NamedOnnxValue.CreateFromTensor(inputName, tensor) };
+            using  var outs  = session.Run(inputList);
+            var    raw       = outs.First().AsTensor<float>();
+            dets = ParseYoloOutput(raw, mat.Width, mat.Height, lb.ScaleX, lb.ScaleY, lb.PadLeft, lb.PadTop);
+        }
+        finally
+        {
+            _sessionLock.ExitReadLock();
+        }
+
+        return SelectErrorCode(dets);
+    }
+
+    internal static AppErrorCode SelectErrorCode(IEnumerable<UiDetection> detections)
+    {
+        foreach (var d in detections.OrderByDescending(x => x.Confidence))
         {
             if (d.Confidence < 0.55f) continue;
-            return d.Label.ToUpperInvariant() switch
+            switch (d.Label.ToUpperInvariant())
             {
-                "SHOPEE_ERROR_F01" => AppErrorCode.F01,
-                "SHOPEE_ERROR_D01" => AppErrorCode.D01,
-                "SHOPEE_ERROR_M01" => AppErrorCode.M01,
-                "SHOPEE_ERROR_M02" => AppErrorCode.M02,
-                "CAPTCHA_SLIDER"
-             or "CAPTCHA_PUZZLE"
-             or "CAPTCHA_ROTATE"  => AppErrorCode.Unknown, // captcha not an error code
-                _ => AppErrorCode.None
-            };
+                case "SHOPEE_ERROR_F01": return AppErrorCode.F01;
+                case "SHOPEE_ERROR_D01": return AppErrorCode.D01;
+                case "SHOPEE_ERROR_M01": return AppErrorCode.M01;
+                case "SHOPEE_ERROR_M02": return AppErrorCode.M02;
+                case "CAPTCHA_SLIDER":
+                case "CAPTCHA_PUZZLE":
+                case "CAPTCHA_ROTATE":
+                    return AppErrorCode.Unknown; // captcha not an error code
+                default:
+                    continue; // ignore benign UI elements with higher confidence
+            }
         }
 
         return AppErrorCode.None;
@@ -234,26 +288,34 @@ public sealed class YoloOnnxVisionEngine : IVisionEngine
     public async ValueTask<IReadOnlyList<UiDetection>> DetectUiAsync(
         Mat frame, CancellationToken ct = default)
     {
-        if (_stubMode || _session is null) return [];
+        if (_stubMode || Volatile.Read(ref _disposed) != 0) return [];
 
         int origW = frame.Width;
         int origH = frame.Height;
 
-        var (lb, sx, sy, pl, pt) = Letterbox(frame, InputW, InputH);
-        DenseTensor<float> tensor = MatToTensor(lb);
-        lb.Dispose();
+        var lb = Letterbox(frame, InputW, InputH);
+        DenseTensor<float> tensor;
+        try { tensor = MatToTensor(lb.Letterboxed); }
+        finally { lb.Letterboxed.Dispose(); }
 
-        string inputName = _session.InputMetadata.Keys.First();
-        var    inputList = new[] { NamedOnnxValue.CreateFromTensor(inputName, tensor) };
-
-        IDisposableReadOnlyCollection<DisposableNamedOnnxValue> outs =
-            await Task.Run(() => _session.Run(inputList), ct);
-
-        using (outs)
+        return await Task.Run<IReadOnlyList<UiDetection>>(() =>
         {
-            var raw = outs.First().AsTensor<float>();
-            return ParseYoloOutput(raw, origW, origH, sx, sy, pl, pt);
-        }
+            _sessionLock.EnterReadLock();
+            try
+            {
+                var session = _session;
+                if (session is null || Volatile.Read(ref _disposed) != 0) return [];
+                string inputName = session.InputMetadata.Keys.First();
+                var    inputList = new[] { NamedOnnxValue.CreateFromTensor(inputName, tensor) };
+                using var outs   = session.Run(inputList);
+                var raw          = outs.First().AsTensor<float>();
+                return ParseYoloOutput(raw, origW, origH, lb.ScaleX, lb.ScaleY, lb.PadLeft, lb.PadTop);
+            }
+            finally
+            {
+                _sessionLock.ExitReadLock();
+            }
+        }, ct);
     }
 
     // -------------------------------------------------------------------------
@@ -274,7 +336,12 @@ public sealed class YoloOnnxVisionEngine : IVisionEngine
         {
             byte[] data = nal.Data.ToArray();
             var mat = Cv2.ImDecode(data, ImreadModes.Color);
-            return (mat is null || mat.Empty()) ? null : mat;
+            if (mat is null || mat.Empty())
+            {
+                mat?.Dispose();
+                return null;
+            }
+            return mat;
         }
         catch
         {
@@ -289,12 +356,12 @@ public sealed class YoloOnnxVisionEngine : IVisionEngine
     private static (Mat Letterboxed, float ScaleX, float ScaleY, int PadLeft, int PadTop)
         Letterbox(Mat src, int targetW, int targetH)
     {
-        float scaleX = (float)targetW / src.Width;
-        float scaleY = (float)targetH / src.Height;
+        float scaleX = (float)targetW / Math.Max(1, src.Width);
+        float scaleY = (float)targetH / Math.Max(1, src.Height);
         float scale  = Math.Min(scaleX, scaleY);
 
-        int newW = (int)Math.Round(src.Width  * scale);
-        int newH = (int)Math.Round(src.Height * scale);
+        int newW = Math.Clamp((int)Math.Round(src.Width  * scale), 1, targetW);
+        int newH = Math.Clamp((int)Math.Round(src.Height * scale), 1, targetH);
 
         using var resized = new Mat();
         Cv2.Resize(src, resized, new OpenCvSharp.Size(newW, newH),
@@ -459,8 +526,17 @@ public sealed class YoloOnnxVisionEngine : IVisionEngine
     public ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return ValueTask.CompletedTask;
-        _session?.Dispose();
-        _session = null;
+        _sessionLock.EnterWriteLock();
+        try
+        {
+            _session?.Dispose();
+            _session = null;
+        }
+        finally
+        {
+            _sessionLock.ExitWriteLock();
+        }
+        _sessionLock.Dispose();
         _log.LogInformation("YoloOnnxVisionEngine disposed.");
         return ValueTask.CompletedTask;
     }
@@ -487,6 +563,7 @@ public sealed class CaptchaCircuitBreaker
     private const float HighConfidenceThreshold    = 0.55f;
     private const int   ConsecutiveFramesThreshold = 2;
 
+    private readonly Lock _lock = new();
     private int _consecutiveTriggerCount;
 
     // ---- Event ----------------------------------------------------------------
@@ -499,48 +576,65 @@ public sealed class CaptchaCircuitBreaker
     public (bool Triggered, string Label, float Confidence) Check(
         IReadOnlyList<UiDetection> detections)
     {
+        UiDetection? bestTrigger = null;
         foreach (var d in detections)
         {
             if (!TriggerLabels.Contains(d.Label)) continue;
-
-            if (d.Confidence >= HighConfidenceThreshold)
-            {
-                // Immediate trip — single frame high-confidence
-                _consecutiveTriggerCount = 0;
-                OnTriggered?.Invoke(d.Label, d.Confidence);
-                return (true, d.Label, d.Confidence);
-            }
-
-            // Count consecutive frames with any trigger label
-            _consecutiveTriggerCount++;
-            if (_consecutiveTriggerCount >= ConsecutiveFramesThreshold)
-            {
-                _consecutiveTriggerCount = 0;
-                OnTriggered?.Invoke(d.Label, d.Confidence);
-                return (true, d.Label, d.Confidence);
-            }
-
-            return (false, d.Label, d.Confidence);
+            if (bestTrigger is null || d.Confidence > bestTrigger.Confidence)
+                bestTrigger = d;
         }
 
-        // No trigger found — reset consecutive counter
-        _consecutiveTriggerCount = 0;
-        return (false, string.Empty, 0f);
+        if (bestTrigger is null)
+        {
+            lock (_lock) _consecutiveTriggerCount = 0;
+            return (false, string.Empty, 0f);
+        }
+
+        bool shouldTrigger = false;
+        lock (_lock)
+        {
+            if (bestTrigger.Confidence >= HighConfidenceThreshold)
+            {
+                _consecutiveTriggerCount = 0;
+                shouldTrigger = true;
+            }
+            else if (++_consecutiveTriggerCount >= ConsecutiveFramesThreshold)
+            {
+                _consecutiveTriggerCount = 0;
+                shouldTrigger = true;
+            }
+        }
+
+        if (shouldTrigger)
+        {
+            OnTriggered?.Invoke(bestTrigger.Label, bestTrigger.Confidence);
+            return (true, bestTrigger.Label, bestTrigger.Confidence);
+        }
+
+        return (false, bestTrigger.Label, bestTrigger.Confidence);
     }
 
     /// <summary>Kiểm tra từ IVisionEngine interface (IsCaptchaFrame trả về bool).</summary>
     public bool CheckFromVisionEngine(bool isCaptchaFrame)
     {
-        if (!isCaptchaFrame)
+        bool shouldTrigger = false;
+        lock (_lock)
         {
-            _consecutiveTriggerCount = 0;
-            return false;
+            if (!isCaptchaFrame)
+            {
+                _consecutiveTriggerCount = 0;
+                return false;
+            }
+
+            if (++_consecutiveTriggerCount >= ConsecutiveFramesThreshold)
+            {
+                _consecutiveTriggerCount = 0;
+                shouldTrigger = true;
+            }
         }
 
-        _consecutiveTriggerCount++;
-        if (_consecutiveTriggerCount >= ConsecutiveFramesThreshold)
+        if (shouldTrigger)
         {
-            _consecutiveTriggerCount = 0;
             OnTriggered?.Invoke("captcha_detected", 1.0f);
             return true;
         }
