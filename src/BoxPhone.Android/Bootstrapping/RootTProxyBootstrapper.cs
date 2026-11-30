@@ -1,5 +1,5 @@
 // ===========================================================================
-// BoxPhone.Transport.Bootstrapping — Root Kernel Redirect Bootstrapper
+// BoxPhone.Android.Bootstrapping — Root Kernel Redirect Bootstrapper
 //
 // Production-grade Zero-VPN network isolation on rooted Android (KernelSU /
 // APatch / Magisk) when BOTH Wi-Fi and Mobile Data are completely disabled:
@@ -17,12 +17,12 @@
 //     Shopee / TikTok QUIC (HTTP/3) immediately falls back to TCP TLS 443
 //     with zero UDP leakage.
 // ===========================================================================
-using BoxPhone.Transport.Adb;
-using BoxPhone.Transport.Commands;
+using BoxPhone.Android.Adb;
+using BoxPhone.Android.Commands;
 
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("BoxPhone.Tests")]
 
-namespace BoxPhone.Transport.Bootstrapping;
+namespace BoxPhone.Android.Bootstrapping;
 
 /// <summary>
 /// Bootstraps transparent kernel iptables REDIRECT + sing-box tunnel on rooted Android devices.

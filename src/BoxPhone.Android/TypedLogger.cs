@@ -1,4 +1,4 @@
-namespace BoxPhone.Transport;
+namespace BoxPhone.Android;
 
 internal sealed class TypedLogger<T>(ILogger inner) : ILogger<T>
 {

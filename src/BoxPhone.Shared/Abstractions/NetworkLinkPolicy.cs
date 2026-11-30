@@ -10,7 +10,7 @@
 // redirect (iptables nat OUTPUT REDIRECT + non-DNS UDP REJECT), which captures
 // every uid's traffic regardless of which interface it binds to.
 // Default = false → previous behaviour (WiFi + 4G forced OFF).
-// Shell fragments live in BoxPhone.Transport.Commands.RadioCommands (this type is pure policy).
+// Shell fragments live in BoxPhone.Android.Commands.RadioCommands (this type is pure policy).
 // ===========================================================================
 namespace BoxPhone.Shared.Abstractions;
 

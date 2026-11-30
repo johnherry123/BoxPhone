@@ -15,7 +15,7 @@
     <PackageReference Include="Microsoft.Extensions.DependencyInjection"  Version="10.0.0" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\..\src\BoxPhone.Transport\BoxPhone.Transport.csproj" />
+    <ProjectReference Include="..\..\src\BoxPhone.Android\BoxPhone.Android.csproj" />
     <ProjectReference Include="..\..\src\BoxPhone.Shared\BoxPhone.Shared.csproj" />
   </ItemGroup>
   <!-- Embed scrcpy-server.jar as a resource if it exists next to this project -->

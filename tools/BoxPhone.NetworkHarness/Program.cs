@@ -29,8 +29,8 @@ using System.Net;
 using System.Net.Sockets;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using BoxPhone.Transport.Adb;
-using BoxPhone.Transport.Port;
+using BoxPhone.Android.Adb;
+using BoxPhone.Android.Port;
 using BoxPhone.Networking;
 using BoxPhone.Networking.KillSwitch;
 using BoxPhone.Networking.IpVerification;
@@ -39,7 +39,7 @@ using BoxPhone.Networking.Upstream;
 using BoxPhone.Shared.Models;
 using BoxPhone.Shared.Abstractions;
 
-using BoxPhone.Transport.Bootstrapping;
+using BoxPhone.Android.Bootstrapping;
 
 // ── Parse CLI args ─────────────────────────────────────────────────────────────
 string? serial     = Arg("--serial");

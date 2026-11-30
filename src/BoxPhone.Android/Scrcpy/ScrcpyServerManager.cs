@@ -1,5 +1,5 @@
 // ===========================================================================
-// BoxPhone.Transport.Scrcpy — scrcpy-server Push, Launch & Connect
+// BoxPhone.Android.Scrcpy — scrcpy-server Push, Launch & Connect
 //
 // Connection mode: tunnel_forward=false (server LISTENS on the phone's
 // localabstract socket; PC connects via ADB local-abstract forwarding).
@@ -14,9 +14,9 @@
 //   6. Send UHID_CREATE on control socket.
 //   7. Start VideoSocket.ReadLoopAsync on a dedicated Task.
 // ===========================================================================
-using BoxPhone.Transport.Adb;
+using BoxPhone.Android.Adb;
 
-namespace BoxPhone.Transport.Scrcpy;
+namespace BoxPhone.Android.Scrcpy;
 
 /// <summary>
 /// Manages the scrcpy-server lifecycle for one physical device:

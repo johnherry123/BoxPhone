@@ -15,10 +15,10 @@ public sealed partial class ScrcpyWorkflowTransportBridge(
 {
     private readonly ConcurrentDictionary<string, (int W, int H)> _sizes = new(StringComparer.OrdinalIgnoreCase);
 
-    private static Transport.Adb.AdbSmartSocketClient Adb =>
+    private static Android.Adb.AdbSmartSocketClient Adb =>
         ScrcpyControlRegistry.SharedAdb ?? throw new InvalidOperationException("ADB chưa sẵn sàng.");
 
-    private static Transport.Scrcpy.ScrcpyControlSocket Control(string serial) =>
+    private static Android.Scrcpy.ScrcpyControlSocket Control(string serial) =>
         ScrcpyControlRegistry.TryGet(serial, out var c) && c is not null
             ? c
             : throw new InvalidOperationException($"[{serial}] Chưa có kênh điều khiển scrcpy.");

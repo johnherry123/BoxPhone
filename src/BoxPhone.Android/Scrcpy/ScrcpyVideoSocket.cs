@@ -1,5 +1,5 @@
 // ===========================================================================
-// BoxPhone.Transport.Scrcpy — Video Socket (H.264 NAL Unit Reader)
+// BoxPhone.Android.Scrcpy — Video Socket (H.264 NAL Unit Reader)
 // scrcpy-server 3.x wire format with send_frame_meta=true:
 //   First packet: 11-byte device info (ignored here, consumed by ScrcpyServerManager)
 //   Each video packet:
@@ -10,8 +10,8 @@
 // Zero-allocation hot path: ArrayPool<byte> for all reads.
 // Drops oldest frame if consumer falls behind (DropOldest channel policy).
 // ===========================================================================
-using BoxPhone.Transport.Adb;
-namespace BoxPhone.Transport.Scrcpy;
+using BoxPhone.Android.Adb;
+namespace BoxPhone.Android.Scrcpy;
 
 /// <summary>
 /// Continuously reads H.264 NAL units from the scrcpy video socket

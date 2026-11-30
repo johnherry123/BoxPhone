@@ -23,7 +23,7 @@ using Microsoft.EntityFrameworkCore;
 using BoxPhone.Server.Persistence;
 using BoxPhone.Server.Persistence.Entities;
 using BoxPhone.Server.Services;
-using BoxPhone.Transport.Commands;
+using BoxPhone.Android.Commands;
 
 namespace BoxPhone.Server.Api;
 

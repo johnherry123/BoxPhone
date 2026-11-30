@@ -1,4 +1,4 @@
-namespace BoxPhone.Transport.Adb;
+namespace BoxPhone.Android.Adb;
 
 /// <summary>24-byte binary ADB message header (little-endian).</summary>
 [StructLayout(LayoutKind.Sequential, Pack = 1)]

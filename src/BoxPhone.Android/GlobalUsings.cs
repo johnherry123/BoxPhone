@@ -1,5 +1,5 @@
 // ===========================================================================
-// BoxPhone.Transport — Global Usings
+// BoxPhone.Android — Global Usings
 // ===========================================================================
 global using System;
 global using System.Buffers;

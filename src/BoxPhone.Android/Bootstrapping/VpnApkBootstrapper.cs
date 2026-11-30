@@ -1,13 +1,13 @@
 // ===========================================================================
-// BoxPhone.Transport.Bootstrapping — VPN APK Bootstrapper
+// BoxPhone.Android.Bootstrapping — VPN APK Bootstrapper
 // Legacy network isolation using hev.sockstun VPN APK + tun0 interface.
 // ===========================================================================
 using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
-using BoxPhone.Transport.Adb;
-using BoxPhone.Transport.Commands;
+using BoxPhone.Android.Adb;
+using BoxPhone.Android.Commands;
 
-namespace BoxPhone.Transport.Bootstrapping;
+namespace BoxPhone.Android.Bootstrapping;
 
 /// <summary>
 /// Bootstraps network via the hev.sockstun VPN APK on unrooted Android devices.

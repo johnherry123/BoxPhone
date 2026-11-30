@@ -1,7 +1,7 @@
 // ===========================================================================
 // BoxPhone.Tests.Transport — ADB Protocol Tests
 // ===========================================================================
-using BoxPhone.Transport.Adb;
+using BoxPhone.Android.Adb;
 using BoxPhone.Tests.Helpers;
 
 namespace BoxPhone.Tests.Transport;

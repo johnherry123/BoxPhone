@@ -1,5 +1,5 @@
 // ===========================================================================
-// BoxPhone.Transport.Scrcpy — Control Socket
+// BoxPhone.Android.Scrcpy — Control Socket
 // Injects hardware-level touch/key events via scrcpy's binary control protocol.
 //
 // scrcpy 3.x control message types used here:
@@ -15,8 +15,8 @@
 // producing real hardware events indistinguishable from physical touch.
 // NEVER uses adb shell input, which leaks FLAG_IS_GENERATED_EVENT.
 // ===========================================================================
-using BoxPhone.Transport.Adb;
-namespace BoxPhone.Transport.Scrcpy;
+using BoxPhone.Android.Adb;
+namespace BoxPhone.Android.Scrcpy;
 
 /// <summary>
 /// Writes scrcpy binary control messages to the control socket.

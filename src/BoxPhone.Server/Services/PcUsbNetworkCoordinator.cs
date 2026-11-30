@@ -14,9 +14,9 @@ using BoxPhone.Networking.KillSwitch;
 using BoxPhone.Networking.Upstream;
 using BoxPhone.Server.Persistence;
 using BoxPhone.Server.Persistence.Entities;
-using BoxPhone.Transport.Adb;
-using BoxPhone.Transport.Bootstrapping;
-using BoxPhone.Transport.Commands;
+using BoxPhone.Android.Adb;
+using BoxPhone.Android.Bootstrapping;
+using BoxPhone.Android.Commands;
 
 namespace BoxPhone.Server.Services;
 

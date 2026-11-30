@@ -8,10 +8,10 @@ using BoxPhone.Networking.Tunnel;
 using BoxPhone.Networking.Upstream;
 using BoxPhone.Server.Persistence;
 using BoxPhone.Server.Persistence.Entities;
-using BoxPhone.Transport;
-using BoxPhone.Transport.Adb;
-using BoxPhone.Transport.Port;
-using BoxPhone.Transport.Commands;
+using BoxPhone.Android;
+using BoxPhone.Android.Adb;
+using BoxPhone.Android.Port;
+using BoxPhone.Android.Commands;
 
 namespace BoxPhone.Server.Services;
 

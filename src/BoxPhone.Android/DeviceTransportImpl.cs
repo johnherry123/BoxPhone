@@ -1,5 +1,5 @@
 // ===========================================================================
-// BoxPhone.Transport — DeviceTransportImpl
+// BoxPhone.Android — DeviceTransportImpl
 // Full IDeviceTransport implementation for one physical Android device.
 //
 // State machine (Stateless library):
@@ -17,12 +17,12 @@
 //   • DisconnectAsync is idempotent and safe to call from Faulted
 // ===========================================================================
 using System.Reactive.Subjects;
-using BoxPhone.Transport.Adb;
-using BoxPhone.Transport.Port;
-using BoxPhone.Transport.Scrcpy;
+using BoxPhone.Android.Adb;
+using BoxPhone.Android.Port;
+using BoxPhone.Android.Scrcpy;
 using Stateless;
 
-namespace BoxPhone.Transport;
+namespace BoxPhone.Android;
 
 /// <summary>
 /// Coordinates ADB + scrcpy lifecycle for one physical device.

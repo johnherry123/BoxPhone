@@ -1,4 +1,4 @@
-namespace BoxPhone.Transport.Adb;
+namespace BoxPhone.Android.Adb;
 
 /// <summary>Command codes of the ADB wire protocol (binary transport).</summary>
 public enum AdbCommand : uint

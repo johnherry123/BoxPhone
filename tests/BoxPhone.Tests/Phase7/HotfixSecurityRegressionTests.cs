@@ -18,7 +18,7 @@ using BoxPhone.Server.Persistence;
 using BoxPhone.Server.Persistence.Entities;
 using BoxPhone.Server.Services;
 using BoxPhone.Tests.Helpers;
-using BoxPhone.Transport.Bootstrapping;
+using BoxPhone.Android.Bootstrapping;
 
 namespace BoxPhone.Tests.Phase7;
 
@@ -360,8 +360,8 @@ public sealed class HotfixSecurityRegressionTests
             }
         });
 
-        await using var adbClient = new BoxPhone.Transport.Adb.AdbSmartSocketClient(
-            TestLoggerFactory.Create<BoxPhone.Transport.Adb.AdbSmartSocketClient>(),
+        await using var adbClient = new BoxPhone.Android.Adb.AdbSmartSocketClient(
+            TestLoggerFactory.Create<BoxPhone.Android.Adb.AdbSmartSocketClient>(),
             "127.0.0.1",
             fakeAdbServer.Port);
 

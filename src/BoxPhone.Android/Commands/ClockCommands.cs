@@ -1,10 +1,10 @@
 // ===========================================================================
-// BoxPhone.Transport.Commands - ClockCommands
+// BoxPhone.Android.Commands - ClockCommands
 // The tunnel rejects every UDP packet except DNS (which also kills NTP, UDP 123). A phone without
 // SIM/NITZ then drifts and eventually fails TLS checks. The PC clock is pushed instead:
 // `cmd alarm set-time` works for the adb shell user without root.
 // ===========================================================================
-namespace BoxPhone.Transport.Commands;
+namespace BoxPhone.Android.Commands;
 
 public static class ClockCommands
 {

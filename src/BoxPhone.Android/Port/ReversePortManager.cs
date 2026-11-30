@@ -1,10 +1,10 @@
 // ===========================================================================
-// BoxPhone.Transport.Port — Reverse Port Manager
+// BoxPhone.Android.Port — Reverse Port Manager
 // Quản lý ánh xạ cổng ngược USB: Phone:10800 → PC:108XX
 // ===========================================================================
-using BoxPhone.Transport.Adb;
+using BoxPhone.Android.Adb;
 
-namespace BoxPhone.Transport.Port;
+namespace BoxPhone.Android.Port;
 
 public sealed class ReversePortManager
 {

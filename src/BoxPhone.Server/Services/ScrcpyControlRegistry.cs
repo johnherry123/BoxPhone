@@ -2,8 +2,8 @@
 // BoxPhone.Server.Services — ScrcpyControlRegistry & ScrcpyHardwareInputSink
 // ===========================================================================
 using System.Collections.Concurrent;
-using BoxPhone.Transport.Adb;
-using BoxPhone.Transport.Scrcpy;
+using BoxPhone.Android.Adb;
+using BoxPhone.Android.Scrcpy;
 
 namespace BoxPhone.Server.Services;
 

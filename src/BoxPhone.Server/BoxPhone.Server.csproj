@@ -22,7 +22,7 @@
     <ProjectReference Include="..\BoxPhone.Shared\BoxPhone.Shared.csproj" />
     <ProjectReference Include="..\BoxPhone.Runtime\BoxPhone.Runtime.csproj" />
     <ProjectReference Include="..\BoxPhone.Networking\BoxPhone.Networking.csproj" />
-    <ProjectReference Include="..\BoxPhone.Transport\BoxPhone.Transport.csproj" />
+    <ProjectReference Include="..\BoxPhone.Android\BoxPhone.Android.csproj" />
   </ItemGroup>
   <ItemGroup Condition="Exists('..\..\tools\scrcpy-server.jar')">
     <Content Include="..\..\tools\scrcpy-server.jar" Link="tools\scrcpy-server.jar" CopyToOutputDirectory="PreserveNewest" />

@@ -1,9 +1,9 @@
 // ===========================================================================
-// BoxPhone.Transport.Adb — ADB Wire Protocol Constants & Types
+// BoxPhone.Android.Adb — ADB Wire Protocol Constants & Types
 // RFC: https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/OVERVIEW.TXT
 // scrcpy protocol: https://github.com/Genymobile/scrcpy/blob/master/server/src/main/java/com/genymobile/scrcpy/
 // ===========================================================================
-namespace BoxPhone.Transport.Adb;
+namespace BoxPhone.Android.Adb;
 
 /// <summary>Static constants for the ADB wire protocol and scrcpy server.</summary>
 internal static class AdbConstants

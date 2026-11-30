@@ -2,7 +2,7 @@
 // BoxPhone.Server.Services — DeviceClockSyncService
 // NTP (UDP 123) cannot cross the tunnel, so every phone gets the PC clock periodically.
 // ===========================================================================
-using BoxPhone.Transport.Commands;
+using BoxPhone.Android.Commands;
 
 namespace BoxPhone.Server.Services;
 

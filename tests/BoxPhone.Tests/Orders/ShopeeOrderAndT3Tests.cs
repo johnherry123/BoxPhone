@@ -25,7 +25,7 @@ using BoxPhone.Server.Orders;
 using BoxPhone.Server.Persistence;
 using BoxPhone.Server.Persistence.Entities;
 using BoxPhone.Tests.Helpers;
-using BoxPhone.Transport.Scrcpy;
+using BoxPhone.Android.Scrcpy;
 
 namespace BoxPhone.Tests.Orders;
 

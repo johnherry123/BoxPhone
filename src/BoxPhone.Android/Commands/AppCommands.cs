@@ -1,8 +1,8 @@
 // ===========================================================================
-// BoxPhone.Transport.Commands - AppCommands
+// BoxPhone.Android.Commands - AppCommands
 // App launch / stop shell fragments shared by the admin UI and the customer gateway.
 // ===========================================================================
-namespace BoxPhone.Transport.Commands;
+namespace BoxPhone.Android.Commands;
 
 public static class AppCommands
 {

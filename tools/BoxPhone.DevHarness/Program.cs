@@ -21,9 +21,9 @@
 using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using BoxPhone.Transport;
-using BoxPhone.Transport.Adb;
-using BoxPhone.Transport.Port;
+using BoxPhone.Android;
+using BoxPhone.Android.Adb;
+using BoxPhone.Android.Port;
 using BoxPhone.Shared.Models;
 
 // ── DI setup ─────────────────────────────────────────────────────────────────

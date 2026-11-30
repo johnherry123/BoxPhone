@@ -1,4 +1,4 @@
-namespace BoxPhone.Transport;
+namespace BoxPhone.Android;
 
 // ── Logger cast helper (avoids Microsoft.Extensions.DI reflection) ───────────
 

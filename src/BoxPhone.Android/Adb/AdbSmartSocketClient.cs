@@ -1,10 +1,10 @@
 // ===========================================================================
-// BoxPhone.Transport.Adb — Raw TCP ADB Protocol Client
+// BoxPhone.Android.Adb — Raw TCP ADB Protocol Client
 // 100% raw TCP to 127.0.0.1:5037. NEVER forks adb.exe.
 // ADB host protocol spec:
 //   https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/SERVICES.TXT
 // ===========================================================================
-namespace BoxPhone.Transport.Adb;
+namespace BoxPhone.Android.Adb;
 
 /// <summary>
 /// Thread-safe ADB client. Each high-level operation opens its own TCP session
@@ -182,7 +182,7 @@ public sealed class AdbSmartSocketClient : IAsyncDisposable
         await s.SwitchTransportAsync(serial, ct);
         string payload = await s.ExecuteDeviceCommandAsync(
             "reverse:list-forward", expectData: true, ct, requirePayload: true);
-        return BoxPhone.Transport.Port.ReverseTunnelHealth.ParseReverseList(payload);
+        return BoxPhone.Android.Port.ReverseTunnelHealth.ParseReverseList(payload);
     }
 
     /// <summary>Removes ALL reverse port mappings for a device.</summary>

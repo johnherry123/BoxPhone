@@ -5,7 +5,7 @@
 // the radios back when the host stops (BoxPhone:RestoreRadiosOnShutdown, default true) and exposes
 // the same operation for the API (POST /api/devices/{serial}/restore-radios).
 // ===========================================================================
-using BoxPhone.Transport.Commands;
+using BoxPhone.Android.Commands;
 
 namespace BoxPhone.Server.Services;
 

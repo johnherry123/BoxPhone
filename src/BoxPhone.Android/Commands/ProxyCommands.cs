@@ -1,8 +1,8 @@
 // ===========================================================================
-// BoxPhone.Transport.Commands - ProxyCommands
+// BoxPhone.Android.Commands - ProxyCommands
 // Shell fragments that clean proxy / VPN residue from the phone.
 // ===========================================================================
-namespace BoxPhone.Transport.Commands;
+namespace BoxPhone.Android.Commands;
 
 public static class ProxyCommands
 {

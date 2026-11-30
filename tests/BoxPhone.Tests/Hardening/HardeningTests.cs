@@ -6,14 +6,14 @@ using BoxPhone.Server.Auth;
 using BoxPhone.Server.Services;
 using BoxPhone.Server.SessionReset;
 using BoxPhone.Tests.Helpers;
-using BoxPhone.Transport.Adb;
-using BoxPhone.Transport.Bootstrapping;
-using BoxPhone.Transport.Port;
-using BoxPhone.Transport.Scrcpy;
+using BoxPhone.Android.Adb;
+using BoxPhone.Android.Bootstrapping;
+using BoxPhone.Android.Port;
+using BoxPhone.Android.Scrcpy;
 using FFmpeg.AutoGen;
 using Microsoft.Extensions.DependencyInjection;
 using OpenCvSharp;
-using BoxPhone.Transport.Commands;
+using BoxPhone.Android.Commands;
 
 namespace BoxPhone.Tests.Hardening;
 

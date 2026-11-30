@@ -4,7 +4,7 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using BoxPhone.Server.Services;
-using BoxPhone.Transport.Commands;
+using BoxPhone.Android.Commands;
 
 namespace BoxPhone.Server.Api;
 

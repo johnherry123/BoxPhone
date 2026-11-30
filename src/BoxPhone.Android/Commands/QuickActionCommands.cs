@@ -1,8 +1,8 @@
 // ===========================================================================
-// BoxPhone.Transport.Commands - QuickActionCommands
+// BoxPhone.Android.Commands - QuickActionCommands
 // Maps UI quick-action names to shell commands. The customer gateway only gets a safe subset.
 // ===========================================================================
-namespace BoxPhone.Transport.Commands;
+namespace BoxPhone.Android.Commands;
 
 public static class QuickActionCommands
 {

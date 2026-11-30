@@ -1,4 +1,4 @@
-namespace BoxPhone.Transport;
+namespace BoxPhone.Android;
 
 // ── Trigger enum for the state machine ──────────────────────────────────────
 

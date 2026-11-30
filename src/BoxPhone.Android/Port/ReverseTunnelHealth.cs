@@ -1,5 +1,5 @@
 // ===========================================================================
-// BoxPhone.Transport.Port — ReverseTunnelHealth (pure logic, unit-tested)
+// BoxPhone.Android.Port — ReverseTunnelHealth (pure logic, unit-tested)
 //
 // `adb reverse` mappings live inside adbd on the phone. A USB glitch of a few
 // milliseconds makes adbd restart and silently drop every mapping without any
@@ -8,7 +8,7 @@
 // ===========================================================================
 using System.Text.RegularExpressions;
 
-namespace BoxPhone.Transport.Port;
+namespace BoxPhone.Android.Port;
 
 public static partial class ReverseTunnelHealth
 {

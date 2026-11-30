@@ -14,7 +14,7 @@ using BoxPhone.Networking.Tunnel;
 using BoxPhone.Networking.Upstream;
 using BoxPhone.Server.Services;
 using BoxPhone.Tests.Helpers;
-using BoxPhone.Transport.Bootstrapping;
+using BoxPhone.Android.Bootstrapping;
 
 namespace BoxPhone.Tests.Phase7;
 
@@ -432,6 +432,6 @@ public sealed class ZeroLeakNetworkingTests
         string ksFilterScript = HardKillSwitch.BuildAndroidFilterFailClosedScript();
         ksFilterScript.Should().NotContain("\r");
 
-        BoxPhone.Transport.Adb.AdbSmartSocketClient.NormalizeShellLineEndings("iptables -S\r\nip6tables -S\r").Should().Be("iptables -S\nip6tables -S\n");
+        BoxPhone.Android.Adb.AdbSmartSocketClient.NormalizeShellLineEndings("iptables -S\r\nip6tables -S\r").Should().Be("iptables -S\nip6tables -S\n");
     }
 }

@@ -1,9 +1,9 @@
 // ===========================================================================
-// BoxPhone.Transport.Adb — Device Monitor
+// BoxPhone.Android.Adb — Device Monitor
 // Persistent host:track-devices stream — instant attach/detach detection,
 // no polling. Exponential back-off reconnect on daemon restart.
 // ===========================================================================
-namespace BoxPhone.Transport.Adb;
+namespace BoxPhone.Android.Adb;
 
 /// <summary>Represents a device plug/unplug event from ADB.</summary>
 public sealed record DeviceAttachEvent(

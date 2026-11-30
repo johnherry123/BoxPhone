@@ -1,8 +1,8 @@
 // ===========================================================================
-// BoxPhone.Transport.Commands - RadioCommands
+// BoxPhone.Android.Commands - RadioCommands
 // Single source of truth for every shell fragment that touches Wi-Fi / mobile data.
 // ===========================================================================
-namespace BoxPhone.Transport.Commands;
+namespace BoxPhone.Android.Commands;
 
 public static class RadioCommands
 {
