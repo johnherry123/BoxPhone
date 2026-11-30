@@ -13,6 +13,7 @@ using BoxPhone.Transport.Scrcpy;
 using FFmpeg.AutoGen;
 using Microsoft.Extensions.DependencyInjection;
 using OpenCvSharp;
+using BoxPhone.Transport.Commands;
 
 namespace BoxPhone.Tests.Hardening;
 
@@ -55,8 +56,8 @@ public sealed class DeviceClockTests
     public void SetTimeCommand_UsesUnixMilliseconds()
     {
         var t = new DateTimeOffset(2026, 12, 12, 13, 0, 0, TimeSpan.Zero);
-        DeviceClock.SetTimeCommand(t).Should().Be($"cmd alarm set-time {t.ToUnixTimeMilliseconds()}");
-        DeviceClock.SetTimeCommand(t.ToOffset(TimeSpan.FromHours(7))).Should().Be(DeviceClock.SetTimeCommand(t));
+        ClockCommands.SetTime(t).Should().Be($"cmd alarm set-time {t.ToUnixTimeMilliseconds()}");
+        ClockCommands.SetTime(t.ToOffset(TimeSpan.FromHours(7))).Should().Be(ClockCommands.SetTime(t));
     }
 }
 
@@ -288,8 +289,8 @@ public sealed class StealthAndProductionHardeningTests
         startTnCmd.Should().Contain("setsid app_process / bp.UnmeteredNet");
 #pragma warning restore CS0618
 
-        PcUsbNetworkCoordinator.SafeClearUserAppsCommand.Should().NotContain("am kill-all");
-        PcUsbNetworkCoordinator.SafeClearUserAppsCommand.Should().Contain("hev.sockstun");
-        PcUsbNetworkCoordinator.SafeClearUserAppsCommand.Should().Contain("com.google.*");
+        AppCommands.SafeClearUserApps.Should().NotContain("am kill-all");
+        AppCommands.SafeClearUserApps.Should().Contain("hev.sockstun");
+        AppCommands.SafeClearUserApps.Should().Contain("com.google.*");
     }
 }

@@ -5,6 +5,7 @@
 using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 using BoxPhone.Transport.Adb;
+using BoxPhone.Transport.Commands;
 
 namespace BoxPhone.Transport.Bootstrapping;
 
@@ -97,7 +98,7 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
         // whitelist SocksTun from MIUI/Doze killers, and ensure Google Play Services / Gmail / Play Store can use background network.
         await _adb.ShellCommandAsync(
             serial,
-            "cmd wifi set-wifi-enabled disabled 2>/dev/null; svc wifi disable; svc data disable; " +
+            RadioCommands.DisableAll + "; " +
             "settings put global http_proxy :0; " +
             "settings delete global http_proxy 2>/dev/null || true; " +
             "settings delete global global_http_proxy_host 2>/dev/null || true; " +

@@ -2,6 +2,8 @@
 // BoxPhone.Server.Services — DeviceClockSyncService
 // NTP (UDP 123) cannot cross the tunnel, so every phone gets the PC clock periodically.
 // ===========================================================================
+using BoxPhone.Transport.Commands;
+
 namespace BoxPhone.Server.Services;
 
 public sealed class DeviceClockSyncService : BackgroundService
@@ -40,7 +42,7 @@ public sealed class DeviceClockSyncService : BackgroundService
 
                 try
                 {
-                    await adb.ShellCommandAsync(snap.Serial, DeviceClock.SetTimeCommand(DateTimeOffset.UtcNow), stoppingToken);
+                    await adb.ShellCommandAsync(snap.Serial, ClockCommands.SetTime(DateTimeOffset.UtcNow), stoppingToken);
                     _lastSync[snap.Serial] = DateTimeOffset.UtcNow;
                     _log.LogDebug("[{S}] Phone clock synced from PC.", snap.Serial);
                 }

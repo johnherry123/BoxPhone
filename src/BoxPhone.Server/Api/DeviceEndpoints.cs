@@ -4,6 +4,7 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using BoxPhone.Server.Services;
+using BoxPhone.Transport.Commands;
 
 namespace BoxPhone.Server.Api;
 
@@ -333,6 +334,18 @@ public static class DeviceEndpoints
             return Results.BadRequest(new { error = "Chế độ mạng không hợp lệ (chỉ hỗ trợ pc-proxy hoặc rotate-now)" });
         });
 
+        // POST /api/devices/{serial}/restore-radios — Give Wi-Fi + mobile data back to the phone
+        grp.MapPost("/{serial}/restore-radios", async (
+            string serial,
+            RadioRestoreService radios,
+            CancellationToken ct) =>
+        {
+            bool ok = await radios.RestoreAsync(serial, ct);
+            return ok
+                ? Results.Ok(new { serial, restored = true })
+                : Results.Problem("Không khôi phục được Wi-Fi/dữ liệu di động (ADB chưa sẵn sàng hoặc máy offline).");
+        });
+
         // POST /api/devices/{serial}/kill-switch — Engage Hard Kill-Switch immediately
         grp.MapPost("/{serial}/kill-switch", (
             string serial,
@@ -372,18 +385,7 @@ public static class DeviceEndpoints
             var adb = ScrcpyControlRegistry.SharedAdb;
             if (adb is null) return Results.Problem("ADB chưa sẵn sàng");
 
-            string cmd = (req.Action ?? string.Empty).Trim().ToLowerInvariant() switch
-            {
-                "settings"      => "am start -a android.settings.SETTINGS",
-                "wifi-settings" => "am start -a android.settings.WIFI_SETTINGS",
-                "browser"       => "am start -a android.intent.action.VIEW -d 'https://www.google.com'",
-                "shopee"        => "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.shopee.vn/com.shopee.app.biz.home.ui.home.HomeActivity 2>/dev/null || am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.shopee.vn",
-                "tiktok"        => "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.ss.android.ugc.trill",
-                "playstore"     => "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.android.vending/com.android.vending.AssetBrowserActivity 2>/dev/null || am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.android.vending",
-                "clear-apps"    => PcUsbNetworkCoordinator.SafeClearUserAppsCommand,
-                "reboot"        => "svc power reboot",
-                _               => string.Empty
-            };
+            string cmd = QuickActionCommands.ForAdmin(req.Action);
 
             if (string.IsNullOrEmpty(cmd))
                 return Results.BadRequest(new { error = "Action không hỗ trợ" });

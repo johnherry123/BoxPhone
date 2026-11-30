@@ -11,6 +11,7 @@ using BoxPhone.Server.Persistence.Entities;
 using BoxPhone.Transport;
 using BoxPhone.Transport.Adb;
 using BoxPhone.Transport.Port;
+using BoxPhone.Transport.Commands;
 
 namespace BoxPhone.Server.Services;
 
@@ -172,9 +173,9 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
         {
             string wakeCmd = "input keyevent 224; wm dismiss-keyguard; settings put system screen_off_timeout 1800000; svc power stayon usb";
             if (_requireZeroTunStealth)
-                wakeCmd += "; " + NetworkLinkPolicy.CleanupLegacyVpnPackagesCommand + "; " + NetworkLinkPolicy.ClearSystemHttpProxyCommand;
+                wakeCmd += "; " + ProxyCommands.CleanupLegacyVpnPackages + "; " + ProxyCommands.ClearSystemHttpProxy;
             if (!_allowUnsafePcDirectNetwork)
-                wakeCmd += "; " + NetworkLinkPolicy.RadioCommand(_netCoordinator.KeepUnderlyingNetwork) + "; settings put global http_proxy :0";
+                wakeCmd += "; " + RadioCommands.Apply(_netCoordinator.KeepUnderlyingNetwork) + "; settings put global http_proxy :0";
             await _adb.ShellCommandAsync(serial, wakeCmd, ct);
         }
         catch (Exception ex)
@@ -428,7 +429,7 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
 
         await shellExecutor(
             serial,
-            NetworkLinkPolicy.CleanupLegacyVpnPackagesCommand + "; " + NetworkLinkPolicy.ClearSystemHttpProxyCommand,
+            ProxyCommands.CleanupLegacyVpnPackages + "; " + ProxyCommands.ClearSystemHttpProxy,
             ct);
 
         string rootOut = await shellExecutor(serial, "su -c 'id -u' 2>/dev/null || echo NO_ROOT", ct);

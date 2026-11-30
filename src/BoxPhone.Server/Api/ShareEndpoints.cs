@@ -23,6 +23,7 @@ using Microsoft.EntityFrameworkCore;
 using BoxPhone.Server.Persistence;
 using BoxPhone.Server.Persistence.Entities;
 using BoxPhone.Server.Services;
+using BoxPhone.Transport.Commands;
 
 namespace BoxPhone.Server.Api;
 
@@ -369,14 +370,7 @@ public static class ShareEndpoints
             string type = (req.Type ?? string.Empty).Trim().ToLowerInvariant();
             if (type == "open-app")
             {
-                string appCmd = (req.Text ?? string.Empty).Trim().ToLowerInvariant() switch
-                {
-                    "shopee"     => "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.shopee.vn/com.shopee.app.biz.home.ui.home.HomeActivity 2>/dev/null || am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.shopee.vn",
-                    "browser"    => "am start -a android.intent.action.VIEW -d 'https://www.google.com'",
-                    "playstore"  => "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.android.vending/com.android.vending.AssetBrowserActivity 2>/dev/null || am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.android.vending",
-                    "clear-apps" => PcUsbNetworkCoordinator.SafeClearUserAppsCommand,
-                    _            => string.Empty
-                };
+                string appCmd = QuickActionCommands.ForCustomer(req.Text);
                 if (string.IsNullOrEmpty(appCmd))
                     return Results.BadRequest(new { error = "Ứng dụng không hỗ trợ." });
 

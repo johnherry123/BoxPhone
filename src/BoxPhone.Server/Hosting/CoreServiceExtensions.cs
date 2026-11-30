@@ -29,7 +29,10 @@ public static class CoreServiceExtensions
 
         if (hardwareEnabled)
         {
-            builder.Services.AddSingleton<IUpstreamProxyFactory,  DatabaseUpstreamProxyFactory>();
+            // Registered first so it stops last: gives Wi-Fi/mobile data back to every phone on shutdown.
+        builder.Services.AddSingleton<RadioRestoreService>();
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<RadioRestoreService>());
+        builder.Services.AddSingleton<IUpstreamProxyFactory,  DatabaseUpstreamProxyFactory>();
             builder.Services.AddSingleton<IDeviceTransportFactory, RealDeviceTransportFactory>();
             builder.Services.AddHostedService<ProxyAutoRotationService>();
             builder.Services.AddHostedService<ReverseTunnelWatchdog>();

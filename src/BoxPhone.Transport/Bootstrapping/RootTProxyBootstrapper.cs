@@ -18,6 +18,7 @@
 //     with zero UDP leakage.
 // ===========================================================================
 using BoxPhone.Transport.Adb;
+using BoxPhone.Transport.Commands;
 
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("BoxPhone.Tests")]
 
@@ -56,8 +57,8 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         // 1. Configure underlying radio and clear any leftover Android global http_proxy
         await _adb.ShellCommandAsync(
             serial,
-            NetworkLinkPolicy.RadioCommand(_keepUnderlyingNetwork) + "; " +
-            NetworkLinkPolicy.ClearSystemHttpProxyCommand,
+            RadioCommands.Apply(_keepUnderlyingNetwork) + "; " +
+            ProxyCommands.ClearSystemHttpProxy,
             ct);
 
         // 2. Fast check if sing-box + bp0 dummy route + iptables REDIRECT + UDP filter are already active
@@ -89,7 +90,7 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         }
 
         // 3b. Uninstall any third-party VPN packages (sockstun) once Root is confirmed
-        await _adb.ShellCommandAsync(serial, NetworkLinkPolicy.CleanupLegacyVpnPackagesCommand, ct);
+        await _adb.ShellCommandAsync(serial, ProxyCommands.CleanupLegacyVpnPackages, ct);
 
         // 4. Push sing-box binary to /data/local/tmp/sing-box if not yet present on device
         string binaryCheck = await _adb.ShellCommandAsync(

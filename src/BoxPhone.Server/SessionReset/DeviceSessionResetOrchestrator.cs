@@ -33,6 +33,7 @@ using BoxPhone.Server.Orders;
 using BoxPhone.Server.Persistence;
 using BoxPhone.Server.Persistence.Entities;
 using BoxPhone.Server.Services;
+using BoxPhone.Transport.Commands;
 
 namespace BoxPhone.Server.SessionReset;
 
@@ -517,16 +518,16 @@ public sealed partial class DeviceSessionResetOrchestrator
                 string thirdPartyPkgs = await _hw.ExecuteShellAsync(serial, "pm list packages -3 2>/dev/null || true", ct);
                 if (thirdPartyPkgs.Contains("sockstun", StringComparison.OrdinalIgnoreCase))
                 {
-                    await _hw.ExecuteShellAsync(serial, NetworkLinkPolicy.CleanupLegacyVpnPackagesCommand, ct);
+                    await _hw.ExecuteShellAsync(serial, ProxyCommands.CleanupLegacyVpnPackages, ct);
                 }
             }
 
             string safeTz     = SanitizeTimezone(syncedTimezone);
             string safeLocale = SanitizeLocale(template.Locale);
             string lockSystemCmd =
-                NetworkLinkPolicy.ClearSystemHttpProxyCommand + "; " +
-                DeviceClock.SetTimeCommand(DateTimeOffset.UtcNow) + "; " +
-                NetworkLinkPolicy.RadioCommand(_netCoordinator.KeepUnderlyingNetwork) + "; " +
+                ProxyCommands.ClearSystemHttpProxy + "; " +
+                ClockCommands.SetTime(DateTimeOffset.UtcNow) + "; " +
+                RadioCommands.Apply(_netCoordinator.KeepUnderlyingNetwork) + "; " +
                 "settings put global wifi_scan_always_enabled 0; settings put global ble_scan_always_enabled 0; " +
                 "settings put secure location_mode 0; settings put global http_proxy :0; " +
                 "settings put global development_settings_enabled 0 2>/dev/null || true; " +

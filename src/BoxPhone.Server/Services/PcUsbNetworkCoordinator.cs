@@ -16,6 +16,7 @@ using BoxPhone.Server.Persistence;
 using BoxPhone.Server.Persistence.Entities;
 using BoxPhone.Transport.Adb;
 using BoxPhone.Transport.Bootstrapping;
+using BoxPhone.Transport.Commands;
 
 namespace BoxPhone.Server.Services;
 
@@ -181,32 +182,6 @@ public sealed class PcUsbNetworkCoordinator
         return ValueTask.FromResult(string.Empty);
     }
 
-    /// <summary>
-    /// Force-stops third-party user apps while strictly preserving <c>hev.sockstun</c>,
-    /// Google Play Services / Gmail (<c>com.google.*</c>), and Play Store (<c>com.android.*</c>).
-    /// Replaces <c>am kill-all</c> which tore down the VPN tunnel and GMS auth services.
-    /// </summary>
-    public const string SafeClearUserAppsCommand =
-        "input keyevent 3; for p in $(pm list packages -3 2>/dev/null | cut -d: -f2); do " +
-        "case \"$p\" in hew.syncsvc1|hev.sockstun|com.google.*|com.android.*) ;; *) am force-stop \"$p\" 2>/dev/null ;; esac; done";
-
-    internal static string BuildForceStopCommand(string? customTargetPackage)
-    {
-        var packages = new List<string> { "com.shopee.vn", "com.ss.android.ugc.trill" };
-        if (!string.IsNullOrWhiteSpace(customTargetPackage))
-        {
-            string safePkg = new string(customTargetPackage.Trim()
-                .Where(c => char.IsLetterOrDigit(c) || c is '.' or '_')
-                .ToArray());
-            if (!string.IsNullOrWhiteSpace(safePkg) &&
-                !packages.Contains(safePkg, StringComparer.OrdinalIgnoreCase))
-            {
-                packages.Add(safePkg);
-            }
-        }
-        return string.Join("; ", packages.Select(p => $"am force-stop {p}"));
-    }
-
     internal async Task<string> GetPcRealWanIpAsync(CancellationToken ct)
     {
         if (_pcWanIpOverride is not null)
@@ -308,7 +283,7 @@ public sealed class PcUsbNetworkCoordinator
             {
                 await ExecuteShellIfAvailableAsync(
                     serial,
-                    NetworkLinkPolicy.RadioCommand(KeepUnderlyingNetwork) + "; " +
+                    RadioCommands.Apply(KeepUnderlyingNetwork) + "; " +
                     "settings put global http_proxy :0; settings delete global http_proxy 2>/dev/null; " +
                     "settings delete global global_http_proxy_host 2>/dev/null; settings delete global global_http_proxy_port 2>/dev/null; " +
                     "settings put global captive_portal_mode 0; " +
@@ -416,7 +391,7 @@ public sealed class PcUsbNetworkCoordinator
 
             EngageKillSwitch(serial, KillReason.IpRotationInProgress);
 
-            string forceStopCmd = BuildForceStopCommand(dev.TargetPackage);
+            string forceStopCmd = AppCommands.BuildForceStop(dev.TargetPackage);
             try
             {
                 await ExecuteShellIfAvailableAsync(serial, forceStopCmd, ct);
