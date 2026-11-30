@@ -18,11 +18,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OpenCvSharp;
 using BoxPhone.Networking.KillSwitch;
-using BoxPhone.Vision;
 using BoxPhone.Infrastructure.Persistence;
 using BoxPhone.Infrastructure.Persistence.Entities;
-using BoxPhone.Server.Services;
-using BoxPhone.Server.SessionReset;
 using BoxPhone.Tests.Helpers;
 
 namespace BoxPhone.Tests.SessionReset;

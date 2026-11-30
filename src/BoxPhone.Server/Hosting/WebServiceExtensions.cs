@@ -1,9 +1,7 @@
 // ===========================================================================
 // BoxPhone.Server - Web / SignalR / JSON / EF registration
 // ===========================================================================
-using Microsoft.EntityFrameworkCore;
 using BoxPhone.Infrastructure;
-using BoxPhone.Infrastructure.Persistence;
 
 namespace BoxPhone.Server.Hosting;
 

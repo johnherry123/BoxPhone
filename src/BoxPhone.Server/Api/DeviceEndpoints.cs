@@ -3,7 +3,6 @@
 // ===========================================================================
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using BoxPhone.Server.Services;
 using BoxPhone.Android.Commands;
 
 namespace BoxPhone.Server.Api;

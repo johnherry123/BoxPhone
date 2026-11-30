@@ -20,3 +20,8 @@ global using Microsoft.Extensions.Logging;
 global using BoxPhone.Shared.Abstractions;
 global using BoxPhone.Shared.Models;
 global using BoxPhone.Runtime.Actors;
+global using BoxPhone.Android.Scrcpy;
+global using BoxPhone.Application.Services;
+global using BoxPhone.Application.Orders;
+global using BoxPhone.Application.SessionReset;
+global using BoxPhone.Vision;

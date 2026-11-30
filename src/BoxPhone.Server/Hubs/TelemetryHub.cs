@@ -32,19 +32,19 @@ public sealed class TelemetryHub : Hub
     public static class ServerMethods
     {
         /// <summary>Payload: IReadOnlyList&lt;DeviceActorSnapshot&gt;</summary>
-        public const string OnFleetStatus     = "OnFleetStatus";
+        public const string OnFleetStatus     = TelemetryEvents.OnFleetStatus;
 
         /// <summary>Payload: { serial, label, snapshotBase64 }</summary>
-        public const string OnCaptchaDetected = "OnCaptchaDetected";
+        public const string OnCaptchaDetected = TelemetryEvents.OnCaptchaDetected;
 
         /// <summary>Payload: ShopeeOrderEntity DTO pushed immediately when phone copies OrderSn or TrackingNumber.</summary>
-        public const string OnNewOrderCaptured = "OnNewOrderCaptured";
+        public const string OnNewOrderCaptured = TelemetryEvents.OnNewOrderCaptured;
 
         /// <summary>Payload: ShopeeOrderEntity DTO pushed when order tracking status updates.</summary>
-        public const string OnOrderUpdated = "OnOrderUpdated";
+        public const string OnOrderUpdated = TelemetryEvents.OnOrderUpdated;
 
         /// <summary>Payload: SessionResetProgressDto pushed at Steps 1/6 .. 6/6 of DeviceSessionResetOrchestrator.</summary>
-        public const string OnSessionResetProgress = "OnSessionResetProgress";
+        public const string OnSessionResetProgress = TelemetryEvents.OnSessionResetProgress;
     }
 }
 

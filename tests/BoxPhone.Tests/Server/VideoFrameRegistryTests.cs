@@ -1,8 +1,6 @@
 // ===========================================================================
 // BoxPhone.Tests.Server — VideoFrameRegistry Tests
 // ===========================================================================
-using BoxPhone.Server.Services;
-
 namespace BoxPhone.Tests.Server;
 
 public sealed class VideoFrameRegistryTests

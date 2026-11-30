@@ -28,7 +28,6 @@ using BoxPhone.Networking.Upstream;
 using BoxPhone.Runtime.StateMachine;
 using BoxPhone.Infrastructure.Persistence;
 using BoxPhone.Infrastructure.Persistence.Entities;
-using BoxPhone.Server.Services;
 using BoxPhone.Tests.Helpers;
 
 namespace BoxPhone.Tests.Phase7;

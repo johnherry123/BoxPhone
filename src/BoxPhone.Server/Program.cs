@@ -4,7 +4,6 @@
 using Serilog;
 using BoxPhone.Server.Hosting;
 using BoxPhone.Infrastructure.Persistence;
-using BoxPhone.Server.SessionReset;
 
 Log.Logger = new LoggerConfiguration()
     .WriteTo.Console()

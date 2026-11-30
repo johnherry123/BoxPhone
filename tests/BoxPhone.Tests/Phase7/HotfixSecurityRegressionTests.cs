@@ -16,7 +16,6 @@ using BoxPhone.Networking.KillSwitch;
 using BoxPhone.Networking.Upstream;
 using BoxPhone.Infrastructure.Persistence;
 using BoxPhone.Infrastructure.Persistence.Entities;
-using BoxPhone.Server.Services;
 using BoxPhone.Tests.Helpers;
 using BoxPhone.Android.Bootstrapping;
 

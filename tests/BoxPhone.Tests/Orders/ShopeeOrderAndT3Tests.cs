@@ -21,11 +21,9 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using BoxPhone.Server.Orders;
 using BoxPhone.Infrastructure.Persistence;
 using BoxPhone.Infrastructure.Persistence.Entities;
 using BoxPhone.Tests.Helpers;
-using BoxPhone.Android.Scrcpy;
 
 namespace BoxPhone.Tests.Orders;
 

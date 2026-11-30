@@ -7,7 +7,6 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="ClosedXML" Version="0.104.2" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.0" />
     <PackageReference Include="Serilog.AspNetCore" Version="9.0.0" />
     <PackageReference Include="Serilog.Sinks.Console" Version="6.0.0" />
@@ -16,6 +15,7 @@
   <ItemGroup>
     <ProjectReference Include="..\BoxPhone.Shared\BoxPhone.Shared.csproj" />
     <ProjectReference Include="..\BoxPhone.Infrastructure\BoxPhone.Infrastructure.csproj" />
+    <ProjectReference Include="..\BoxPhone.Application\BoxPhone.Application.csproj" />
     <ProjectReference Include="..\BoxPhone.Runtime\BoxPhone.Runtime.csproj" />
     <ProjectReference Include="..\BoxPhone.Vision\BoxPhone.Vision.csproj" />
     <ProjectReference Include="..\BoxPhone.Networking\BoxPhone.Networking.csproj" />

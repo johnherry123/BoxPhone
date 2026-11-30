@@ -168,7 +168,7 @@ public static class ProxyEndpoints
             BoxPhoneDbContext db,
             BoxPhone.Networking.KillSwitch.HardKillSwitch killSwitch,
             BoxPhone.Runtime.Actors.DeviceActorSupervisor supervisor,
-            BoxPhone.Server.Services.PcUsbNetworkCoordinator coordinator,
+            BoxPhone.Application.Services.PcUsbNetworkCoordinator coordinator,
             CancellationToken ct) =>
         {
             var proxy  = await db.ProxyProfiles.FindAsync([id], ct);
@@ -206,7 +206,7 @@ public static class ProxyEndpoints
         prx.MapPost("/smart-setup", async (
             [FromBody] SmartProxySetupRequest req,
             BoxPhoneDbContext db,
-            BoxPhone.Server.Services.PcUsbNetworkCoordinator coordinator,
+            BoxPhone.Application.Services.PcUsbNetworkCoordinator coordinator,
             CancellationToken ct) =>
         {
             var lines = (req.RawList ?? string.Empty)

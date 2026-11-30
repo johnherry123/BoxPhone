@@ -1,15 +1,11 @@
 // ===========================================================================
 // BoxPhone.Tests.Hardening — secrets guard, reverse tunnel health, FFmpeg loading
 // ===========================================================================
-using BoxPhone.Vision;
 using BoxPhone.Server.Auth;
-using BoxPhone.Server.Services;
-using BoxPhone.Server.SessionReset;
 using BoxPhone.Tests.Helpers;
 using BoxPhone.Android.Adb;
 using BoxPhone.Android.Bootstrapping;
 using BoxPhone.Android.Port;
-using BoxPhone.Android.Scrcpy;
 using FFmpeg.AutoGen;
 using Microsoft.Extensions.DependencyInjection;
 using OpenCvSharp;

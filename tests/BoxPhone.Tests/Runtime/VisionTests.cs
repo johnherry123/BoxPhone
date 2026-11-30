@@ -1,7 +1,6 @@
 // ===========================================================================
 // BoxPhone.Tests.Runtime — OnnxInferenceEngine & CaptchaDetector Tests
 // ===========================================================================
-using BoxPhone.Vision;
 using BoxPhone.Tests.Helpers;
 
 namespace BoxPhone.Tests.Runtime;

@@ -7,6 +7,7 @@
     <Project Path="src/BoxPhone.Shared/BoxPhone.Shared.csproj" />
     <Project Path="src/BoxPhone.Vision/BoxPhone.Vision.csproj" />
     <Project Path="src/BoxPhone.Android/BoxPhone.Android.csproj" />
+    <Project Path="src/BoxPhone.Application/BoxPhone.Application.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/BoxPhone.Tests/BoxPhone.Tests.csproj" />

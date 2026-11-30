@@ -1,9 +1,7 @@
 // ===========================================================================
 // BoxPhone.Server - Core / device / network / order service registration
 // ===========================================================================
-using BoxPhone.Server.Orders;
 using BoxPhone.Server.Services;
-using BoxPhone.Server.SessionReset;
 using BoxPhone.Runtime.Workflow;
 using BoxPhone.Networking.KillSwitch;
 using BoxPhone.Networking.IpVerification;
@@ -66,7 +64,13 @@ public static class CoreServiceExtensions
         builder.Services.AddSingleton<OrderExcelAndT3Service>();
         builder.Services.AddSingleton<OrderExportAndT3Service>();
         builder.Services.AddSingleton<DeviceSessionResetOrchestrator>();
-        builder.Services.AddSingleton<OrderCaptureCoordinator>();
+        builder.Services.AddSingleton<ITelemetryPublisher, SignalRTelemetryPublisher>();
+        builder.Services.AddSingleton<OrderCaptureCoordinator>(sp => new OrderCaptureCoordinator(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            sp.GetRequiredService<DeviceActorSupervisor>(),
+            sp.GetRequiredService<ILogger<OrderCaptureCoordinator>>(),
+            sp.GetService<ITelemetryPublisher>(),
+            builder.Environment.WebRootPath));
         builder.Services.AddHostedService(sp => sp.GetRequiredService<OrderCaptureCoordinator>());
         builder.Services.AddSingleton<OrderTrackingBackgroundService>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<OrderTrackingBackgroundService>());
