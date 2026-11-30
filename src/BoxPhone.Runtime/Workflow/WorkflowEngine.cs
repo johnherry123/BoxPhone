@@ -16,41 +16,6 @@ using BoxPhone.Runtime.Humanizer;
 
 namespace BoxPhone.Runtime.Workflow;
 
-public sealed record WorkflowRunResult(bool Success, int StepsCompleted, int FailedStep, string? Error)
-{
-    public static WorkflowRunResult Ok(int steps) => new(true, steps, -1, null);
-    public static WorkflowRunResult Fail(int step, string error, int done) => new(false, done, step, error);
-}
-
-public interface IWorkflowRunner
-{
-    /// <param name="startAtStep">First step to execute (0 = beginning).</param>
-    /// <param name="resumed">True when re-starting after an interruption (IP rotation).</param>
-    /// <param name="onStep">Called with the index of every step as it starts (and with Steps.Count at the end).</param>
-    Task<WorkflowRunResult> RunAsync(
-        string serial, string workflowJson, int startAtStep, bool resumed,
-        Action<int>? onStep, CancellationToken ct);
-}
-
-/// <summary>Everything the engine needs from a physical phone. Implemented by the Server layer.</summary>
-public interface IWorkflowDeviceOps
-{
-    ValueTask<string> ShellAsync(string serial, string command, CancellationToken ct);
-    ValueTask<string> DumpUiXmlAsync(string serial, CancellationToken ct);
-    /// <summary>Real device resolution in pixels (the space uiautomator bounds are expressed in).</summary>
-    ValueTask<(int Width, int Height)> GetDeviceSizeAsync(string serial, CancellationToken ct);
-    /// <summary>Touch with coordinates normalised 0..1.</summary>
-    ValueTask InjectTouchAsync(string serial, HardwareTouch touch, CancellationToken ct);
-    ValueTask InjectKeyAsync(string serial, HardwareKey key, CancellationToken ct);
-    ValueTask InputTextAsync(string serial, string text, CancellationToken ct);
-    /// <summary>True while the HardKillSwitch is engaged for this phone.</summary>
-    bool IsNetworkLocked(string serial);
-    /// <summary>Pins proxy rotation during non-idempotent critical sections (e.g. checkout).</summary>
-    IDisposable PinProxyForCriticalSection(string serial) => NullPinLease.Instance;
-}
-
-public sealed class WorkflowStepException(string message) : Exception(message);
-
 public sealed partial class WorkflowEngine : IWorkflowRunner
 {
     private static readonly TimeSpan LockPoll = TimeSpan.FromMilliseconds(250);

@@ -23,45 +23,6 @@ using BoxPhone.Server.SessionReset;
 
 namespace BoxPhone.Server.Orders;
 
-public static class VietnamTimeHelper
-{
-    private static readonly TimeZoneInfo VietnamTz = ResolveVietnamTimeZone();
-
-    private static TimeZoneInfo ResolveVietnamTimeZone()
-    {
-        if (TimeZoneInfo.TryFindSystemTimeZoneById("Asia/Ho_Chi_Minh", out var iana))
-            return iana;
-        if (TimeZoneInfo.TryFindSystemTimeZoneById("SE Asia Standard Time", out var win))
-            return win;
-        return TimeZoneInfo.CreateCustomTimeZone("ICT", TimeSpan.FromHours(7), "Indochina Time", "Indochina Time");
-    }
-
-    public static DateTimeOffset NowInVietnam()
-        => TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, VietnamTz);
-
-    public static string ToDateKey(DateTimeOffset timestamp)
-        => TimeZoneInfo.ConvertTime(timestamp, VietnamTz).ToString("yyyy-MM-dd");
-
-    public static string GetTodayDateKey()
-        => NowInVietnam().ToString("yyyy-MM-dd");
-
-    public static string FormatVietnamDateTime(DateTimeOffset timestamp)
-        => TimeZoneInfo.ConvertTime(timestamp, VietnamTz).ToString("yyyy-MM-dd HH:mm:ss");
-}
-
-public enum ClipboardCaptureKind
-{
-    Ignored = 0,
-    OrderSn = 1,
-    TrackingNumber = 2
-}
-
-public sealed record OrderCaptureOutcome(
-    ClipboardCaptureKind Kind,
-    bool                 IsNewOrder,
-    ShopeeOrderEntity?   Order,
-    string               Message);
-
 public sealed partial class OrderCaptureCoordinator : IHostedService
 {
     [GeneratedRegex(@"^2\d[01]\d[0-3]\d[A-Z0-9]{8}$", RegexOptions.CultureInvariant)]
@@ -435,36 +396,4 @@ public sealed partial class OrderCaptureCoordinator : IHostedService
             return null;
         }
     }
-}
-
-public static class OrderDtoMapper
-{
-    public static string GetVietnameseStatusLabel(ShopeeOrderStatus status) => status switch
-    {
-        ShopeeOrderStatus.ConfirmedCompleted => "Hoàn thành (Giao thành công)",
-        ShopeeOrderStatus.CancelledOrFailed  => "Đã hủy / Giao thất bại",
-        _                                    => "Đang vận chuyển / Chờ xử lý"
-    };
-
-    public static object ToDto(ShopeeOrderEntity o) => new
-    {
-        orderSn           = o.OrderSn,
-        trackingNumber    = o.TrackingNumber,
-        carrierCode       = o.CarrierCode,
-        deviceSerial      = o.DeviceSerial,
-        accountUsername   = o.AccountUsername,
-        exitProxyIp       = o.ExitProxyIp,
-        orderDateKey      = o.OrderDateKey,
-        status            = o.Status.ToString(),
-        statusLabel       = GetVietnameseStatusLabel(o.Status),
-        rawStatusText     = o.RawStatusText,
-        isFinalState      = o.IsFinalState,
-        syncedToT3        = o.SyncedToT3,
-        t3ReconcileStatus = o.T3ReconcileStatus,
-        t3ReconcileNote   = o.T3ReconcileNote,
-        proofImagePath    = o.ProofImagePath,
-        createdUtc        = o.CreatedUtc,
-        lastCheckedUtc    = o.LastCheckedUtc,
-        lastCheckedVn     = VietnamTimeHelper.FormatVietnamDateTime(o.LastCheckedUtc)
-    };
 }

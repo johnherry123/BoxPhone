@@ -1,0 +1,64 @@
+// ===========================================================================
+// BoxPhone.Server - JWT + ApiKey authentication registration
+// ===========================================================================
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.IdentityModel.Tokens;
+using BoxPhone.Server.Auth;
+
+namespace BoxPhone.Server.Hosting;
+
+public static class AuthServiceExtensions
+{
+    public static WebApplicationBuilder AddBoxPhoneAuth(this WebApplicationBuilder builder, bool isTestHost)
+    {
+        var jwtKey = builder.Configuration["Jwt:Key"] ?? "CHANGE_THIS_SECRET_KEY_MIN_32_CHARS!!";
+        if (!builder.Environment.IsDevelopment() && !isTestHost)
+            SecretGuard.EnsureSafe(jwtKey, builder.Configuration["Auth:ApiKey"]);
+        builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+            .AddJwtBearer(opt =>
+            {
+                opt.TokenValidationParameters = new TokenValidationParameters
+                {
+                    ValidateIssuerSigningKey = true,
+                    IssuerSigningKey        = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey)),
+                    ValidateIssuer          = false,
+                    ValidateAudience        = false
+                };
+                opt.Events = new JwtBearerEvents
+                {
+                    OnMessageReceived = ctx =>
+                    {
+                        // If Authorization: Bearer <val> carries a plain API key (not a 3-part JWS),
+                        // skip JwtBearer parsing cleanly so ApiKeyMiddleware authenticates it without IDX14100 log noise.
+                        var authHeader = ctx.Request.Headers.Authorization.ToString();
+                        if (authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var bearerVal = authHeader["Bearer ".Length..].Trim();
+                            if (bearerVal.Count(c => c == '.') != 2)
+                            {
+                                ctx.NoResult();
+                                return Task.CompletedTask;
+                            }
+                        }
+
+                        var token = ctx.Request.Query["access_token"].ToString();
+                        // Only pass 3-segment JWTs to JwtBearer; API keys in ?access_token=
+                        // are handled by ApiKeyMiddleware so SignalR & WebSocket auth both work.
+                        if (!string.IsNullOrEmpty(token) &&
+                            token.Count(c => c == '.') == 2 &&
+                            (ctx.HttpContext.Request.Path.StartsWithSegments("/hub") ||
+                             ctx.HttpContext.Request.Path.StartsWithSegments("/hubs") ||
+                             ctx.HttpContext.Request.Path.StartsWithSegments("/ws")))
+                        {
+                            ctx.Token = token;
+                        }
+                        return Task.CompletedTask;
+                    }
+                };
+            });
+
+        builder.Services.AddAuthorization();
+
+        return builder;
+    }
+}

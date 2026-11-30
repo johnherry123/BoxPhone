@@ -266,37 +266,3 @@ public sealed class DeviceTransportImpl : IDeviceTransport
             _fsm.Fire(trigger);
     }
 }
-
-// ── Trigger enum for the state machine ──────────────────────────────────────
-
-internal enum TransportTrigger
-{
-    Connect,
-    AdbOk,
-    ReversePortOk,
-    ScrcpyOk,
-    ReadLoopStarted,
-    Disconnect,
-    Fault
-}
-
-// ── Logger cast helper (avoids Microsoft.Extensions.DI reflection) ───────────
-
-internal static class LoggerExtensions
-{
-    public static ILogger<T> As<T>(this ILogger logger) =>
-        logger is ILogger<T> typed ? typed : new TypedLogger<T>(logger);
-}
-
-internal sealed class TypedLogger<T>(ILogger inner) : ILogger<T>
-{
-    public IDisposable? BeginScope<TState>(TState state) where TState : notnull
-        => inner.BeginScope(state);
-
-    public bool IsEnabled(LogLevel logLevel)
-        => inner.IsEnabled(logLevel);
-
-    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state,
-                             Exception? exception, Func<TState, Exception?, string> formatter)
-        => inner.Log(logLevel, eventId, state, exception, formatter);
-}
