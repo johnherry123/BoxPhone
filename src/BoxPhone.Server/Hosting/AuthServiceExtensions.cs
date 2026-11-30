@@ -13,16 +13,24 @@ public static class AuthServiceExtensions
     {
         var jwtKey = builder.Configuration["Jwt:Key"] ?? "CHANGE_THIS_SECRET_KEY_MIN_32_CHARS!!";
         if (!builder.Environment.IsDevelopment() && !isTestHost)
-            SecretGuard.EnsureSafe(jwtKey, builder.Configuration["Auth:ApiKey"]);
+        {
+            SecretGuard.EnsureSafe(
+                jwtKey,
+                builder.Configuration["Auth:ApiKey"],
+                builder.Configuration["T3Integration:WebhookSecret"],
+                builder.Configuration["T3Integration:WebhookUrl"]);
+        }
         builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             .AddJwtBearer(opt =>
             {
                 opt.TokenValidationParameters = new TokenValidationParameters
                 {
                     ValidateIssuerSigningKey = true,
-                    IssuerSigningKey        = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey)),
-                    ValidateIssuer          = false,
-                    ValidateAudience        = false
+                    IssuerSigningKey         = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey)),
+                    ValidateIssuer           = false,
+                    ValidateAudience         = false,
+                    ClockSkew                = TimeSpan.FromMinutes(1),
+                    ValidAlgorithms          = [SecurityAlgorithms.HmacSha256]
                 };
                 opt.Events = new JwtBearerEvents
                 {

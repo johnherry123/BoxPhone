@@ -415,7 +415,7 @@ public static class OrderEndpoints
                 isFinalState      = o.IsFinalState,
                 t3ReconcileStatus = o.T3ReconcileStatus,
                 t3ReconcileNote   = o.T3ReconcileNote,
-                proofImagePath    = o.ProofImagePath,
+                proofImagePath    = SanitizeProofFileName(o.ProofImagePath) is { } fn ? $"/api/t3/proof/{fn}" : null,
                 lastCheckedVn     = VietnamTimeHelper.FormatVietnamDateTime(o.LastCheckedUtc)
             }).ToList();
 
@@ -465,6 +465,48 @@ public static class OrderEndpoints
                 $"DoiSoat_T3_{effectiveDate}.xlsx");
         });
 
+        // Authenticated Admin Order Proof Download
+        grp.MapGet("/proof/{fileName}", (
+            string fileName,
+            IWebHostEnvironment env) => ServeProofFile(fileName, env));
+
+        // Authenticated Partner T3 Order Proof Download (Port 5216 OK)
+        app.MapGet("/api/t3/proof/{fileName}", async (
+            HttpContext ctx,
+            string fileName,
+            [FromQuery] string? token,
+            [FromQuery] string? id,
+            [FromQuery] string? t,
+            BoxPhoneDbContext db,
+            IWebHostEnvironment env,
+            CancellationToken ct) =>
+        {
+            if (CustomerRateLimiter.IsRateLimited(ctx))
+                return Results.StatusCode(429);
+
+            var (resolvedId, resolvedSecret) = ResolveT3Credentials(token, id, t);
+            var (ok, _, tokenEntity) = await ValidateT3TokenAsync(db, resolvedId, resolvedSecret, ct);
+            if (!ok || tokenEntity is null)
+                return Results.StatusCode(403);
+
+            string? safeName = SanitizeProofFileName(fileName);
+            if (safeName is null)
+                return Results.BadRequest(new { error = "Tên tệp ảnh không hợp lệ." });
+
+            if (!string.IsNullOrWhiteSpace(tokenEntity.DateFilter))
+            {
+                string suffix = $"/{safeName}";
+                bool inScopedDate = await db.ShopeeOrders.AsNoTracking()
+                    .AnyAsync(o => o.OrderDateKey == tokenEntity.DateFilter
+                                && o.ProofImagePath != null
+                                && o.ProofImagePath.EndsWith(suffix), ct);
+                if (!inScopedDate)
+                    return Results.StatusCode(403);
+            }
+
+            return ServeProofFile(safeName, env);
+        });
+
         app.MapPost("/api/t3/reconcile/{orderSn}/feedback", async (
             HttpContext ctx,
             string orderSn,
@@ -483,6 +525,15 @@ public static class OrderEndpoints
             if (!ok || tokenEntity is null)
                 return Results.Json(new { error = err }, statusCode: 403);
 
+            string rawDecision = (req.Decision ?? string.Empty).Trim();
+            string decision;
+            if (string.Equals(rawDecision, "Disputed", StringComparison.OrdinalIgnoreCase))
+                decision = "Disputed";
+            else if (string.Equals(rawDecision, "Approved", StringComparison.OrdinalIgnoreCase))
+                decision = "Approved";
+            else
+                return Results.BadRequest(new { error = "Decision phải là 'Approved' hoặc 'Disputed'." });
+
             var order = await db.ShopeeOrders.FindAsync([orderSn.Trim()], ct);
             if (order is null)
                 return Results.NotFound(new { error = "Không tìm thấy mã đơn hàng." });
@@ -493,9 +544,6 @@ public static class OrderEndpoints
                 return Results.StatusCode(403);
             }
 
-            string decision = string.Equals(req.Decision, "Disputed", StringComparison.OrdinalIgnoreCase)
-                ? "Disputed"
-                : "Approved";
             string cleanNote = string.IsNullOrWhiteSpace(req.Note) ? string.Empty : req.Note.Trim();
             if (cleanNote.Length > 160) cleanNote = cleanNote[..160];
 
@@ -581,4 +629,53 @@ public static class OrderEndpoints
 
     private static string HashSha256Hex(string value)
         => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+
+    private static string? SanitizeProofFileName(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        string name = Path.GetFileName(raw.Trim());
+        if (string.IsNullOrWhiteSpace(name) || name.Contains("..", StringComparison.Ordinal))
+            return null;
+        if (!name.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) &&
+            !name.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        foreach (char c in name)
+        {
+            if (!(char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-'))
+                return null;
+        }
+        return name;
+    }
+
+    private static IResult ServeProofFile(string fileName, IWebHostEnvironment env)
+    {
+        string? safeName = SanitizeProofFileName(fileName);
+        if (safeName is null)
+            return Results.BadRequest(new { error = "Tên tệp ảnh không hợp lệ." });
+
+        string dataRoot = Path.Combine(env.ContentRootPath, "data");
+        string proofDir = Path.GetFullPath(OrderCaptureCoordinator.ResolveOrderProofsDirectory(dataRoot));
+        string candidate = Path.GetFullPath(Path.Combine(proofDir, safeName));
+
+        if (candidate.StartsWith(proofDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+            && File.Exists(candidate))
+        {
+            return Results.File(candidate, "image/jpeg");
+        }
+
+        // Fallback read-only lookup for legacy files saved under wwwroot/order-proofs prior to hardening
+        string legacyDir = Path.GetFullPath(Path.Combine(env.WebRootPath ?? string.Empty, "order-proofs"));
+        if (!string.IsNullOrWhiteSpace(env.WebRootPath))
+        {
+            string legacyCandidate = Path.GetFullPath(Path.Combine(legacyDir, safeName));
+            if (legacyCandidate.StartsWith(legacyDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                && File.Exists(legacyCandidate))
+            {
+                return Results.File(legacyCandidate, "image/jpeg");
+            }
+        }
+
+        return Results.NotFound();
+    }
 }

@@ -45,6 +45,7 @@ try
 catch (Exception ex)
 {
     Log.Fatal(ex, "BoxPhone Server startup failed.");
+    Environment.ExitCode = 1;
 }
 finally
 {

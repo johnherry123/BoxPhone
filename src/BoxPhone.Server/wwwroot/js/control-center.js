@@ -2020,8 +2020,9 @@ function renderOrdersTable() {
       : (o.status === 'CancelledOrFailed' ? 'order-st-cancelled' : 'order-st-transit');
     const lockTag = o.isFinalState ? ' 🔒' : '';
 
-    const proofHtml = o.proofImagePath && String(o.proofImagePath).startsWith('/order-proofs/')
-      ? `<div style="margin-top:2px"><a href="${escHtml(o.proofImagePath)}" target="_blank" rel="noopener" style="color:var(--primary);font-size:11.5px;text-decoration:none">📷 Xem ảnh đơn</a></div>`
+    const proofName = o.proofImagePath ? String(o.proofImagePath).split('/').pop() : '';
+    const proofHtml = proofName && /^[A-Za-z0-9._-]+\.(?:jpg|jpeg)$/i.test(proofName)
+      ? `<div style="margin-top:2px"><a href="#" class="btn-view-proof" data-proof="${escHtml(proofName)}" style="color:var(--primary);font-size:11.5px;text-decoration:none">📷 Xem ảnh đơn</a></div>`
       : '';
 
     const trkHtml = o.trackingNumber
@@ -2060,6 +2061,26 @@ function renderOrdersTable() {
         </td>
       </tr>`;
   }).join('');
+
+  tbody.querySelectorAll('.btn-view-proof').forEach(link => {
+    link.addEventListener('click', async (e) => {
+      e.preventDefault();
+      const file = link.dataset.proof;
+      if (!file) return;
+      try {
+        const res = await fetch(`${STATE.apiBase}/api/orders/proof/${encodeURIComponent(file)}`, {
+          headers: { 'X-Api-Key': STATE.token }
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        window.open(url, '_blank', 'noopener,noreferrer');
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      } catch (err) {
+        toast(`Không thể tải ảnh đơn: ${err.message}`, 'error');
+      }
+    });
+  });
 
   tbody.querySelectorAll('.btn-set-trk').forEach(btn => {
     btn.addEventListener('click', async () => {

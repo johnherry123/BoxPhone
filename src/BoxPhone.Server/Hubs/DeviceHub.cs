@@ -1,6 +1,7 @@
 // ===========================================================================
 // BoxPhone.Server.Hubs — SignalR Device Hub (Control + Status)
 // ===========================================================================
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 
 namespace BoxPhone.Server.Hubs;
@@ -10,6 +11,7 @@ namespace BoxPhone.Server.Hubs;
 /// Client gọi methods → Server xử lý.
 /// Server push → Client nhận qua On(methodName).
 /// </summary>
+[Authorize]
 public sealed class DeviceHub : Hub
 {
     private readonly DeviceActorSupervisor _supervisor;
@@ -26,6 +28,9 @@ public sealed class DeviceHub : Hub
     /// <summary>Client gửi touch event từ WebUI canvas (tọa độ đã chuẩn hóa [0..1]).</summary>
     public async Task SendTouch(string serial, float normX, float normY, string phase)
     {
+        if (string.IsNullOrWhiteSpace(serial) || !float.IsFinite(normX) || !float.IsFinite(normY))
+            return;
+
         TouchPhase touchPhase = phase switch
         {
             "begin" => TouchPhase.Begin,
@@ -34,13 +39,16 @@ public sealed class DeviceHub : Hub
             _       => TouchPhase.Move
         };
 
-        var touch = new HardwareTouch(0, normX, normY, 180, touchPhase);
+        var touch = new HardwareTouch(0, Math.Clamp(normX, 0f, 1f), Math.Clamp(normY, 0f, 1f), 180, touchPhase);
         await _supervisor.SendAsync(serial, new ActorMessage.InjectManualTouch(touch));
     }
 
     /// <summary>Client gửi key event.</summary>
     public async Task SendKey(string serial, int keyCode, bool isDown)
     {
+        if (string.IsNullOrWhiteSpace(serial) || keyCode is <= 0 or > 350)
+            return;
+
         var key = new HardwareKey((AndroidKeyCode)keyCode,
                                    isDown ? KeyAction.Down : KeyAction.Up);
         await _supervisor.SendAsync(serial, new ActorMessage.InjectManualKey(key));

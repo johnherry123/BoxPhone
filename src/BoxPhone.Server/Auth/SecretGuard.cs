@@ -18,11 +18,15 @@ public static class SecretGuard
 
     private static readonly string[] PlaceholderMarkers =
     [
-        "CHANGE_THIS", "SET_VIA_ENV", "DEV_SECRET", "dev-api-key"
+        "CHANGE_THIS", "SET_VIA_ENV", "DEV_SECRET", "dev-api-key", "boxphone-t3-default"
     ];
 
-    /// <summary>Returns a human readable problem, or null when both secrets are acceptable.</summary>
-    public static string? Validate(string? jwtKey, string? apiKey)
+    /// <summary>Returns a human readable problem, or null when configured secrets are acceptable.</summary>
+    public static string? Validate(
+        string? jwtKey,
+        string? apiKey,
+        string? t3WebhookSecret = null,
+        string? t3WebhookUrl = null)
     {
         if (string.IsNullOrWhiteSpace(jwtKey) || jwtKey.Length < 32)
             return "Jwt:Key must be at least 32 characters.";
@@ -34,12 +38,22 @@ public static class SecretGuard
         if (IsPlaceholderOrRevoked(apiKey))
             return "Auth:ApiKey is a placeholder or a revoked (previously leaked) value.";
 
+        if (!string.IsNullOrWhiteSpace(t3WebhookUrl))
+        {
+            if (string.IsNullOrWhiteSpace(t3WebhookSecret) || t3WebhookSecret.Length < 16 || IsPlaceholderOrRevoked(t3WebhookSecret))
+                return "T3Integration:WebhookSecret must be a strong non-placeholder secret (>= 16 chars) when T3Integration:WebhookUrl is configured.";
+        }
+
         return null;
     }
 
-    public static void EnsureSafe(string? jwtKey, string? apiKey)
+    public static void EnsureSafe(
+        string? jwtKey,
+        string? apiKey,
+        string? t3WebhookSecret = null,
+        string? t3WebhookUrl = null)
     {
-        string? problem = Validate(jwtKey, apiKey);
+        string? problem = Validate(jwtKey, apiKey, t3WebhookSecret, t3WebhookUrl);
         if (problem is not null)
             throw new InvalidOperationException(
                 $"Refusing to start with unsafe secrets: {problem} " +

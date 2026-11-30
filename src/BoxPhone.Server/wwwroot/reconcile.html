@@ -300,8 +300,9 @@
         const trk = o.trackingNumber
           ? `<span style="font-family:var(--mono);font-weight:500">${esc(o.trackingNumber)}</span> <span class="tag-carrier">${esc(o.carrierCode || 'SPX')}</span>`
           : '<span style="color:var(--muted)">Chưa có MVĐ</span>';
-        const safeProof = o.proofImagePath && String(o.proofImagePath).startsWith('/order-proofs/')
-          ? `<div><a class="proof-link" href="${esc(o.proofImagePath)}" target="_blank" rel="noopener">📷 Xem ảnh đơn</a></div>`
+        const proofName = o.proofImagePath ? String(o.proofImagePath).split('/').pop() : '';
+        const safeProof = proofName && /^[A-Za-z0-9._-]+\.(?:jpg|jpeg)$/i.test(proofName)
+          ? `<div><a class="proof-link" href="/api/t3/proof/${encodeURIComponent(proofName)}?token=${encodeURIComponent(compositeToken)}" target="_blank" rel="noopener noreferrer">📷 Xem ảnh đơn</a></div>`
           : '';
         return `
           <tr>

@@ -63,8 +63,16 @@ public sealed class ApiKeyMiddleware
 
     // -------------------------------------------------------------------------
 
+    private static bool IsRealtimeUpgradePath(PathString path)
+        => path.StartsWithSegments("/ws")
+        || path.StartsWithSegments("/hub")
+        || path.StartsWithSegments("/hubs");
+
     private static string? GetWsTicket(HttpContext ctx)
     {
+        if (!IsRealtimeUpgradePath(ctx.Request.Path))
+            return null;
+
         if (ctx.Request.Query.TryGetValue("ws_ticket", out StringValues ticket) &&
             !StringValues.IsNullOrEmpty(ticket))
             return ticket.ToString();
@@ -110,14 +118,14 @@ public sealed class ApiKeyMiddleware
     }
 
     /// <summary>
-    /// Constant-time string comparison using CryptographicOperations.FixedTimeEquals.
-    /// Converts to UTF-8 bytes to avoid length leak from string comparison.
+    /// Constant-time string comparison via fixed-size SHA-256 digests so
+    /// key length cannot leak through timing side channels.
     /// </summary>
     private static bool CryptographicEquals(string a, string b)
     {
-        byte[] ba = System.Text.Encoding.UTF8.GetBytes(a);
-        byte[] bb = System.Text.Encoding.UTF8.GetBytes(b);
-        return CryptographicOperations.FixedTimeEquals(ba, bb);
+        byte[] ha = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(a));
+        byte[] hb = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(b));
+        return CryptographicOperations.FixedTimeEquals(ha, hb);
     }
 }
 

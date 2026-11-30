@@ -24,9 +24,20 @@ public sealed partial class PublicShareTunnelService : BackgroundService
     private readonly IServiceScopeFactory              _scopeFactory;
     private readonly ILogger<PublicShareTunnelService> _log;
 
-    private readonly ConcurrentDictionary<string, bool>                    _allowControlMap = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, int>                     _viewerCounts    = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, CancellationTokenSource> _kickTokens      = new(StringComparer.OrdinalIgnoreCase);
+    private sealed record SharePermissionState(bool IsActive, bool AllowControl, DateTimeOffset? ExpiresUtc);
+
+    private sealed class KickEntry
+    {
+        public CancellationTokenSource Cts { get; } = new();
+        public int RefCount;
+        public bool Retired;
+    }
+
+    private readonly ConcurrentDictionary<string, SharePermissionState> _shareStates = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, int>                  _viewerCounts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, KickEntry>                      _kickEntries  = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Lock                                               _kickLock     = new();
+    private readonly Lock                                               _procLock     = new();
 
     private Process?                 _sshProcess;
     private CancellationTokenSource? _restartCts;
@@ -52,21 +63,37 @@ public sealed partial class PublicShareTunnelService : BackgroundService
     // Live Permission, Viewer Count & Instant Revoke State
     // -------------------------------------------------------------------------
 
-    public void SyncSharePermission(string shareId, bool isActive, bool isExpired, bool allowControl)
+    public void SyncSharePermission(
+        string shareId,
+        bool isActive,
+        bool isExpired,
+        bool allowControl,
+        DateTimeOffset? expiresUtc = null)
     {
-        if (!isActive || isExpired)
+        bool effectiveExpired = isExpired || (expiresUtc.HasValue && expiresUtc.Value <= DateTimeOffset.UtcNow);
+        if (!isActive || effectiveExpired)
         {
-            _allowControlMap[shareId] = false;
+            _shareStates[shareId] = new SharePermissionState(false, false, expiresUtc);
             DisconnectAllViewers(shareId);
         }
         else
         {
-            _allowControlMap[shareId] = allowControl;
+            _shareStates[shareId] = new SharePermissionState(true, allowControl, expiresUtc);
         }
     }
 
     public bool IsControlAllowed(string shareId)
-        => _allowControlMap.TryGetValue(shareId, out bool ok) && ok;
+    {
+        if (!_shareStates.TryGetValue(shareId, out var state)) return false;
+        if (!state.IsActive || !state.AllowControl) return false;
+        if (state.ExpiresUtc.HasValue && state.ExpiresUtc.Value <= DateTimeOffset.UtcNow)
+        {
+            _shareStates[shareId] = state with { IsActive = false, AllowControl = false };
+            DisconnectAllViewers(shareId);
+            return false;
+        }
+        return true;
+    }
 
     public int GetViewerCount(string shareId)
         => _viewerCounts.TryGetValue(shareId, out int c) ? Math.Max(0, c) : 0;
@@ -76,34 +103,74 @@ public sealed partial class PublicShareTunnelService : BackgroundService
 
     public CancellationToken RegisterViewerConnection(string shareId, bool initialAllowControl)
     {
-        _allowControlMap.TryAdd(shareId, initialAllowControl);
+        _shareStates.TryAdd(shareId, new SharePermissionState(true, initialAllowControl, null));
         _viewerCounts.AddOrUpdate(shareId, 1, (_, prev) => Math.Max(0, prev) + 1);
-        var cts = _kickTokens.GetOrAdd(shareId, _ => new CancellationTokenSource());
-        if (cts.IsCancellationRequested)
+
+        lock (_kickLock)
         {
-            var fresh = new CancellationTokenSource();
-            _kickTokens[shareId] = fresh;
-            return fresh.Token;
+            if (!_kickEntries.TryGetValue(shareId, out var entry) || entry.Retired || entry.Cts.IsCancellationRequested)
+            {
+                entry = new KickEntry();
+                _kickEntries[shareId] = entry;
+            }
+            entry.RefCount++;
+            return entry.Cts.Token;
         }
-        return cts.Token;
     }
 
     public void UnregisterViewerConnection(string shareId)
     {
         _viewerCounts.AddOrUpdate(shareId, 0, (_, prev) => Math.Max(0, prev - 1));
+        lock (_kickLock)
+        {
+            if (_kickEntries.TryGetValue(shareId, out var entry))
+            {
+                entry.RefCount = Math.Max(0, entry.RefCount - 1);
+                if (entry.Retired && entry.RefCount == 0)
+                {
+                    _kickEntries.Remove(shareId);
+                    try { entry.Cts.Dispose(); } catch { }
+                }
+            }
+        }
     }
 
     public void DisconnectAllViewers(string shareId)
     {
-        if (_kickTokens.TryRemove(shareId, out var cts))
+        KickEntry? toCancel = null;
+        lock (_kickLock)
         {
-            try { cts.Cancel(); } catch { }
+            if (_kickEntries.TryGetValue(shareId, out var entry))
+            {
+                entry.Retired = true;
+                if (entry.RefCount == 0)
+                    _kickEntries.Remove(shareId);
+                toCancel = entry;
+            }
+        }
+
+        if (toCancel is not null)
+        {
+            try { toCancel.Cts.Cancel(); } catch { }
+            if (toCancel.RefCount == 0)
+            {
+                try { toCancel.Cts.Dispose(); } catch { }
+            }
         }
     }
 
     public void TriggerReconnect()
     {
-        try { _restartCts?.Cancel(); } catch { }
+        lock (_procLock)
+        {
+            try { _restartCts?.Cancel(); } catch { }
+            try
+            {
+                if (_sshProcess is { HasExited: false } proc)
+                    proc.Kill(entireProcessTree: true);
+            }
+            catch { }
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -114,6 +181,8 @@ public sealed partial class PublicShareTunnelService : BackgroundService
     {
         await HydratePermissionsFromDbAsync(stoppingToken);
 
+        var expiryLoopTask = EnforceExpiredSharesLoopAsync(stoppingToken);
+
         string? cfExe  = ResolveCloudflaredPath();
         string? sshExe = ResolveWindowsSshPath();
         if (cfExe is null && sshExe is null)
@@ -123,22 +192,23 @@ public sealed partial class PublicShareTunnelService : BackgroundService
         }
 
         int providerAttempt = 0;
+        int sshAttempt      = 0;
 
         while (!stoppingToken.IsCancellationRequested)
         {
             using var restartCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            _restartCts = restartCts;
+            lock (_procLock) { _restartCts = restartCts; }
 
             try
             {
                 // Prefer Cloudflare Vietnam Edge (HAN/SGN ~12ms QUIC/HTTP2) whenever available!
-                if (cfExe is not null && providerAttempt % 4 != 3)
+                if (cfExe is not null && (sshExe is null || providerAttempt % 4 != 3))
                 {
                     await RunCloudflareEdgeAsync(cfExe, restartCts.Token);
                 }
                 else if (sshExe is not null)
                 {
-                    bool useServeo = (providerAttempt % 2 == 1);
+                    bool useServeo = (sshAttempt++ % 2 == 1);
                     await RunTunnelOnceAsync(sshExe, useServeo, restartCts.Token);
                 }
             }
@@ -152,7 +222,11 @@ public sealed partial class PublicShareTunnelService : BackgroundService
             }
             finally
             {
-                _restartCts    = null;
+                lock (_procLock)
+                {
+                    if (ReferenceEquals(_restartCts, restartCts))
+                        _restartCts = null;
+                }
                 _publicBaseUrl = string.Empty;
             }
 
@@ -163,6 +237,29 @@ public sealed partial class PublicShareTunnelService : BackgroundService
                 try { await Task.Delay(1_500, stoppingToken); } catch { break; }
             }
         }
+
+        try { await expiryLoopTask; } catch { }
+    }
+
+    private async Task EnforceExpiredSharesLoopAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(stoppingToken))
+            {
+                var now = DateTimeOffset.UtcNow;
+                foreach (var kv in _shareStates)
+                {
+                    if (kv.Value.IsActive && kv.Value.ExpiresUtc.HasValue && kv.Value.ExpiresUtc.Value <= now)
+                    {
+                        _shareStates[kv.Key] = kv.Value with { IsActive = false, AllowControl = false };
+                        DisconnectAllViewers(kv.Key);
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
     }
 
     private async Task HydratePermissionsFromDbAsync(CancellationToken ct)
@@ -176,23 +273,44 @@ public sealed partial class PublicShareTunnelService : BackgroundService
             foreach (var r in rows)
             {
                 bool expired = r.ExpiresUtc.HasValue && r.ExpiresUtc.Value <= now;
-                _allowControlMap[r.Id] = r.IsActive && !expired && r.AllowControl;
+                bool active  = r.IsActive && !expired;
+                _shareStates[r.Id] = new SharePermissionState(active, active && r.AllowControl, r.ExpiresUtc);
             }
         }
-        catch { }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _log.LogWarning(ex, "[PublicTunnel] Failed hydrating share permissions on startup.");
+        }
     }
 
-    private async Task RunTunnelOnceAsync(string sshExe, bool useServeo, CancellationToken ct)
+    private Task RunTunnelOnceAsync(string sshExe, bool useServeo, CancellationToken ct)
     {
         string targetHost = useServeo ? "serveo.net" : "nokey@localhost.run";
         string args =
-            $"-T -n -o PubkeyAuthentication=no -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL " +
+            $"-T -n -o BatchMode=yes -o PubkeyAuthentication=no -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL " +
             $"-o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -o ServerAliveCountMax=3 " +
             $"-R 80:127.0.0.1:5216 {targetHost}";
 
+        return RunProcessTunnelAsync(sshExe, args, "Đang hoạt động", "Public Customer HTTPS Gateway READY", checkTunnelExpired: false, ct);
+    }
+
+    private Task RunCloudflareEdgeAsync(string cfExe, CancellationToken ct)
+    {
+        const string args = "tunnel --url http://127.0.0.1:5216 --edge-ip-version 4 --no-autoupdate";
+        return RunProcessTunnelAsync(cfExe, args, "Tốc độ cao VN", "Cloudflare VN Edge READY", checkTunnelExpired: true, ct);
+    }
+
+    private async Task RunProcessTunnelAsync(
+        string exePath,
+        string args,
+        string statusPrefix,
+        string readyLogTitle,
+        bool checkTunnelExpired,
+        CancellationToken ct)
+    {
         var psi = new ProcessStartInfo
         {
-            FileName               = sshExe,
+            FileName               = exePath,
             Arguments              = args,
             UseShellExecute        = false,
             CreateNoWindow         = true,
@@ -201,64 +319,13 @@ public sealed partial class PublicShareTunnelService : BackgroundService
         };
 
         using var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
-        _sshProcess = proc;
+        lock (_procLock) { _sshProcess = proc; }
         proc.Start();
 
         void ScanLine(string? line)
         {
             if (string.IsNullOrWhiteSpace(line)) return;
-            var m = PublicUrlRegex().Match(line);
-            if (m.Success)
-            {
-                string url = m.Value.TrimEnd('/');
-                if (!string.Equals(_publicBaseUrl, url, StringComparison.OrdinalIgnoreCase))
-                {
-                    _publicBaseUrl = url;
-                    _statusMessage = $"Đang hoạt động ({url})";
-                    _log.LogInformation("[PublicTunnel] Public Customer HTTPS Gateway READY: {Url} -> 127.0.0.1:5216", url);
-                }
-            }
-        }
-
-        proc.OutputDataReceived += (_, e) => ScanLine(e.Data);
-        proc.ErrorDataReceived  += (_, e) => ScanLine(e.Data);
-        proc.BeginOutputReadLine();
-        proc.BeginErrorReadLine();
-
-        try
-        {
-            await proc.WaitForExitAsync(ct);
-        }
-        finally
-        {
-            if (!proc.HasExited)
-            {
-                try { proc.Kill(entireProcessTree: true); } catch { }
-            }
-            _sshProcess = null;
-        }
-    }
-
-    private async Task RunCloudflareEdgeAsync(string cfExe, CancellationToken ct)
-    {
-        var psi = new ProcessStartInfo
-        {
-            FileName               = cfExe,
-            Arguments              = "tunnel --url http://127.0.0.1:5216 --edge-ip-version 4 --no-autoupdate",
-            UseShellExecute        = false,
-            CreateNoWindow         = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError  = true
-        };
-
-        using var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
-        _sshProcess = proc;
-        proc.Start();
-
-        void ScanLine(string? line)
-        {
-            if (string.IsNullOrWhiteSpace(line)) return;
-            if (line.Contains("Tunnel not found", StringComparison.OrdinalIgnoreCase))
+            if (checkTunnelExpired && line.Contains("Tunnel not found", StringComparison.OrdinalIgnoreCase))
             {
                 _log.LogWarning("[PublicTunnel] Cloudflare Quick Tunnel expired ('Tunnel not found') — rotating tunnel...");
                 TriggerReconnect();
@@ -271,8 +338,8 @@ public sealed partial class PublicShareTunnelService : BackgroundService
                 if (!string.Equals(_publicBaseUrl, url, StringComparison.OrdinalIgnoreCase))
                 {
                     _publicBaseUrl = url;
-                    _statusMessage = $"Tốc độ cao VN ({url})";
-                    _log.LogInformation("[PublicTunnel] Cloudflare VN Edge READY: {Url} -> 127.0.0.1:5216", url);
+                    _statusMessage = $"{statusPrefix} ({url})";
+                    _log.LogInformation("[PublicTunnel] {Title}: {Url} -> 127.0.0.1:5216", readyLogTitle, url);
                 }
             }
         }
@@ -288,11 +355,18 @@ public sealed partial class PublicShareTunnelService : BackgroundService
         }
         finally
         {
+            try { proc.CancelOutputRead(); } catch { }
+            try { proc.CancelErrorRead(); }  catch { }
             if (!proc.HasExited)
             {
                 try { proc.Kill(entireProcessTree: true); } catch { }
+                try { proc.WaitForExit(1000); } catch { }
             }
-            _sshProcess = null;
+            lock (_procLock)
+            {
+                if (ReferenceEquals(_sshProcess, proc))
+                    _sshProcess = null;
+            }
         }
     }
 
@@ -316,17 +390,30 @@ public sealed partial class PublicShareTunnelService : BackgroundService
             Environment.GetFolderPath(Environment.SpecialFolder.Windows),
             "System32", "OpenSSH", "ssh.exe");
         if (File.Exists(sysSsh)) return sysSsh;
-        return "ssh.exe";
+
+        string? pathEnv = Environment.GetEnvironmentVariable("PATH");
+        if (!string.IsNullOrWhiteSpace(pathEnv))
+        {
+            foreach (string dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                string candidate = Path.Combine(dir, "ssh.exe");
+                if (File.Exists(candidate)) return candidate;
+            }
+        }
+        return null;
     }
 
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
-        try
+        TriggerReconnect();
+        lock (_kickLock)
         {
-            if (_sshProcess is { HasExited: false } p)
-                p.Kill(entireProcessTree: true);
+            foreach (var entry in _kickEntries.Values)
+            {
+                try { entry.Cts.Cancel(); entry.Cts.Dispose(); } catch { }
+            }
+            _kickEntries.Clear();
         }
-        catch { }
         await base.StopAsync(cancellationToken);
     }
 }

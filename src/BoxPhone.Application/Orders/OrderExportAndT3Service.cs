@@ -305,10 +305,13 @@ public class OrderExcelAndT3Service
         int transit   = orders.Count(o => o.Status == ShopeeOrderStatus.InTransit);
         int cancelled = orders.Count(o => o.Status == ShopeeOrderStatus.CancelledOrFailed);
 
-        string? tgToken   = FirstNonEmpty(telegramTokenOverride, _config?["T3Integration:TelegramBotToken"]);
-        string? tgChatId  = FirstNonEmpty(telegramChatOverride,  _config?["T3Integration:TelegramChatId"]);
-        string? hookUrl   = FirstNonEmpty(webhookUrlOverride,    _config?["T3Integration:WebhookUrl"]);
-        string  hookSecret = FirstNonEmpty(webhookSecretOverride, _config?["T3Integration:WebhookSecret"]) ?? "boxphone-t3-default-hmac-key";
+        string? tgToken    = FirstNonEmpty(telegramTokenOverride, _config?["T3Integration:TelegramBotToken"]);
+        string? tgChatId   = FirstNonEmpty(telegramChatOverride,  _config?["T3Integration:TelegramChatId"]);
+        string? hookUrl    = FirstNonEmpty(webhookUrlOverride,    _config?["T3Integration:WebhookUrl"]);
+        string? hookSecret = FirstNonEmpty(webhookSecretOverride, _config?["T3Integration:WebhookSecret"]);
+        bool hasSafeHookSecret = !string.IsNullOrWhiteSpace(hookSecret)
+            && !hookSecret.Contains("CHANGE_THIS", StringComparison.OrdinalIgnoreCase)
+            && !hookSecret.Contains("boxphone-t3-default", StringComparison.OrdinalIgnoreCase);
 
         var webhookPayload = new
         {
@@ -319,7 +322,7 @@ public class OrderExcelAndT3Service
         };
 
         byte[] jsonBytes    = JsonSerializer.SerializeToUtf8Bytes(webhookPayload);
-        string signatureHex = ComputeHmacSha256Hex(hookSecret, jsonBytes);
+        string signatureHex = hasSafeHookSecret ? ComputeHmacSha256Hex(hookSecret!, jsonBytes) : string.Empty;
 
         bool telegramSent = false;
         bool webhookSent  = false;
@@ -360,23 +363,31 @@ public class OrderExcelAndT3Service
         // 2. Partner T3 HMAC-SHA256 Signed JSON Webhook
         if (!string.IsNullOrWhiteSpace(hookUrl))
         {
-            try
+            if (!hasSafeHookSecret)
             {
-                using var req = new HttpRequestMessage(HttpMethod.Post, hookUrl);
-                req.Headers.TryAddWithoutValidation("X-BoxPhone-Signature-256", $"sha256={signatureHex}");
-                req.Headers.TryAddWithoutValidation("X-BoxPhone-Report-Date", dateKey);
-                req.Content = new ByteArrayContent(jsonBytes);
-                req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-
-                using var hookResp = await _http.SendAsync(req, ct);
-                webhookSent = hookResp.IsSuccessStatusCode;
-                if (!webhookSent)
-                    errors.Add($"Webhook HTTP {(int)hookResp.StatusCode}");
+                _log.LogError("[T3Sync] Refusing to send T3 webhook without a non-placeholder T3Integration:WebhookSecret.");
+                errors.Add("Webhook: Chưa cấu hình T3Integration:WebhookSecret an toàn.");
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            else
             {
-                _log.LogWarning(ex, "[T3Sync] Partner webhook warning.");
-                errors.Add($"Webhook: {ex.Message}");
+                try
+                {
+                    using var req = new HttpRequestMessage(HttpMethod.Post, hookUrl);
+                    req.Headers.TryAddWithoutValidation("X-BoxPhone-Signature-256", $"sha256={signatureHex}");
+                    req.Headers.TryAddWithoutValidation("X-BoxPhone-Report-Date", dateKey);
+                    req.Content = new ByteArrayContent(jsonBytes);
+                    req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+
+                    using var hookResp = await _http.SendAsync(req, ct);
+                    webhookSent = hookResp.IsSuccessStatusCode;
+                    if (!webhookSent)
+                        errors.Add($"Webhook HTTP {(int)hookResp.StatusCode}");
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _log.LogWarning(ex, "[T3Sync] Partner webhook warning.");
+                    errors.Add($"Webhook: {ex.Message}");
+                }
             }
         }
 

@@ -24,6 +24,7 @@ public sealed class TelemetryBroadcastService : BackgroundService
     // Track which DeviceActor instance is currently subscribed per serial so USB replugs re-subscribe cleanly.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DeviceActor> _subscribed
         = new(StringComparer.OrdinalIgnoreCase);
+    private CancellationToken _stoppingToken;
 
     public TelemetryBroadcastService(
         DeviceActorSupervisor        supervisor,
@@ -37,28 +38,40 @@ public sealed class TelemetryBroadcastService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        _stoppingToken = stoppingToken;
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(1000));
 
-        while (!stoppingToken.IsCancellationRequested)
+        try
         {
-            try
+            while (!stoppingToken.IsCancellationRequested)
             {
-                await timer.WaitForNextTickAsync(stoppingToken);
+                try
+                {
+                    await timer.WaitForNextTickAsync(stoppingToken);
 
-                // 1. Subscribe to any newly registered actors' OnAlert events
-                EnsureAlertSubscriptions();
+                    // 1. Subscribe to any newly registered actors' OnAlert events
+                    EnsureAlertSubscriptions();
 
-                // 2. Collect fleet snapshots and push to all telemetry clients
-                var snapshots = _supervisor.GetAllSnapshots();
-                await _hub.Clients.All.SendAsync(
-                    TelemetryHub.ServerMethods.OnFleetStatus,
-                    snapshots,
-                    stoppingToken);
+                    // 2. Collect fleet snapshots and push to all telemetry clients
+                    var snapshots = _supervisor.GetAllSnapshots();
+                    await _hub.Clients.All.SendAsync(
+                        TelemetryHub.ServerMethods.OnFleetStatus,
+                        snapshots,
+                        stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+                catch (Exception ex)
+                {
+                    _log.LogError(ex, "[Telemetry] Broadcast error.");
+                }
             }
-            catch (OperationCanceledException) { break; }
-            catch (Exception ex)
+        }
+        finally
+        {
+            foreach (var kv in _subscribed)
             {
-                _log.LogError(ex, "[Telemetry] Broadcast error.");
+                if (_subscribed.TryRemove(kv.Key, out var actor))
+                    actor.OnAlert -= OnActorAlertAsync;
             }
         }
     }
@@ -113,7 +126,8 @@ public sealed class TelemetryBroadcastService : BackgroundService
 
                 await _hub.Clients.All.SendAsync(
                     TelemetryHub.ServerMethods.OnCaptchaDetected,
-                    payload);
+                    payload,
+                    _stoppingToken);
 
                 _log.LogWarning("[Telemetry] CaptchaAlert broadcasted for {S}: {D}",
                     alert.DeviceSerial, alert.Detail);

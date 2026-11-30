@@ -16,6 +16,7 @@
 //   GET    /api/customer/{id}/frame/{serial}.png – live PNG fallback for iOS/Zalo WebViews
 //   POST   /api/customer/{id}/action/{serial}    – key/wake/paste (ONLY when AllowControl=true)
 // ===========================================================================
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
@@ -30,6 +31,9 @@ namespace BoxPhone.Server.Api;
 public static class ShareEndpoints
 {
     private const string Alphabet = "abcdefghjkmnpqrstuvwxyz23456789";
+    private const int MaxShareExpireHours = 24 * 365;
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> FrameFallbackGates =
+        new(StringComparer.OrdinalIgnoreCase);
 
     public static void MapShareEndpoints(this IEndpointRouteBuilder app)
     {
@@ -85,8 +89,11 @@ public static class ShareEndpoints
                 ? $"Khách #{id[..4].ToUpperInvariant()}"
                 : req.CustomerName.Trim();
 
+            if (req.ExpireHours is < 0)
+                return Results.BadRequest(new { error = "Thời hạn chia sẻ không hợp lệ." });
+
             DateTimeOffset? expiresUtc = (req.ExpireHours is > 0)
-                ? DateTimeOffset.UtcNow.AddHours(req.ExpireHours.Value)
+                ? DateTimeOffset.UtcNow.AddHours(Math.Min(req.ExpireHours.Value, MaxShareExpireHours))
                 : null;
 
             var entity = new ShareLinkEntity
@@ -106,7 +113,7 @@ public static class ShareEndpoints
             await db.SaveChangesAsync(ct);
 
             var now = DateTimeOffset.UtcNow;
-            tunnel.SyncSharePermission(entity.Id, true, false, entity.AllowControl);
+            tunnel.SyncSharePermission(entity.Id, true, false, entity.AllowControl, entity.ExpiresUtc);
             return Results.Ok(ToDto(entity, now, tunnel));
         });
 
@@ -119,6 +126,9 @@ public static class ShareEndpoints
         {
             var entity = await db.ShareLinks.FindAsync([id], ct);
             if (entity is null) return Results.NotFound();
+
+            if (req.ExpireHours is < 0)
+                return Results.BadRequest(new { error = "Thời hạn chia sẻ không hợp lệ." });
 
             if (req.CustomerName is not null && !string.IsNullOrWhiteSpace(req.CustomerName))
                 entity.CustomerName = req.CustomerName.Trim();
@@ -140,7 +150,7 @@ public static class ShareEndpoints
             if (req.ExpireHours.HasValue)
             {
                 entity.ExpiresUtc = req.ExpireHours.Value > 0
-                    ? DateTimeOffset.UtcNow.AddHours(req.ExpireHours.Value)
+                    ? DateTimeOffset.UtcNow.AddHours(Math.Min(req.ExpireHours.Value, MaxShareExpireHours))
                     : null;
             }
 
@@ -148,7 +158,7 @@ public static class ShareEndpoints
 
             var now = DateTimeOffset.UtcNow;
             bool isExpired = entity.ExpiresUtc.HasValue && entity.ExpiresUtc.Value <= now;
-            tunnel.SyncSharePermission(entity.Id, entity.IsActive, isExpired, entity.AllowControl);
+            tunnel.SyncSharePermission(entity.Id, entity.IsActive, isExpired, entity.AllowControl, entity.ExpiresUtc);
 
             return Results.Ok(ToDto(entity, now, tunnel));
         });
@@ -179,6 +189,12 @@ public static class ShareEndpoints
             CancellationToken ct) =>
         {
             string url = (req.ViewerBaseUrl ?? string.Empty).Trim().TrimEnd('/');
+            if (!string.IsNullOrEmpty(url) &&
+                (!Uri.TryCreate(url, UriKind.Absolute, out var parsed) ||
+                 (parsed.Scheme != Uri.UriSchemeHttp && parsed.Scheme != Uri.UriSchemeHttps)))
+            {
+                return Results.BadRequest(new { error = "ViewerBaseUrl phải dùng giao thức http:// hoặc https://." });
+            }
             string cfgPath = Path.Combine(env.ContentRootPath, "viewer-config.json");
             string json = JsonSerializer.Serialize(new { viewerBaseUrl = url });
             await File.WriteAllTextAsync(cfgPath, json, Encoding.UTF8, ct);
@@ -220,7 +236,7 @@ public static class ShareEndpoints
             if (!ok || share is null)
                 return Results.Json(new { error = err }, statusCode: 403);
 
-            tunnel.SyncSharePermission(share.Id, share.IsActive, false, share.AllowControl);
+            tunnel.SyncSharePermission(share.Id, share.IsActive, false, share.AllowControl, share.ExpiresUtc);
 
             var profiles = await db.Devices.AsNoTracking()
                 .Where(d => serials.Contains(d.Serial))
@@ -302,12 +318,16 @@ public static class ShareEndpoints
 
         // Customer Live Frame Fallback (<1ms 22KB in-RAM JPEG from H264FrameDecoder, zero USB stall!)
         app.MapGet("/api/customer/{id}/frame/{serial}.png", async (
+            HttpContext ctx,
             string id,
             string serial,
             [FromQuery] string? k,
             BoxPhoneDbContext db,
             CancellationToken ct) =>
         {
+            if (CustomerRateLimiter.IsRateLimited(ctx))
+                return Results.StatusCode(429);
+
             var (ok, _, _, serials) = await ValidateCustomerAccessAsync(db, id, k, ct);
             if (!ok || !serials.Contains(serial, StringComparer.OrdinalIgnoreCase))
                 return Results.StatusCode(403);
@@ -321,9 +341,14 @@ public static class ShareEndpoints
 
             var adb = ScrcpyControlRegistry.SharedAdb;
             if (adb is null) return Results.StatusCode(503);
+            var gate = FrameFallbackGates.GetOrAdd(serial, _ => new SemaphoreSlim(1, 1));
+            if (!await gate.WaitAsync(TimeSpan.FromSeconds(2), ct))
+                return Results.StatusCode(429);
             try
             {
-                byte[] png = await adb.ExecBinaryCommandAsync(serial, "screencap -p", ct);
+                using var capCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                capCts.CancelAfter(5_000);
+                byte[] png = await adb.ExecBinaryCommandAsync(serial, "screencap -p", capCts.Token);
                 if (png.Length < 8) return Results.NoContent();
                 byte[]? compactJpg = BoxPhone.Vision.H264FrameDecoder.ConvertPngToJpeg(png, quality: 75);
                 return compactJpg is { Length: > 0 }
@@ -333,6 +358,10 @@ public static class ShareEndpoints
             catch
             {
                 return Results.NoContent();
+            }
+            finally
+            {
+                gate.Release();
             }
         });
 
@@ -354,20 +383,20 @@ public static class ShareEndpoints
             }
 
             var (ok, err, share, serials) = await ValidateCustomerAccessAsync(db, id, k, ct);
-            if (ok && share is not null && string.Equals((req.Type ?? string.Empty).Trim(), "refresh-video", StringComparison.OrdinalIgnoreCase))
+            if (!ok || share is null || !serials.Contains(serial, StringComparer.OrdinalIgnoreCase))
+                return Results.Json(new { error = err ?? "Không có quyền truy cập thiết bị này." }, statusCode: 403);
+
+            string type = (req.Type ?? string.Empty).Trim().ToLowerInvariant();
+            if (type == "refresh-video")
             {
                 if (ScrcpyControlRegistry.TryGet(serial, out var vCtrl) && vCtrl is not null)
                     await vCtrl.WakeScreenAsync(ct);
                 return Results.Ok(new { ok = true });
             }
 
-            if (!ok || share is null || !serials.Contains(serial, StringComparer.OrdinalIgnoreCase))
-                return Results.Json(new { error = err ?? "Không có quyền truy cập thiết bị này." }, statusCode: 403);
-
             if (!share.AllowControl)
                 return Results.Json(new { error = "Link này đang ở chế độ Chỉ Xem trực tiếp." }, statusCode: 403);
 
-            string type = (req.Type ?? string.Empty).Trim().ToLowerInvariant();
             if (type == "open-app")
             {
                 string appCmd = QuickActionCommands.ForCustomer(req.Text);
@@ -391,20 +420,34 @@ public static class ShareEndpoints
                 return Results.Ok(new { ok = true });
             }
 
-            if (type == "key" && req.KeyCode is > 0)
+            if (type == "key" && req.KeyCode is > 0 and <= 350)
             {
                 var code = (AndroidKeyCode)req.KeyCode.Value;
                 if (ScrcpyControlRegistry.TryGet(serial, out var ctrl) && ctrl is not null)
                 {
                     await ctrl.InjectKeyAsync(new HardwareKey(code, KeyAction.Down), ct);
-                    await Task.Delay(25, ct);
-                    await ctrl.InjectKeyAsync(new HardwareKey(code, KeyAction.Up), ct);
+                    try
+                    {
+                        await Task.Delay(25, ct);
+                    }
+                    finally
+                    {
+                        using var upCts = new CancellationTokenSource(1_000);
+                        try { await ctrl.InjectKeyAsync(new HardwareKey(code, KeyAction.Up), upCts.Token); } catch { }
+                    }
                     return Results.Ok(new { ok = true });
                 }
 
                 await supervisor.SendAsync(serial, new ActorMessage.InjectManualKey(new HardwareKey(code, KeyAction.Down)), ct);
-                await Task.Delay(25, ct);
-                await supervisor.SendAsync(serial, new ActorMessage.InjectManualKey(new HardwareKey(code, KeyAction.Up)), ct);
+                try
+                {
+                    await Task.Delay(25, ct);
+                }
+                finally
+                {
+                    using var upCts = new CancellationTokenSource(1_000);
+                    try { await supervisor.SendAsync(serial, new ActorMessage.InjectManualKey(new HardwareKey(code, KeyAction.Up)), upCts.Token); } catch { }
+                }
                 return Results.Ok(new { ok = true });
             }
 
@@ -456,9 +499,9 @@ public static class ShareEndpoints
 
     private static bool FixedEquals(string a, string b)
     {
-        byte[] ba = Encoding.UTF8.GetBytes(a);
-        byte[] bb = Encoding.UTF8.GetBytes(b);
-        return CryptographicOperations.FixedTimeEquals(ba, bb);
+        byte[] ha = SHA256.HashData(Encoding.UTF8.GetBytes(a));
+        byte[] hb = SHA256.HashData(Encoding.UTF8.GetBytes(b));
+        return CryptographicOperations.FixedTimeEquals(ha, hb);
     }
 
     private static object ToDto(ShareLinkEntity r, DateTimeOffset now, PublicShareTunnelService tunnel)

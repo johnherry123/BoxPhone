@@ -13,17 +13,28 @@ public static class WsTicketStore
 {
     private static readonly ConcurrentDictionary<string, DateTimeOffset> Tickets = new(StringComparer.Ordinal);
     public static readonly TimeSpan DefaultTtl = TimeSpan.FromSeconds(30);
+    public const int MaxActiveTickets = 4096;
 
     public static string IssueTicket(TimeSpan? ttl = null, DateTimeOffset? nowUtc = null)
     {
-        PruneExpired(nowUtc ?? DateTimeOffset.UtcNow);
+        var now = nowUtc ?? DateTimeOffset.UtcNow;
+        if (Tickets.Count >= 64)
+            PruneExpired(now);
+
+        if (Tickets.Count >= MaxActiveTickets)
+        {
+            // Evict oldest tickets first to prevent unbounded memory growth under flood
+            foreach (var old in Tickets.OrderBy(kv => kv.Value).Take(Tickets.Count - MaxActiveTickets + 1))
+                Tickets.TryRemove(old.Key, out _);
+        }
+
         byte[] bytes = RandomNumberGenerator.GetBytes(32);
         string ticket = Convert.ToBase64String(bytes)
             .Replace('+', '-')
             .Replace('/', '_')
             .TrimEnd('=');
 
-        Tickets[ticket] = (nowUtc ?? DateTimeOffset.UtcNow) + (ttl ?? DefaultTtl);
+        Tickets[ticket] = now + (ttl ?? DefaultTtl);
         return ticket;
     }
 

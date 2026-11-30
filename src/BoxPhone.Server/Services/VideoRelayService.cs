@@ -29,14 +29,16 @@ public sealed class VideoRelayService
     private readonly DeviceActorSupervisor         _supervisor;
     private readonly ILogger<VideoRelayService>    _log;
 
-    // Sync broadcast groups: masterSerial → set of slave serials
-    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> _broadcastGroups = new();
+    // Sync broadcast groups: masterSerial → set of slave serials (case-insensitive)
+    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> _broadcastGroups =
+        new(StringComparer.OrdinalIgnoreCase);
 
     // Frame header layout: [PTS:8][IsKeyFrame:1] = 9 bytes total
     private const int FrameHeaderSize = 9;
 
     // Control packet layout: [OpCode:1][NormX:4f LE][NormY:4f LE] = 9 bytes
     private const int ControlPacketSize = 9;
+    private const int MaxControlDrainBytes = 4096;
 
     public VideoRelayService(
         DeviceActorSupervisor      supervisor,
@@ -53,7 +55,7 @@ public sealed class VideoRelayService
     /// <summary>Register slaveSerial as a slave of masterSerial for touch replication.</summary>
     public void AddSlave(string masterSerial, string slaveSerial)
         => _broadcastGroups
-            .GetOrAdd(masterSerial, _ => new ConcurrentDictionary<string, byte>())
+            .GetOrAdd(masterSerial, _ => new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase))
             .TryAdd(slaveSerial, 0);
 
     /// <summary>Remove slave from broadcast group.</summary>
@@ -86,10 +88,11 @@ public sealed class VideoRelayService
             return;
         }
 
-        WebSocket ws = await ctx.WebSockets.AcceptWebSocketAsync();
+        using WebSocket ws = await ctx.WebSockets.AcceptWebSocketAsync();
         _log.LogInformation("[Stream] WS connected for {S}.", serial);
 
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var linked   = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var sendLock = new SemaphoreSlim(1, 1);
 
         try
         {
@@ -97,17 +100,24 @@ public sealed class VideoRelayService
             // NOTE: Do NOT call ctrl.WakeScreenAsync() on every WS connection — scrcpy stay_awake=true
             // and svc power stayon usb already keep the screen awake, whereas KEYCODE_WAKEUP (224)
             // via InputManager injects a synthetic KeyEvent(deviceId=-1, Injected) into the foreground app!
-            await SendKeyframeReplayAsync(ws, serial, linked.Token);
+            await SendKeyframeReplayAsync(ws, sendLock, serial, linked.Token);
 
             // 2. Run stream+control concurrently; cancel both when one exits
-            var streamTask  = StreamNalUnitsAsync(ws, serial, linked.Token);
-            var controlTask = ReceiveControlPacketsAsync(ws, serial, canControl, allowSyncBroadcast, linked.Token);
+            var streamTask  = StreamNalUnitsAsync(ws, sendLock, serial, linked.Token);
+            var controlTask = ReceiveControlPacketsAsync(ws, sendLock, serial, canControl, allowSyncBroadcast, linked.Token);
 
-            var completed = await Task.WhenAny(streamTask, controlTask);
+            await Task.WhenAny(streamTask, controlTask);
             await linked.CancelAsync();
 
-            // Await the other task to surface any exception
-            await Task.WhenAll(streamTask, controlTask).ContinueWith(_ => { });
+            try
+            {
+                await Task.WhenAll(streamTask, controlTask);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) when (ex is not WebSocketException && ex is not IOException)
+            {
+                _log.LogWarning(ex, "[Stream] Unexpected relay task error for {S}.", serial);
+            }
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) when (ex is WebSocketException or IOException)
@@ -118,8 +128,21 @@ public sealed class VideoRelayService
         {
             if (ws.State == WebSocketState.Open)
             {
-                try { await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "Done", CancellationToken.None); }
+                bool locked = false;
+                try
+                {
+                    locked = await sendLock.WaitAsync(TimeSpan.FromSeconds(1));
+                    if (locked && ws.State == WebSocketState.Open)
+                    {
+                        using var closeCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "Done", closeCts.Token);
+                    }
+                }
                 catch { /* ignore */ }
+                finally
+                {
+                    if (locked) sendLock.Release();
+                }
             }
         }
     }
@@ -128,7 +151,7 @@ public sealed class VideoRelayService
     // Keyframe replay
     // -------------------------------------------------------------------------
 
-    private async Task SendKeyframeReplayAsync(WebSocket ws, string serial, CancellationToken ct)
+    private async Task SendKeyframeReplayAsync(WebSocket ws, SemaphoreSlim sendLock, string serial, CancellationToken ct)
     {
         // Retrieve SPS/PPS + IDR from DecoderRegistry (populated by RealDeviceTransportFactory)
         if (!DecoderRegistry.TryGet(serial, out var decoder) || decoder is null) return;
@@ -151,7 +174,7 @@ public sealed class VideoRelayService
 
         // Send [SPS+PPS+IDR] immediately (<5ms); browser H264Player flushes DPB on Frame #1
         // and re-primes the reference IDR so static screens paint immediately at 60 FPS.
-        await SendNalFrameAsync(ws, replayPayload, idrPts, isKeyFrame: true, ct);
+        await SendNalFrameAsync(ws, sendLock, replayPayload, idrPts, isKeyFrame: true, ct);
     }
 
     private static bool StartsWithSpsNal(ReadOnlySpan<byte> data)
@@ -167,7 +190,7 @@ public sealed class VideoRelayService
     // NAL stream with backpressure-driven P-frame drop
     // -------------------------------------------------------------------------
 
-    private async Task StreamNalUnitsAsync(WebSocket ws, string serial, CancellationToken ct)
+    private async Task StreamNalUnitsAsync(WebSocket ws, SemaphoreSlim sendLock, string serial, CancellationToken ct)
     {
         using var subscription = VideoFrameRegistry.Subscribe(serial, out var reader);
         if (reader is null) return;
@@ -218,7 +241,7 @@ public sealed class VideoRelayService
                 try
                 {
                     sendSw.Restart();
-                    await SendNalFrameAsync(ws, nal.Data.ToArray(), nal.PresentationTimestampUs,
+                    await SendNalFrameAsync(ws, sendLock, nal.Data, nal.PresentationTimestampUs,
                                              nal.IsKeyFrame, ct);
                     sendSw.Stop();
 
@@ -248,38 +271,56 @@ public sealed class VideoRelayService
 
     private async Task ReceiveControlPacketsAsync(
         WebSocket ws,
+        SemaphoreSlim sendLock,
         string serial,
         Func<bool>? canControl,
         bool allowSyncBroadcast,
         CancellationToken ct)
     {
-        byte[] buf = new byte[ControlPacketSize];
+        byte[] buf   = new byte[ControlPacketSize];
+        byte[] drain = new byte[256];
 
         while (ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
         {
             int bytesRead = 0;
+            bool isBinary = true;
+            bool oversized = false;
             try
             {
-                // Read exactly 9 bytes (may come in multiple receives)
-                while (bytesRead < ControlPacketSize)
+                // Read a single complete WebSocket control message enforcing exact 9-byte binary framing
+                ValueWebSocketReceiveResult result;
+                do
                 {
-                    var result = await ws.ReceiveAsync(
-                        buf.AsMemory(bytesRead, ControlPacketSize - bytesRead), ct);
+                    int remaining = ControlPacketSize - bytesRead;
+                    result = await ws.ReceiveAsync(
+                        remaining > 0 ? buf.AsMemory(bytesRead, remaining) : drain.AsMemory(),
+                        ct);
 
                     if (result.MessageType == WebSocketMessageType.Close) return;
-                    bytesRead += result.Count;
+                    if (result.MessageType != WebSocketMessageType.Binary) isBinary = false;
+
+                    if (remaining > 0)
+                        bytesRead += result.Count;
+                    else
+                    {
+                        oversized = true;
+                        bytesRead += result.Count;
+                        if (bytesRead > MaxControlDrainBytes) return;
+                    }
                 }
+                while (!result.EndOfMessage);
             }
             catch (OperationCanceledException) { return; }
             catch (WebSocketException)         { return; }
 
-            if (bytesRead < ControlPacketSize) continue;
+            if (!isBinary || oversized || bytesRead != ControlPacketSize)
+                continue;
 
             byte  opCode = buf[0];
             if (opCode == 0x05)
             {
                 // Safe keyframe replay on viewer request (NEVER call ResetVideoAsync, which alters scrcpy framing!)
-                await SendKeyframeReplayAsync(ws, serial, ct);
+                await SendKeyframeReplayAsync(ws, sendLock, serial, ct);
                 continue;
             }
 
@@ -287,8 +328,10 @@ public sealed class VideoRelayService
             if (canControl is not null && !canControl())
                 continue;
 
-            float normX  = MemoryMarshal.Read<float>(buf.AsSpan(1, 4));
-            float normY  = MemoryMarshal.Read<float>(buf.AsSpan(5, 4));
+            float normX = MemoryMarshal.Read<float>(buf.AsSpan(1, 4));
+            float normY = MemoryMarshal.Read<float>(buf.AsSpan(5, 4));
+            if (!float.IsFinite(normX) || !float.IsFinite(normY))
+                continue;
 
             await DispatchControlAsync(serial, opCode, normX, normY, allowSyncBroadcast, ct);
         }
@@ -325,15 +368,23 @@ public sealed class VideoRelayService
             {
                 foreach (var slaveSerial in slaves.Keys)
                 {
-                    var slaveTouch = new HardwareTouch(0, Math.Clamp(normX, 0f, 1f), Math.Clamp(normY, 0f, 1f), 200, phase.Value);
-                    if (ScrcpyControlRegistry.TryGet(slaveSerial, out var sCtrl) && sCtrl is not null)
+                    try
                     {
-                        var (sw, sh) = ScrcpyControlRegistry.GetScreenSize(slaveSerial);
-                        await sCtrl.InjectTouchAsync(slaveTouch, sw, sh, ct);
+                        var slaveTouch = new HardwareTouch(0, Math.Clamp(normX, 0f, 1f), Math.Clamp(normY, 0f, 1f), 200, phase.Value);
+                        if (ScrcpyControlRegistry.TryGet(slaveSerial, out var sCtrl) && sCtrl is not null)
+                        {
+                            var (sw, sh) = ScrcpyControlRegistry.GetScreenSize(slaveSerial);
+                            await sCtrl.InjectTouchAsync(slaveTouch, sw, sh, ct);
+                        }
+                        else
+                        {
+                            await _supervisor.SendAsync(slaveSerial, new ActorMessage.InjectManualTouch(slaveTouch), ct);
+                        }
                     }
-                    else
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex)
                     {
-                        await _supervisor.SendAsync(slaveSerial, new ActorMessage.InjectManualTouch(slaveTouch), ct);
+                        _log.LogDebug(ex, "[Stream] Sync broadcast touch skip for slave {Slave}.", slaveSerial);
                     }
                 }
             }
@@ -341,19 +392,39 @@ public sealed class VideoRelayService
         else if (opCode == 0x04)
         {
             int keyCode = (int)MathF.Round(normX);
+            if (keyCode is <= 0 or > 350) return;
+
             if (ScrcpyControlRegistry.TryGet(serial, out var directCtrl) && directCtrl is not null)
             {
                 await directCtrl.InjectKeyAsync(new HardwareKey((AndroidKeyCode)keyCode, KeyAction.Down), ct);
-                await Task.Delay(25, ct);
-                await directCtrl.InjectKeyAsync(new HardwareKey((AndroidKeyCode)keyCode, KeyAction.Up), ct);
+                try
+                {
+                    await Task.Delay(25, ct);
+                }
+                finally
+                {
+                    using var upCts = new CancellationTokenSource(1_000);
+                    try { await directCtrl.InjectKeyAsync(new HardwareKey((AndroidKeyCode)keyCode, KeyAction.Up), upCts.Token); } catch { }
+                }
             }
             else
             {
                 await _supervisor.SendAsync(serial,
                     new ActorMessage.InjectManualKey(new HardwareKey((AndroidKeyCode)keyCode, KeyAction.Down)), ct);
-                await Task.Delay(25, ct);
-                await _supervisor.SendAsync(serial,
-                    new ActorMessage.InjectManualKey(new HardwareKey((AndroidKeyCode)keyCode, KeyAction.Up)), ct);
+                try
+                {
+                    await Task.Delay(25, ct);
+                }
+                finally
+                {
+                    using var upCts = new CancellationTokenSource(1_000);
+                    try
+                    {
+                        await _supervisor.SendAsync(serial,
+                            new ActorMessage.InjectManualKey(new HardwareKey((AndroidKeyCode)keyCode, KeyAction.Up)), upCts.Token);
+                    }
+                    catch { }
+                }
             }
         }
     }
@@ -363,16 +434,21 @@ public sealed class VideoRelayService
     // -------------------------------------------------------------------------
 
     private static async Task SendNalFrameAsync(
-        WebSocket ws, byte[] nalData, long pts, bool isKeyFrame, CancellationToken ct)
+        WebSocket ws, SemaphoreSlim sendLock, ReadOnlyMemory<byte> nalData, long pts, bool isKeyFrame, CancellationToken ct)
     {
         int    totalSize = FrameHeaderSize + nalData.Length;
         byte[] sendBuf   = ArrayPool<byte>.Shared.Rent(totalSize);
+        bool   acquired  = false;
         try
         {
             // Header: [PTS: 8 bytes LE][IsKeyFrame: 1 byte]
             BitConverter.TryWriteBytes(sendBuf.AsSpan(0, 8), (ulong)pts);
             sendBuf[8] = isKeyFrame ? (byte)1 : (byte)0;
-            nalData.CopyTo(sendBuf.AsSpan(FrameHeaderSize));
+            nalData.Span.CopyTo(sendBuf.AsSpan(FrameHeaderSize));
+
+            await sendLock.WaitAsync(ct);
+            acquired = true;
+            if (ws.State != WebSocketState.Open) return;
 
             await ws.SendAsync(
                 sendBuf.AsMemory(0, totalSize),
@@ -382,6 +458,7 @@ public sealed class VideoRelayService
         }
         finally
         {
+            if (acquired) sendLock.Release();
             ArrayPool<byte>.Shared.Return(sendBuf);
         }
     }

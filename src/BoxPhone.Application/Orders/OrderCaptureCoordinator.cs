@@ -349,6 +349,22 @@ public sealed partial class OrderCaptureCoordinator : IHostedService
             $"Đã gắn vận đơn {trackingNumber} ({carrier}) vào đơn {target.OrderSn}.");
     }
 
+    public static string ResolveOrderProofsDirectory(string? basePath)
+    {
+        string root = string.IsNullOrWhiteSpace(basePath)
+            ? Path.Combine(AppContext.BaseDirectory, "data")
+            : basePath;
+
+        string trimmed = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (string.Equals(Path.GetFileName(trimmed), "wwwroot", StringComparison.OrdinalIgnoreCase))
+        {
+            string parent = Directory.GetParent(trimmed)?.FullName ?? AppContext.BaseDirectory;
+            root = Path.Combine(parent, "data");
+        }
+
+        return Path.Combine(root, "order-proofs");
+    }
+
     private async Task<string?> TryCaptureOrderProofJpegAsync(string serial, string orderSn, CancellationToken ct)
     {
         try
@@ -373,17 +389,17 @@ public sealed partial class OrderCaptureCoordinator : IHostedService
             if (jpgBytes is not { Length: > 0 })
                 return null;
 
-            string? webRoot = _webRootPath;
-            if (string.IsNullOrWhiteSpace(webRoot))
-                webRoot = Path.Combine(AppContext.BaseDirectory, "wwwroot");
-
-            string dir = Path.Combine(webRoot, "order-proofs");
+            string dir = ResolveOrderProofsDirectory(_webRootPath);
             Directory.CreateDirectory(dir);
 
-            string safeFile = $"{orderSn}.jpg";
+            string safeOrder = Path.GetFileName(orderSn.Trim());
+            if (string.IsNullOrWhiteSpace(safeOrder) || safeOrder.Contains("..", StringComparison.Ordinal))
+                return null;
+
+            string safeFile = $"{safeOrder}.jpg";
             string fullPath = Path.Combine(dir, safeFile);
             await File.WriteAllBytesAsync(fullPath, jpgBytes, ct);
-            return $"/order-proofs/{safeFile}";
+            return $"/api/orders/proof/{safeFile}";
         }
         catch (Exception ex)
         {

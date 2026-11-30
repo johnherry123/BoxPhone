@@ -1,18 +1,21 @@
 @echo off
 chcp 65001 >nul
 if not exist "%~dp0tools\scrcpy-server.jar" (
-    echo [WARN] Thieu tools\scrcpy-server.jar - Dang tai tu ban phat hanh...
-    if not exist "%~dp0tools" mkdir "%~dp0tools"
-    powershell -NoProfile -Command "Invoke-WebRequest -Uri 'https://github.com/Genymobile/scrcpy/releases/download/v2.7/scrcpy-server-v2.7' -OutFile '%~dp0tools\scrcpy-server.jar'"
+    echo [ERROR] Thieu tools\scrcpy-server.jar ^(ban scrcpy 5.0.1 da patch scrdsp^)!
+    echo Vui long copy dung file scrcpy-server.jar vao thu muc tools\ truoc khi khoi dong.
+    pause
+    exit /b 1
 )
 title BoxPhone Studio Server (http://localhost:5215)
 cd /d "%~dp0src\BoxPhone.Server"
-set ASPNETCORE_ENVIRONMENT=Development
+if not defined ASPNETCORE_ENVIRONMENT set ASPNETCORE_ENVIRONMENT=Development
 set ASPNETCORE_URLS=http://localhost:5215;http://localhost:5000;http://127.0.0.1:5216
 set SERVER_EXE=%~dp0src\BoxPhone.Server\bin\Release\net10.0\BoxPhone.Server.exe
 
 echo [1/3] Dang dong phien BoxPhone.Server cu (neu dang chay ngam) de tranh xung dot cong 5215/10801...
-taskkill /F /IM BoxPhone.Server.exe >nul 2>&1
+taskkill /IM BoxPhone.Server.exe >nul 2>&1
+timeout /t 2 /nobreak >nul
+tasklist /FI "IMAGENAME eq BoxPhone.Server.exe" 2>nul | find /I "BoxPhone.Server.exe" >nul && taskkill /F /IM BoxPhone.Server.exe >nul 2>&1
 timeout /t 1 /nobreak >nul
 
 where dotnet >nul 2>&1
@@ -45,10 +48,10 @@ for /f "delims=" %%A in ('dir /b /s "%LOCALAPPDATA%\Microsoft\WinGet\Packages\ad
 
 echo ===============================================================
 echo   BoxPhone Studio Server dang chay tai: http://localhost:5215
-echo   Che do: Development (USB Fake IP 1-1 + HardKillSwitch)
+echo   Che do: %ASPNETCORE_ENVIRONMENT%
 echo ===============================================================
 start "" "http://localhost:5215"
 :loop
-"%SERVER_EXE%" --environment Development --contentRoot "%~dp0src\BoxPhone.Server"
+"%SERVER_EXE%" --environment %ASPNETCORE_ENVIRONMENT% --contentRoot "%~dp0src\BoxPhone.Server"
 timeout /t 2 >nul
 goto loop

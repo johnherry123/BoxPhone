@@ -13,25 +13,33 @@ public static class PipelineExtensions
         app.UseSerilogRequestLogging();
         app.UseCors();
 
-        // ── Hard OS-Port Isolation Gate for Public Customer Gateway (127.0.0.1:5216) ──
-        // The public SSH reverse tunnel ONLY forwards to port 5216. Any attempt by an external
-        // visitor to access Admin Studio (/index.html, /api/devices, /api/proxies, /api/shares, etc.)
-        // on port 5216 is blocked right here before static files or API routing!
+        // Defensive browser security headers + block unauthenticated static access to /order-proofs/
         app.Use(async (ctx, next) =>
         {
+            ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
+            ctx.Response.Headers["X-Frame-Options"]        = "SAMEORIGIN";
+            ctx.Response.Headers["Referrer-Policy"]        = "no-referrer";
+
+            string path = ctx.Request.Path.Value ?? string.Empty;
+            if (path.StartsWith("/order-proofs/", StringComparison.OrdinalIgnoreCase))
+            {
+                ctx.Response.StatusCode = 403;
+                ctx.Response.ContentType = "text/plain; charset=utf-8";
+                await ctx.Response.WriteAsync("Order proof images require authenticated API access.");
+                return;
+            }
+
             if (ctx.Connection.LocalPort == 5216)
             {
-                string p = ctx.Request.Path.Value ?? string.Empty;
                 bool allowed =
-                    p.StartsWith("/s/", StringComparison.OrdinalIgnoreCase) ||
-                    p.StartsWith("/api/customer/", StringComparison.OrdinalIgnoreCase) ||
-                    p.StartsWith("/ws/customer/", StringComparison.OrdinalIgnoreCase) ||
-                    p.StartsWith("/t3/", StringComparison.OrdinalIgnoreCase) ||
-                    p.StartsWith("/api/t3/", StringComparison.OrdinalIgnoreCase) ||
-                    p.StartsWith("/order-proofs/", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(p, "/js/h264-player.js", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(p, "/watch.html", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(p, "/reconcile.html", StringComparison.OrdinalIgnoreCase);
+                    path.StartsWith("/s/", StringComparison.OrdinalIgnoreCase) ||
+                    path.StartsWith("/api/customer/", StringComparison.OrdinalIgnoreCase) ||
+                    path.StartsWith("/ws/customer/", StringComparison.OrdinalIgnoreCase) ||
+                    path.StartsWith("/t3/", StringComparison.OrdinalIgnoreCase) ||
+                    path.StartsWith("/api/t3/", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(path, "/js/h264-player.js", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(path, "/watch.html", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(path, "/reconcile.html", StringComparison.OrdinalIgnoreCase);
 
                 if (!allowed)
                 {

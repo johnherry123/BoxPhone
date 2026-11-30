@@ -70,13 +70,28 @@ public static class CoreServiceExtensions
             sp.GetRequiredService<DeviceActorSupervisor>(),
             sp.GetRequiredService<ILogger<OrderCaptureCoordinator>>(),
             sp.GetService<ITelemetryPublisher>(),
-            builder.Environment.WebRootPath));
+            Path.Combine(builder.Environment.ContentRootPath, "data")));
         builder.Services.AddHostedService(sp => sp.GetRequiredService<OrderCaptureCoordinator>());
         builder.Services.AddSingleton<OrderTrackingBackgroundService>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<OrderTrackingBackgroundService>());
 
-        builder.Services.AddCors(opt =>
-            opt.AddDefaultPolicy(p => p.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod()));
+        string[]? configuredOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>();
+        builder.Services.AddCors(opt => opt.AddDefaultPolicy(p =>
+        {
+            if (configuredOrigins is { Length: > 0 })
+            {
+                p.WithOrigins(configuredOrigins).AllowAnyHeader().AllowAnyMethod();
+            }
+            else
+            {
+                p.SetIsOriginAllowed(origin =>
+                {
+                    if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri)) return false;
+                    return string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase)
+                        || (System.Net.IPAddress.TryParse(uri.Host, out var ip) && System.Net.IPAddress.IsLoopback(ip));
+                }).AllowAnyHeader().AllowAnyMethod();
+            }
+        }));
         builder.Services.AddHealthChecks();
 
         return builder;
