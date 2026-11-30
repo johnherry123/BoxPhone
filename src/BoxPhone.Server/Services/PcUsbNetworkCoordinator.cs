@@ -12,10 +12,8 @@ using System.Collections.Concurrent;
 using Microsoft.EntityFrameworkCore;
 using BoxPhone.Networking.KillSwitch;
 using BoxPhone.Networking.Upstream;
-using BoxPhone.Runtime.Actors;
 using BoxPhone.Server.Persistence;
 using BoxPhone.Server.Persistence.Entities;
-using BoxPhone.Shared.Abstractions;
 using BoxPhone.Transport.Adb;
 using BoxPhone.Transport.Bootstrapping;
 
@@ -43,7 +41,6 @@ public sealed class PcUsbNetworkCoordinator
     private readonly bool                             _allowUnrootedVpnFallback;
     private readonly IUpstreamProxyFactory            _proxyFactory;
 
-    /// <summary>Config <c>BoxPhone:KeepUnderlyingNetwork</c> — keep WiFi/OTG-LAN alive so Play Store sees a NOT_VPN network.</summary>
     public bool KeepUnderlyingNetwork { get; }
 
     private readonly Func<string, string, CancellationToken, ValueTask<string>>? _shellExecutorOverride;

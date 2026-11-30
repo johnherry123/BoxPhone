@@ -17,9 +17,6 @@
 //
 // Placeholders {{serial}} and {{var}} (from "vars") are substituted in text fields.
 // ===========================================================================
-using System;
-using System.Collections.Generic;
-using System.Linq;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 

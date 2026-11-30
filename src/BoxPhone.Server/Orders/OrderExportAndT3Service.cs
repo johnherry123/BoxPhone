@@ -14,8 +14,6 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using ClosedXML.Excel;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection;
 using BoxPhone.Server.Persistence;
 using BoxPhone.Server.Persistence.Entities;
 

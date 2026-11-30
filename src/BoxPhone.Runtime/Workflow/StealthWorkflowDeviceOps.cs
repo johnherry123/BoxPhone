@@ -4,14 +4,6 @@
 // touch, swipe, key and Unicode text input through scrcpy + HumanizerEngine,
 // NEVER calling `adb shell input tap/swipe/text`.
 // ===========================================================================
-using System;
-using System.Collections.Generic;
-using System.Drawing;
-using System.Threading;
-using System.Threading.Tasks;
-using BoxPhone.Shared.Abstractions;
-using BoxPhone.Shared.Models;
-
 namespace BoxPhone.Runtime.Workflow;
 
 /// <summary>

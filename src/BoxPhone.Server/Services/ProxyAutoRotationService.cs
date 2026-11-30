@@ -2,10 +2,8 @@
 // BoxPhone.Server.Services — ProxyAutoRotationService
 // ===========================================================================
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Hosting;
 using BoxPhone.Networking.KillSwitch;
 using BoxPhone.Server.Persistence;
-using BoxPhone.Shared.Models;
 
 namespace BoxPhone.Server.Services;
 

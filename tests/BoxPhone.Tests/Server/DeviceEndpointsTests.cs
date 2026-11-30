@@ -3,8 +3,6 @@
 // Uses WebApplicationFactory to test ASP.NET Core Minimal API endpoints
 // ===========================================================================
 using Microsoft.AspNetCore.Mvc.Testing;
-using Microsoft.Extensions.DependencyInjection;
-using BoxPhone.Runtime.Actors;
 using BoxPhone.Tests.Helpers;
 
 namespace BoxPhone.Tests.Server;

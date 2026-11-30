@@ -4,9 +4,7 @@
 // ===========================================================================
 using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
-using BoxPhone.Shared.Abstractions;
 using BoxPhone.Transport.Adb;
-using Microsoft.Extensions.Logging;
 
 namespace BoxPhone.Transport.Bootstrapping;
 

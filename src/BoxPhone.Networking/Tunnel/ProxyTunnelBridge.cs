@@ -16,9 +16,6 @@
 //
 // Thread model: one accept loop Task; N handler Tasks (one per connection).
 // ===========================================================================
-using System.Collections.Concurrent;
-using System.Net.Http;
-using System.Net.Security;
 using BoxPhone.Networking.KillSwitch;
 using BoxPhone.Networking.Upstream;
 

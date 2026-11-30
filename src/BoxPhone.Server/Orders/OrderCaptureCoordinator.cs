@@ -13,12 +13,8 @@
 // ===========================================================================
 using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
-using BoxPhone.Runtime.Vision;
 using BoxPhone.Server.Hubs;
 using BoxPhone.Server.Persistence;
 using BoxPhone.Server.Persistence.Entities;

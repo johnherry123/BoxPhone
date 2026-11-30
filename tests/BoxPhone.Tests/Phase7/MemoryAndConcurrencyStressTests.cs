@@ -7,7 +7,6 @@
 // Class name MemoryAndConcurrencyStressTests is distinct from all existing
 // test classes.
 // ===========================================================================
-using System.Diagnostics;
 using BoxPhone.Runtime.Humanizer;
 
 namespace BoxPhone.Tests.Phase7;

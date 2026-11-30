@@ -10,7 +10,6 @@
 //      verified by reading back with XLWorkbook + T3 HMAC-SHA256 webhook sync.
 // ===========================================================================
 using System.Buffers.Binary;
-using System.Net.Http;
 using ClosedXML.Excel;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;

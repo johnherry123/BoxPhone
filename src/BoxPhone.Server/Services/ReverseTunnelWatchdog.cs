@@ -14,7 +14,6 @@
 // ===========================================================================
 using System.Collections.Concurrent;
 using BoxPhone.Networking.KillSwitch;
-using BoxPhone.Shared.Models;
 using BoxPhone.Transport.Bootstrapping;
 using BoxPhone.Transport.Port;
 

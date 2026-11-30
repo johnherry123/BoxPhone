@@ -28,14 +28,11 @@ using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using BoxPhone.Networking.KillSwitch;
 using BoxPhone.Networking.Upstream;
-using BoxPhone.Runtime.Actors;
-using BoxPhone.Runtime.Vision;
 using BoxPhone.Server.Hubs;
 using BoxPhone.Server.Orders;
 using BoxPhone.Server.Persistence;
 using BoxPhone.Server.Persistence.Entities;
 using BoxPhone.Server.Services;
-using BoxPhone.Shared.Abstractions;
 
 namespace BoxPhone.Server.SessionReset;
 
@@ -268,9 +265,6 @@ public sealed partial class DeviceSessionResetOrchestrator
     private readonly int                                     _appLaunchVerifyDelayMs;
     private readonly Func<CancellationToken, Task<string>>?  _pcWanIpOverride;
     private readonly Action<int, KillSwitchState>?           _stepInvariantObserver;
-
-    private readonly ConcurrentDictionary<string, SemaphoreSlim> _deviceGates
-        = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly ConcurrentDictionary<string, SessionResetProgressDto> _latestProgress
         = new(StringComparer.OrdinalIgnoreCase);

@@ -5,7 +5,6 @@
 // only their SHA-256 fingerprints are kept here.
 // ===========================================================================
 using System.Security.Cryptography;
-using System.Text;
 
 namespace BoxPhone.Server.Auth;
 

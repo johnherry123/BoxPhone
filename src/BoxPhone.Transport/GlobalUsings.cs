@@ -6,7 +6,6 @@ global using System.Buffers;
 global using System.Buffers.Binary;
 global using System.Collections.Generic;
 global using System.IO;
-global using System.IO.Pipelines;
 global using System.Net;
 global using System.Net.Sockets;
 global using System.Runtime.CompilerServices;

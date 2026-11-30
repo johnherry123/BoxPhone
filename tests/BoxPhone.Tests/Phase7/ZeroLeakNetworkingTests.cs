@@ -12,9 +12,7 @@ using BoxPhone.Networking.KillSwitch;
 using BoxPhone.Networking.IpVerification;
 using BoxPhone.Networking.Tunnel;
 using BoxPhone.Networking.Upstream;
-using BoxPhone.Runtime.Actors;
 using BoxPhone.Server.Services;
-using BoxPhone.Shared.Abstractions;
 using BoxPhone.Tests.Helpers;
 using BoxPhone.Transport.Bootstrapping;
 

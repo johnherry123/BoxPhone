@@ -5,8 +5,6 @@ using BoxPhone.Runtime.Actors;
 using BoxPhone.Runtime.Humanizer;
 using BoxPhone.Runtime.Vision;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Logging;
 
 namespace BoxPhone.Runtime;
 

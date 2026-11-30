@@ -11,7 +11,6 @@
 using BoxPhone.Networking.KillSwitch;
 using BoxPhone.Networking.IpVerification;
 using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Logging;
 
 namespace BoxPhone.Runtime.Actors;
 

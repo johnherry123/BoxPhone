@@ -1,7 +1,6 @@
 // ===========================================================================
 // BoxPhone.Tests.Workflow — DeviceActor ⇄ WorkflowRunner integration
 // ===========================================================================
-using BoxPhone.Runtime.Actors;
 using BoxPhone.Runtime.Workflow;
 using BoxPhone.Tests.Helpers;
 

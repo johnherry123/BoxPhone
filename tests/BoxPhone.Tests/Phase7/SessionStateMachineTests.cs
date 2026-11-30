@@ -9,7 +9,6 @@
 // Class name SessionRotationOrderTests is distinct from existing
 // DeviceLifecycleStateMachineTests (Runtime/StateMachineTests.cs).
 // ===========================================================================
-using BoxPhone.Runtime.Actors;
 using BoxPhone.Tests.Helpers;
 
 namespace BoxPhone.Tests.Phase7;

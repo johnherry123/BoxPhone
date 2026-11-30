@@ -1,8 +1,6 @@
 // ===========================================================================
 // BoxPhone.Tests.Networking — ASN Validator & IP Rotation Tests
 // ===========================================================================
-using BoxPhone.Networking.IpVerification;
-
 namespace BoxPhone.Tests.Networking;
 
 public sealed class AsnValidatorTests

@@ -44,9 +44,6 @@ public sealed class ScrcpyControlSocket : IDisposable
     private const int MotionActionUp          = 1;
     private const int MotionActionMove        = 2;
 
-    // Button mask: primary touch
-    private const int ButtonPrimary = 1;
-
     // UHID device IDs: VID=0x0000, PID=0x0000, name="qwerty2" matches /system/usr/idc/qwerty2.idc
     // which exists on every stock Android ROM and forces `touch.deviceType = touchScreen` (mode - direct)
     // and `keyboard.builtIn = 1` (built-in internal keyboard, zero FLAG_IS_GENERATED_EVENT)!
@@ -683,9 +680,6 @@ public sealed class ScrcpyControlSocket : IDisposable
         b[o]   = (byte)(v >> 24); b[o+1] = (byte)(v >> 16);
         b[o+2] = (byte)(v >>  8); b[o+3] = (byte)v;
     }
-
-    private static void WriteUInt32Be(byte[] b, int o, uint v)
-        => WriteInt32Be(b, o, (int)v);
 
     private static void WriteUInt16Be(byte[] b, int o, ushort v)
     {

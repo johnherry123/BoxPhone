@@ -11,7 +11,6 @@
 // Alert subscription: thêm/xóa handler thread-safe qua Interlocked flag.
 // ===========================================================================
 using Microsoft.AspNetCore.SignalR;
-using Microsoft.Extensions.Hosting;
 using BoxPhone.Server.Hubs;
 
 namespace BoxPhone.Server.Services;

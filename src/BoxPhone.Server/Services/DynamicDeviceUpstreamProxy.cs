@@ -6,7 +6,6 @@ using System.Net.Sockets;
 using Microsoft.EntityFrameworkCore;
 using BoxPhone.Networking.Upstream;
 using BoxPhone.Server.Persistence;
-using BoxPhone.Shared.Abstractions;
 
 namespace BoxPhone.Server.Services;
 

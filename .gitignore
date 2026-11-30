@@ -43,3 +43,5 @@ src/BoxPhone.Server/wwwroot/order-proofs/
 # Publish / IDE
 publish/
 .idea/
+
+tools/gnirehtet/

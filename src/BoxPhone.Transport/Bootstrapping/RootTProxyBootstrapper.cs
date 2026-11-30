@@ -17,9 +17,7 @@
 //     Shopee / TikTok QUIC (HTTP/3) immediately falls back to TCP TLS 443
 //     with zero UDP leakage.
 // ===========================================================================
-using BoxPhone.Shared.Abstractions;
 using BoxPhone.Transport.Adb;
-using Microsoft.Extensions.Logging;
 
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("BoxPhone.Tests")]
 
