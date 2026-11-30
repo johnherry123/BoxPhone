@@ -325,7 +325,7 @@ public static class ShareEndpoints
             {
                 byte[] png = await adb.ExecBinaryCommandAsync(serial, "screencap -p", ct);
                 if (png.Length < 8) return Results.NoContent();
-                byte[]? compactJpg = BoxPhone.Runtime.Vision.H264FrameDecoder.ConvertPngToJpeg(png, quality: 75);
+                byte[]? compactJpg = BoxPhone.Vision.H264FrameDecoder.ConvertPngToJpeg(png, quality: 75);
                 return compactJpg is { Length: > 0 }
                     ? Results.File(compactJpg, "image/jpeg")
                     : Results.File(png, "image/png");

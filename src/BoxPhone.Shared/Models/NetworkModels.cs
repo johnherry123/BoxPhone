@@ -29,3 +29,10 @@ public enum KillReason
 
 /// <summary>Trạng thái Kill-Switch.</summary>
 public enum KillSwitchState { Active, Released }
+
+/// <summary>Result of the full IP audit (verification + retries) after a rotation.</summary>
+public sealed record IpAuditOutcome(
+    bool             ShouldRelease,
+    IpRotationResult FinalResult,
+    int              AttemptsTaken
+);

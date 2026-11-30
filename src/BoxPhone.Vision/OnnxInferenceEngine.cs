@@ -1,8 +1,8 @@
 // ===========================================================================
-// BoxPhone.Runtime.Vision — ONNX Inference Engine (Stub Implementation)
+// BoxPhone.Vision — ONNX Inference Engine (Stub Implementation)
 // Real implementation loads YOLOv8/MobileNet ONNX via Microsoft.ML.OnnxRuntime
 // ===========================================================================
-namespace BoxPhone.Runtime.Vision;
+namespace BoxPhone.Vision;
 
 /// <summary>
 /// Stub ONNX inference engine implementing IVisionEngine.

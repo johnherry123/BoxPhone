@@ -1,5 +1,5 @@
 // ===========================================================================
-// BoxPhone.Runtime.Vision — YoloOnnxVisionEngine
+// BoxPhone.Vision — YoloOnnxVisionEngine
 //
 // Production YOLO v8n / v8s ONNX inference engine với:
 //   • DML (DirectML GPU) → CPU fallback.
@@ -14,7 +14,7 @@ using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 using OpenCvSharp;
 
-namespace BoxPhone.Runtime.Vision;
+namespace BoxPhone.Vision;
 
 // =============================================================================
 // Detection record

@@ -21,6 +21,7 @@ public static class CoreServiceExtensions
         builder.Services.AddSingleton<HardKillSwitch>();
         builder.Services.AddSingleton<IKillSwitch>(sp => sp.GetRequiredService<HardKillSwitch>());
         builder.Services.AddSingleton<IpAuditorService>();
+        builder.Services.AddSingleton<IIpAuditor>(sp => sp.GetRequiredService<IpAuditorService>());
         builder.Services.AddSingleton<PcUsbNetworkCoordinator>();
 
         // Use real USB ADB + scrcpy hardware factories in live server runs;

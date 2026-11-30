@@ -1,7 +1,6 @@
 // ===========================================================================
 // BoxPhone.Runtime.Actors — Device Actor (Channel-based, isolated per device)
 // ===========================================================================
-using BoxPhone.Networking.IpVerification;
 using BoxPhone.Runtime.CircuitBreaker;
 using BoxPhone.Runtime.StateMachine;
 using BoxPhone.Runtime.Humanizer;
@@ -26,7 +25,7 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
     private readonly DeviceCircuitBreaker            _circuitBreaker;
 
     // Optional: IpAuditorService — null means skip audit step (backward-compat with tests)
-    private readonly IpAuditorService?               _auditor;
+    private readonly IIpAuditor?                     _auditor;
 
     private readonly Channel<ActorMessage>           _mailbox;
     private readonly BehaviorSubject<DeviceLifecycleState> _stateSubject;
@@ -75,7 +74,7 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
     }
 
     /// <summary>
-    /// Full constructor — 7 params including optional IpAuditorService.
+    /// Full constructor — 7 params including optional IIpAuditor.
     /// Used by DeviceFleetManager in production.
     /// </summary>
     public DeviceActor(
@@ -85,7 +84,7 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
         IVideoFrameSource     videoSource,
         IUpstreamProxy        proxy,
         IKillSwitch           killSwitch,
-        IpAuditorService?     auditor)
+        IIpAuditor?           auditor)
     {
         _log         = log;
         Descriptor   = descriptor;

@@ -15,7 +15,7 @@ global using Microsoft.Extensions.Logging;
 global using BoxPhone.Shared.Abstractions;
 global using BoxPhone.Shared.Models;
 global using BoxPhone.Runtime.Actors;
-global using BoxPhone.Runtime.Vision;
+global using BoxPhone.Vision;
 global using BoxPhone.Runtime.Humanizer;
 
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("BoxPhone.Tests")]

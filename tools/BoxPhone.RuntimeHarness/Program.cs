@@ -12,7 +12,7 @@
 // ===========================================================================
 using BoxPhone.Runtime.Actors;
 using BoxPhone.Runtime.Humanizer;
-using BoxPhone.Runtime.Vision;
+using BoxPhone.Vision;
 using BoxPhone.Networking.IpVerification;
 using BoxPhone.Shared.Abstractions;
 using BoxPhone.Shared.Models;

@@ -8,18 +8,13 @@
     <Optimize>true</Optimize>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="FFmpeg.AutoGen" Version="7.1.1" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.0" />
     <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.0" />
     <PackageReference Include="Stateless" Version="5.16.0" />
-    <PackageReference Include="OpenCvSharp4" Version="4.10.0.20241107" />
-    <PackageReference Include="OpenCvSharp4.runtime.win" Version="4.10.0.20241107" />
-    <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.21.0" />
     <PackageReference Include="System.Reactive" Version="6.0.1" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\BoxPhone.Shared\BoxPhone.Shared.csproj" />
-    <ProjectReference Include="..\BoxPhone.Networking\BoxPhone.Networking.csproj" />
   </ItemGroup>
 </Project>

@@ -1,7 +1,7 @@
 // ===========================================================================
 // BoxPhone.Tests.Hardening — secrets guard, reverse tunnel health, FFmpeg loading
 // ===========================================================================
-using BoxPhone.Runtime.Vision;
+using BoxPhone.Vision;
 using BoxPhone.Server.Auth;
 using BoxPhone.Server.Services;
 using BoxPhone.Server.SessionReset;

@@ -14,19 +14,10 @@
 namespace BoxPhone.Networking.IpVerification;
 
 /// <summary>
-/// Kết quả kiểm định IP hoàn chỉnh sau khi xoay.
-/// </summary>
-public sealed record IpAuditOutcome(
-    bool            ShouldRelease,
-    IpRotationResult FinalResult,
-    int             AttemptsTaken
-);
-
-/// <summary>
 /// Orchestrator retry cho quá trình xác thực IP sau xoay.
 /// Inject vào DI container như Singleton.
 /// </summary>
-public sealed class IpAuditorService
+public sealed class IpAuditorService : IIpAuditor
 {
     private readonly ILogger<IpAuditorService> _log;
     private readonly AsnValidator              _asnValidator;

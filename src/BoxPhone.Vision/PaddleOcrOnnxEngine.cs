@@ -1,5 +1,5 @@
 // ===========================================================================
-// BoxPhone.Runtime.Vision — PaddleOcrOnnxEngine
+// BoxPhone.Vision — PaddleOcrOnnxEngine
 // Lightweight ONNX OCR recognizer (PaddleOCR SVTR/CRNN recognition model)
 // complementary to YoloOnnxVisionEngine for reading dynamic Shopee text:
 //   • Product variant labels (color/size)
@@ -11,7 +11,7 @@ using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 using OpenCvSharp;
 
-namespace BoxPhone.Runtime.Vision;
+namespace BoxPhone.Vision;
 
 public sealed record OcrRegionResult(Rect Region, string Text, float MeanConfidence);
 

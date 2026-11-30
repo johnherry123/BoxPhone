@@ -8,8 +8,6 @@
 //
 // DeviceFleetManager là IHostedService → đăng ký vào DI để chạy background.
 // ===========================================================================
-using BoxPhone.Networking.KillSwitch;
-using BoxPhone.Networking.IpVerification;
 using Microsoft.Extensions.Hosting;
 
 namespace BoxPhone.Runtime.Actors;
@@ -23,8 +21,8 @@ public sealed class DeviceFleetManager : IHostedService, IAsyncDisposable
     private readonly ILoggerFactory                 _loggerFactory;
     private readonly IDeviceTransportFactory        _transportFactory;
     private readonly IUpstreamProxyFactory          _proxyFactory;
-    private readonly HardKillSwitch                 _killSwitch;
-    private readonly IpAuditorService               _auditor;
+    private readonly IKillSwitch                    _killSwitch;
+    private readonly IIpAuditor                     _auditor;
     private readonly DeviceActorSupervisor          _supervisor;
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DeviceActor>
@@ -45,8 +43,8 @@ public sealed class DeviceFleetManager : IHostedService, IAsyncDisposable
         ILoggerFactory               loggerFactory,
         IDeviceTransportFactory      transportFactory,
         IUpstreamProxyFactory        proxyFactory,
-        HardKillSwitch               killSwitch,
-        IpAuditorService             auditor,
+        IKillSwitch                  killSwitch,
+        IIpAuditor                   auditor,
         DeviceActorSupervisor        supervisor,
         BoxPhone.Runtime.Workflow.IWorkflowRunner? workflowRunner = null)
     {

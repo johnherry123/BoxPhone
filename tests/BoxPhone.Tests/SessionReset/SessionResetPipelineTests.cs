@@ -18,7 +18,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OpenCvSharp;
 using BoxPhone.Networking.KillSwitch;
-using BoxPhone.Runtime.Vision;
+using BoxPhone.Vision;
 using BoxPhone.Server.Persistence;
 using BoxPhone.Server.Persistence.Entities;
 using BoxPhone.Server.Services;

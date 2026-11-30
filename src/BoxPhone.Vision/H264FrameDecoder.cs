@@ -1,5 +1,5 @@
 // ===========================================================================
-// BoxPhone.Runtime.Vision — H264FrameDecoder
+// BoxPhone.Vision — H264FrameDecoder
 //
 // Giải mã luồng NAL H.264 từ ScrcpySession sang OpenCvSharp.Mat sử dụng
 // FFmpeg.AutoGen (avcodec + swscale).
@@ -22,7 +22,7 @@
 using FFmpeg.AutoGen;
 using OpenCvSharp;
 
-namespace BoxPhone.Runtime.Vision;
+namespace BoxPhone.Vision;
 
 public enum VideoDecodePolicy
 {
