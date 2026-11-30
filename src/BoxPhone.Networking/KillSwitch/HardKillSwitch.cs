@@ -21,9 +21,9 @@ public sealed class HardKillSwitch : IKillSwitch
     private readonly ILogger<HardKillSwitch> _log;
 
     // Per-device socket bag
-    private readonly ConcurrentDictionary<string, DeviceSocketBag>  _bags   = new();
+    private readonly ConcurrentDictionary<string, DeviceSocketBag>  _bags   = new(StringComparer.OrdinalIgnoreCase);
     // Per-device state  (default: Active = locked)
-    private readonly ConcurrentDictionary<string, KillSwitchState>  _states = new();
+    private readonly ConcurrentDictionary<string, KillSwitchState>  _states = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Aggregate state — use <see cref="GetState(string)"/> per device.</summary>
     public KillSwitchState State => KillSwitchState.Active; // conservative fallback
@@ -38,32 +38,32 @@ public sealed class HardKillSwitch : IKillSwitch
 
     /// <summary>
     /// Ensures the device has an entry in the registry (state = Active by default).
-    /// Call this during device onboarding before any sockets are created.
+    /// Never overrides an already-Released state on an existing device.
     /// </summary>
     public void EnsureDeviceRegistered(string deviceSerial)
     {
-        _bags.GetOrAdd(deviceSerial, _ => new DeviceSocketBag());
-        _states.TryAdd(deviceSerial, KillSwitchState.Active);
-        _log.LogDebug("[{S}] Kill-Switch device entry ensured (default=Active).", deviceSerial);
+        bool added = _states.TryAdd(deviceSerial, KillSwitchState.Active);
+        bool isActive = GetState(deviceSerial) == KillSwitchState.Active;
+        var bag = _bags.GetOrAdd(deviceSerial, _ => new DeviceSocketBag(isActive));
+        if (added)
+            bag.SetActive(true);
+        _log.LogDebug("[{S}] Kill-Switch device entry ensured (state={State}).", deviceSerial, isActive ? "Active" : "Released");
     }
 
     /// <summary>
     /// Engages the Kill-Switch for a device:
-    /// 1. Atomically marks state = Active.
+    /// 1. Atomically marks state = Active inside the socket bag lock.
     /// 2. Calls Socket.Close(0) on every registered socket → kernel sends TCP RST.
     /// Total time ≈ N × 2 µs (RST is non-blocking).
     /// </summary>
     public void Engage(string deviceSerial, KillReason reason)
     {
-        // Atomic write first — new connections are rejected from this nanosecond on
+        // Atomic write + bag lock — new connections are rejected from this nanosecond on
         _states[deviceSerial] = KillSwitchState.Active;
+        var bag = _bags.GetOrAdd(deviceSerial, _ => new DeviceSocketBag());
+        int closed = bag.EngageAndCloseAll();
 
-        _log.LogWarning("[{S}] Kill-Switch ENGAGED (reason={R}).", deviceSerial, reason);
-
-        if (!_bags.TryGetValue(deviceSerial, out var bag)) return;
-
-        int closed = bag.CloseAll();
-        _log.LogInformation("[{S}] Kill-Switch force-closed {N} socket(s).", deviceSerial, closed);
+        _log.LogWarning("[{S}] Kill-Switch ENGAGED (reason={R}, closed={N}).", deviceSerial, reason, closed);
     }
 
     /// <summary>
@@ -72,29 +72,35 @@ public sealed class HardKillSwitch : IKillSwitch
     /// </summary>
     public void Release(string deviceSerial)
     {
+        var bag = _bags.GetOrAdd(deviceSerial, _ => new DeviceSocketBag());
+        bag.SetActive(false);
         _states[deviceSerial] = KillSwitchState.Released;
         _log.LogInformation("[{S}] Kill-Switch RELEASED — network open.", deviceSerial);
     }
 
     /// <summary>
-    /// Registers a socket with the Kill-Switch.
+    /// Registers a socket with the Kill-Switch atomically against <see cref="Engage"/>.
     /// If the switch is currently Active, the socket is immediately closed (RST)
-    /// and NOT added to the bag — the caller should check the return value.
+    /// and NOT kept in the bag.
     /// </summary>
     public void Register(string deviceSerial, Socket socket)
+        => TryRegister(deviceSerial, socket);
+
+    /// <summary>
+    /// Atomically registers a socket when Released; closes it immediately and returns false when Active.
+    /// </summary>
+    public bool TryRegister(string deviceSerial, Socket socket)
     {
-        // Ensure bag exists (may be called before EnsureDeviceRegistered)
-        var bag = _bags.GetOrAdd(deviceSerial, _ => new DeviceSocketBag());
-
-        // Add to bag BEFORE checking state to eliminate TOCTOU race against Engage()
-        bag.Add(socket);
-
-        if (GetState(deviceSerial) == KillSwitchState.Active)
+        // Ensure state defaults cleanly even if called before EnsureDeviceRegistered
+        bool defaultActive = GetState(deviceSerial) == KillSwitchState.Active;
+        var bag = _bags.GetOrAdd(deviceSerial, _ => new DeviceSocketBag(defaultActive));
+        if (!bag.TryAddIfReleased(socket, GetState(deviceSerial) == KillSwitchState.Active))
         {
-            bag.Remove(socket);
             try { socket.Close(0); } catch { }
             _log.LogDebug("[{S}] Kill-Switch active: rejected new socket.", deviceSerial);
+            return false;
         }
+        return true;
     }
 
     /// <summary>Removes a socket from the registry when it closes normally.</summary>
@@ -132,59 +138,74 @@ public sealed class HardKillSwitch : IKillSwitch
         iptables -t filter -A BP_KS_FILTER -o {{physicalIface}} -p udp ! -d 127.0.0.1/32 -j REJECT --reject-with icmp-port-unreachable
         while iptables -t filter -D OUTPUT -j BP_KS_FILTER 2>/dev/null; do :; done
         iptables -t filter -I OUTPUT 1 -j BP_KS_FILTER
+        ip6tables -t filter -N BP_KS_V6 2>/dev/null || ip6tables -t filter -F BP_KS_V6 2>/dev/null || true
+        ip6tables -t filter -A BP_KS_V6 -o lo -j ACCEPT 2>/dev/null || true
+        ip6tables -t filter -A BP_KS_V6 ! -o lo -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || ip6tables -t filter -A BP_KS_V6 ! -o lo -j DROP 2>/dev/null || true
+        while ip6tables -t filter -D OUTPUT -j BP_KS_V6 2>/dev/null; do :; done
+        ip6tables -t filter -I OUTPUT 1 -j BP_KS_V6 2>/dev/null || true
         '
         """).Replace("\r\n", "\n", StringComparison.Ordinal);
 }
 
 // =============================================================================
-// DeviceSocketBag — thread-safe registry of open sockets for one device
+// DeviceSocketBag — lock-protected atomic O(1) socket registry for one device
 // =============================================================================
 
-/// <summary>
-/// Lock-free socket registry using a monotonically incrementing int key.
-/// CloseAll() is O(n) but n is typically &lt;100 and executes in microseconds.
-/// </summary>
 internal sealed class DeviceSocketBag
 {
-    // Key = monotonic int assigned at registration; value = socket reference
-    private readonly ConcurrentDictionary<int, Socket> _sockets = new();
-    private int _nextId;
+    private readonly Lock _lock = new();
+    private readonly HashSet<Socket> _sockets = new(ReferenceEqualityComparer.Instance);
+    private bool _isActive;
 
-    public int Count => _sockets.Count;
+    public DeviceSocketBag(bool initialActive = true) => _isActive = initialActive;
 
-    public void Add(Socket socket)
+    public int Count
     {
-        int id = Interlocked.Increment(ref _nextId);
-        _sockets.TryAdd(id, socket);
+        get { lock (_lock) return _sockets.Count; }
+    }
+
+    public void SetActive(bool active)
+    {
+        lock (_lock) _isActive = active;
+    }
+
+    public bool TryAddIfReleased(Socket socket, bool mapStateActive)
+    {
+        lock (_lock)
+        {
+            if (_isActive || mapStateActive)
+                return false;
+            _sockets.Add(socket);
+            return true;
+        }
     }
 
     public void Remove(Socket socket)
     {
-        // O(n) but bags are small and Remove is not in the hot path
-        foreach (var kv in _sockets)
-        {
-            if (!ReferenceEquals(kv.Value, socket)) continue;
-            _sockets.TryRemove(kv.Key, out _);
-            return;
-        }
+        lock (_lock) _sockets.Remove(socket);
     }
 
     /// <summary>
-    /// Closes all sockets with RST (linger=0) — does NOT drain send buffers.
-    /// Non-blocking: kernel handles RST injection asynchronously.
+    /// Atomically marks the bag Active and closes all registered sockets with RST (linger=0).
     /// Returns the number of sockets closed.
     /// </summary>
-    public int CloseAll()
+    public int EngageAndCloseAll()
     {
-        int count = 0;
-        // Snapshot the keys first to avoid mutation-during-iteration
-        foreach (var kv in _sockets.ToArray())
+        Socket[] snapshot;
+        lock (_lock)
         {
-            _sockets.TryRemove(kv.Key, out _);
+            _isActive = true;
+            if (_sockets.Count == 0) return 0;
+            snapshot = _sockets.ToArray();
+            _sockets.Clear();
+        }
+
+        int count = 0;
+        foreach (var socket in snapshot)
+        {
             try
             {
-                // LingerState{Enabled=true, Seconds=0} → kernel drops send buffer and sends RST
-                kv.Value.Close(0);
+                socket.Close(0);
                 count++;
             }
             catch { /* already closed or disposed — expected */ }

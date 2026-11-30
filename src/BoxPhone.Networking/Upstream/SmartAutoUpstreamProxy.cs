@@ -24,8 +24,17 @@ public sealed class SmartAutoUpstreamProxy : IUpstreamProxy, IAsyncDisposable
 
     public async ValueTask<Socket> ConnectUpstreamAsync(string targetHost, int targetPort, CancellationToken ct)
     {
-        if (_preferred == 1) return await _socks5.ConnectUpstreamAsync(targetHost, targetPort, ct);
-        if (_preferred == 2) return await _http.ConnectUpstreamAsync(targetHost, targetPort, ct);
+        int pref = _preferred;
+        if (pref == 1)
+        {
+            try { return await _socks5.ConnectUpstreamAsync(targetHost, targetPort, ct); }
+            catch (InvalidDataException) { _preferred = 0; }
+        }
+        else if (pref == 2)
+        {
+            try { return await _http.ConnectUpstreamAsync(targetHost, targetPort, ct); }
+            catch (InvalidDataException) { _preferred = 0; }
+        }
 
         try
         {
@@ -55,13 +64,11 @@ public sealed class SmartAutoUpstreamProxy : IUpstreamProxy, IAsyncDisposable
         try
         {
             var res = await _socks5.RotateIpAsync(ct);
-            if (res.Success) { _preferred = 1; return res; }
+            if (res.Success) return res;
         }
         catch when (!ct.IsCancellationRequested) { }
 
-        var httpRes = await _http.RotateIpAsync(ct);
-        if (httpRes.Success) _preferred = 2;
-        return httpRes;
+        return await _http.RotateIpAsync(ct);
     }
 
     public async ValueTask<string> GetCurrentPublicIpAsync(CancellationToken ct = default)

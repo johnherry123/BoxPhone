@@ -46,6 +46,8 @@ public sealed class IpAuditorService : IIpAuditor
         int               baseDelayMs   = 2_000,
         CancellationToken ct            = default)
     {
+        maxRetries = Math.Max(1, maxRetries);
+        baseDelayMs = Math.Clamp(baseDelayMs, 100, 30_000);
         IpRotationResult? lastResult = null;
 
         for (int attempt = 1; attempt <= maxRetries; attempt++)
@@ -133,7 +135,8 @@ public sealed class IpAuditorService : IIpAuditor
             retry:
             if (attempt < maxRetries)
             {
-                int delayMs = baseDelayMs * (1 << (attempt - 1)); // 2s, 4s, 8s...
+                int shift   = Math.Min(attempt - 1, 10);
+                int delayMs = Math.Min(30_000, baseDelayMs * (1 << shift)); // 2s, 4s, 8s... capped at 30s
                 _log.LogInformation(
                     "[IpAudit] Waiting {Delay}ms before retry {Next}...",
                     delayMs, attempt + 1);

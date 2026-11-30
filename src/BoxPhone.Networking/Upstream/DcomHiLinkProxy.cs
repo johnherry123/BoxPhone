@@ -16,6 +16,9 @@
 //   giải quyết bởi OS nhưng qua DNS server của Dcom (ISP 4G), không qua
 //   default route. Đây là hành vi mong muốn — traffic = Dcom NIC.
 // ===========================================================================
+using System.Net.NetworkInformation;
+using System.Text.Json;
+
 namespace BoxPhone.Networking.Upstream;
 
 public sealed class DcomHiLinkProxy : IUpstreamProxy, IAsyncDisposable
@@ -55,6 +58,7 @@ public sealed class DcomHiLinkProxy : IUpstreamProxy, IAsyncDisposable
     public async ValueTask<Socket> ConnectUpstreamAsync(
         string targetHost, int targetPort, CancellationToken ct)
     {
+        var (nicIp, dnsIp, ifIndex) = ResolveNicBinding();
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
         {
             NoDelay = true
@@ -62,13 +66,24 @@ public sealed class DcomHiLinkProxy : IUpstreamProxy, IAsyncDisposable
 
         try
         {
-            // Bind trước khi connect → OS chọn route theo NIC tương ứng
-            socket.Bind(new IPEndPoint(IPAddress.Parse(_opts.LocalNicIp), 0));
+            // Bind to Dcom NIC IP + set IP_UNICAST_IF to enforce strong-host routing on Windows
+            PcVpnAdapterUpstream.BindSocketToVpnInterface(socket, nicIp, ifIndex);
 
-            // ConnectAsync(hostname, port) → OS resolver dùng DNS của NIC Dcom
-            // (không phải Dns.GetHostAddressesAsync → không đi qua default NIC)
-            await socket.ConnectAsync(targetHost, targetPort, ct);
+            IPAddress targetIp;
+            if (IPAddress.TryParse(targetHost, out var literalIp))
+            {
+                if (literalIp.AddressFamily != AddressFamily.InterNetwork)
+                    throw new SocketException((int)SocketError.AddressFamilyNotSupported, "DcomHiLinkProxy is IPv4-only.");
+                targetIp = literalIp;
+            }
+            else
+            {
+                // Resolve domain via bound TCP DNS query over the Dcom NIC (never default OS resolver)
+                targetIp = await PcVpnAdapterUpstream.ResolveDomainOverBoundVpnSocketAsync(
+                    targetHost, nicIp, dnsIp, ct, ifIndex);
+            }
 
+            await socket.ConnectAsync(new IPEndPoint(targetIp, targetPort), ct);
             return socket;
         }
         catch
@@ -96,6 +111,7 @@ public sealed class DcomHiLinkProxy : IUpstreamProxy, IAsyncDisposable
         string oldIp = _currentIp;
         _log.LogInformation("[Dcom:{Nic}] Rotating IP via HiLink API...", _opts.LocalNicIp);
 
+        bool disconnectedData = false;
         try
         {
             // Cookie container sống suốt phiên xoay IP
@@ -109,10 +125,12 @@ public sealed class DcomHiLinkProxy : IUpstreamProxy, IAsyncDisposable
 
             // ── 2. Disconnect (dataswitch = 0) ────────────────────────────────
             await SetDataSwitchAsync(hiLinkHttp, tokInfo, enable: false, ct);
+            disconnectedData = true;
             await Task.Delay(2_000, ct);
 
             // ── 3. Reconnect (dataswitch = 1) → nhà mạng cấp IP mới ──────────
             await SetDataSwitchAsync(hiLinkHttp, tokInfo, enable: true, ct);
+            disconnectedData = false;
 
             // ── 4. Poll cho đến khi kết nối lại ──────────────────────────────
             await WaitForConnectionAsync(hiLinkHttp, ct);
@@ -123,7 +141,7 @@ public sealed class DcomHiLinkProxy : IUpstreamProxy, IAsyncDisposable
             string newIp = await GetCurrentPublicIpAsync(ct);
             _currentIp   = newIp;
 
-            bool success = !string.Equals(newIp, oldIp, StringComparison.Ordinal);
+            bool success = !string.IsNullOrWhiteSpace(newIp) && !string.Equals(newIp, oldIp, StringComparison.Ordinal);
             _log.LogInformation(
                 "[Dcom:{Nic}] IP rotation: {Old} → {New} ({Status})",
                 _opts.LocalNicIp, oldIp, newIp, success ? "CHANGED" : "SAME IP");
@@ -137,7 +155,7 @@ public sealed class DcomHiLinkProxy : IUpstreamProxy, IAsyncDisposable
                 IsMobileOrResidential: true,
                 LatencyMs:             0,
                 TimezoneId:            string.Empty,
-                FailureReason:         success ? null : "Same IP after HiLink rotation");
+                FailureReason:         success ? null : "Same or empty IP after HiLink rotation");
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
@@ -147,6 +165,21 @@ public sealed class DcomHiLinkProxy : IUpstreamProxy, IAsyncDisposable
                 false, string.Empty, oldIp,
                 string.Empty, string.Empty, false, 0, string.Empty,
                 $"HiLink rotation failed: {ex.Message}");
+        }
+        finally
+        {
+            if (disconnectedData)
+            {
+                try
+                {
+                    var recoveryJar = new System.Net.CookieContainer();
+                    using var recoveryClient = CreateHiLinkClient(recoveryJar);
+                    using var recCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    var (_, tok) = await GetSessionTokenAsync(recoveryClient, recoveryJar, recCts.Token);
+                    await SetDataSwitchAsync(recoveryClient, tok, enable: true, recCts.Token);
+                }
+                catch { }
+            }
         }
     }
 
@@ -159,29 +192,19 @@ public sealed class DcomHiLinkProxy : IUpstreamProxy, IAsyncDisposable
     /// </summary>
     public async ValueTask<string> GetCurrentPublicIpAsync(CancellationToken ct = default)
     {
-        var handler = new SocketsHttpHandler
+        using var handler = new SocketsHttpHandler
         {
+            UseProxy = false,
             ConnectCallback = async (ctx, token) =>
             {
-                var s = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
-                        { NoDelay = true };
-                try
-                {
-                    s.Bind(new IPEndPoint(IPAddress.Parse(_opts.LocalNicIp), 0));
-                    await s.ConnectAsync(ctx.DnsEndPoint.Host, ctx.DnsEndPoint.Port, token);
-                    return new NetworkStream(s, ownsSocket: true);
-                }
-                catch
-                {
-                    s.Dispose();
-                    throw;
-                }
+                var sock = await ConnectUpstreamAsync(ctx.DnsEndPoint.Host, ctx.DnsEndPoint.Port, token);
+                return new NetworkStream(sock, ownsSocket: true);
             }
         };
 
-        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
+        using var http = new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(15) };
         string json = await http.GetStringAsync("http://ip-api.com/json/?fields=query", ct);
-        return ExtractJsonStringField(json, "query");
+        return ParseJsonField(json, "query");
     }
 
     // -------------------------------------------------------------------------
@@ -283,10 +306,11 @@ public sealed class DcomHiLinkProxy : IUpstreamProxy, IAsyncDisposable
     /// </summary>
     private HttpClient CreateHiLinkClient(System.Net.CookieContainer cookieJar)
     {
-        var nicIp = IPAddress.Parse(_opts.LocalNicIp);
+        var (nicIp, _, ifIndex) = ResolveNicBinding();
         var handler = new SocketsHttpHandler
         {
-            UseCookies    = true,
+            UseCookies      = true,
+            UseProxy        = false,
             CookieContainer = cookieJar,
             ConnectCallback = async (ctx, token) =>
             {
@@ -294,7 +318,7 @@ public sealed class DcomHiLinkProxy : IUpstreamProxy, IAsyncDisposable
                         { NoDelay = true };
                 try
                 {
-                    s.Bind(new IPEndPoint(nicIp, 0));
+                    PcVpnAdapterUpstream.BindSocketToVpnInterface(s, nicIp, ifIndex);
                     await s.ConnectAsync(ctx.DnsEndPoint.Host, ctx.DnsEndPoint.Port, token);
                     return new NetworkStream(s, ownsSocket: true);
                 }
@@ -305,17 +329,44 @@ public sealed class DcomHiLinkProxy : IUpstreamProxy, IAsyncDisposable
                 }
             }
         };
-        return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(20) };
+        return new HttpClient(handler, disposeHandler: true) { Timeout = TimeSpan.FromSeconds(20) };
     }
 
-    private static string ExtractJsonStringField(string json, string field)
+    private (IPAddress NicIp, IPAddress DnsIp, int InterfaceIndex) ResolveNicBinding()
     {
-        string key   = $"\"{field}\":\"";
-        int    start = json.IndexOf(key, StringComparison.Ordinal);
-        if (start < 0) return string.Empty;
-        start += key.Length;
-        int end = json.IndexOf('"', start);
-        return end > start ? json[start..end] : string.Empty;
+        var nicIp = IPAddress.Parse(_opts.LocalNicIp);
+        var defaultDns = IPAddress.Parse("192.168.8.1");
+        int ifIndex = 0;
+
+        try
+        {
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                var ipProps = nic.GetIPProperties();
+                if (!ipProps.UnicastAddresses.Any(u => u.Address.Equals(nicIp)))
+                    continue;
+
+                ifIndex = ipProps.GetIPv4Properties()?.Index ?? 0;
+                var nicDns = ipProps.DnsAddresses
+                    .FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a));
+                return (nicIp, nicDns ?? defaultDns, ifIndex);
+            }
+        }
+        catch { }
+
+        return (nicIp, defaultDns, ifIndex);
+    }
+
+    private static string ParseJsonField(string json, string field)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty(field, out var prop) && prop.ValueKind == JsonValueKind.String)
+                return prop.GetString() ?? string.Empty;
+        }
+        catch { }
+        return string.Empty;
     }
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;

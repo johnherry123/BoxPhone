@@ -22,6 +22,7 @@ public static class PipelineRelay
 {
     // 64 KB segments — matches typical TCP MSS × 44 (Nagle aggregation)
     private const int SegmentSize = 65_536;
+    private static readonly TimeSpan DefaultIdleTimeout = TimeSpan.FromMinutes(3);
 
     public static async ValueTask<long> RelayAsync(
         Stream clientStream,
@@ -39,17 +40,37 @@ public static class PipelineRelay
         var u2c = new Pipe(pipeOpts);
 
         using var innerCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        long lastActivityTick = Environment.TickCount64;
 
-        Task<long> fillC  = FillPipeAsync(clientStream,   c2u.Writer, innerCts, cancelPeerOnCleanEof: false);
-        Task<long> drainC = DrainPipeAsync(c2u.Reader,    upstreamStream, halfCloseOnComplete: true, ct);
-        Task<long> fillU  = FillPipeAsync(upstreamStream, u2c.Writer, innerCts, cancelPeerOnCleanEof: false);
-        Task<long> drainU = DrainPipeAndCloseSessionAsync(u2c.Reader, clientStream, innerCts, ct);
+        Task idleWatch = WatchIdleAsync(() => Volatile.Read(ref lastActivityTick), innerCts);
+        Task<long> fillC  = FillPipeAsync(clientStream,   c2u.Writer, innerCts, cancelPeerOnCleanEof: false, () => Volatile.Write(ref lastActivityTick, Environment.TickCount64));
+        Task<long> drainC = DrainPipeAsync(c2u.Reader,    upstreamStream, halfCloseOnComplete: true, ct, () => Volatile.Write(ref lastActivityTick, Environment.TickCount64));
+        Task<long> fillU  = FillPipeAsync(upstreamStream, u2c.Writer, innerCts, cancelPeerOnCleanEof: false, () => Volatile.Write(ref lastActivityTick, Environment.TickCount64));
+        Task<long> drainU = DrainPipeAndCloseSessionAsync(u2c.Reader, clientStream, innerCts, ct, () => Volatile.Write(ref lastActivityTick, Environment.TickCount64));
 
         await Task.WhenAll(fillC, fillU);
         await innerCts.CancelAsync();
 
+        await idleWatch;
         long[] results = await Task.WhenAll(fillC, drainC, fillU, drainU);
         return results[1] + results[3];
+    }
+
+    private static async Task WatchIdleAsync(Func<long> getLastActivityTick, CancellationTokenSource abortCts)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(abortCts.Token))
+            {
+                if (Environment.TickCount64 - getLastActivityTick() > (long)DefaultIdleTimeout.TotalMilliseconds)
+                {
+                    await abortCts.CancelAsync();
+                    break;
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
     }
 
     // -------------------------------------------------------------------------
@@ -58,7 +79,8 @@ public static class PipelineRelay
         Stream source,
         PipeWriter writer,
         CancellationTokenSource abortCts,
-        bool cancelPeerOnCleanEof)
+        bool cancelPeerOnCleanEof,
+        Action touchActivity)
     {
         long bytes = 0;
         bool faulted = false;
@@ -70,6 +92,7 @@ public static class PipelineRelay
                 int n = await source.ReadAsync(buffer, abortCts.Token);
                 if (n == 0) break; // Clean EOF — allow opposite download direction to finish!
 
+                touchActivity();
                 writer.Advance(n);
                 bytes += n;
 
@@ -95,9 +118,10 @@ public static class PipelineRelay
         PipeReader reader,
         Stream dest,
         CancellationTokenSource sessionCts,
-        CancellationToken ct)
+        CancellationToken ct,
+        Action touchActivity)
     {
-        long bytes = await DrainPipeAsync(reader, dest, halfCloseOnComplete: true, ct);
+        long bytes = await DrainPipeAsync(reader, dest, halfCloseOnComplete: true, ct, touchActivity);
         // Once upstream->client has completely flushed all server bytes (and sent FIN),
         // cancel any idle client->upstream read so the session closes cleanly without hanging.
         try { await sessionCts.CancelAsync(); } catch { }
@@ -105,7 +129,7 @@ public static class PipelineRelay
     }
 
     private static async Task<long> DrainPipeAsync(
-        PipeReader reader, Stream dest, bool halfCloseOnComplete, CancellationToken ct)
+        PipeReader reader, Stream dest, bool halfCloseOnComplete, CancellationToken ct, Action touchActivity)
     {
         long bytes = 0;
         try
@@ -119,6 +143,7 @@ public static class PipelineRelay
                 {
                     await dest.WriteAsync(segment, ct);
                     bytes += segment.Length;
+                    touchActivity();
                 }
 
                 if (!buffer.IsEmpty)

@@ -16,6 +16,7 @@
 //
 // Thread model: one accept loop Task; N handler Tasks (one per connection).
 // ===========================================================================
+using System.Threading.Channels;
 using BoxPhone.Networking.KillSwitch;
 using BoxPhone.Networking.Upstream;
 
@@ -25,6 +26,7 @@ namespace BoxPhone.Networking.Tunnel;
 public sealed class Socks5TunnelBridge : IProxyTunnelBridge
 {
     private const int SocketBufferBytes = 262_144; // 256 KB send/recv buffers for fast APK downloads
+    private const int MaxConcurrentConnections = 512;
     private static readonly TimeSpan UpstreamConnectTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan DnsCacheTtl            = TimeSpan.FromMinutes(5);
 
@@ -202,11 +204,25 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
                 continue;
             }
 
-            // Register the inbound socket with kill-switch (may also close it if engaged)
-            _killSwitch.Register(DeviceSerial, client.Client);
+            // Reject excess concurrent connections cleanly so runaway clients cannot exhaust sockets
+            if (Interlocked.Read(ref _activeConnections) >= MaxConcurrentConnections)
+            {
+                try { client.Client.Close(0); } catch { }
+                client.Dispose();
+                continue;
+            }
+
+            // Register the inbound socket atomically with kill-switch
+            if (!_killSwitch.TryRegister(DeviceSerial, client.Client))
+            {
+                _dnsCache.Clear();
+                Interlocked.Increment(ref _totalConnectionsRejected);
+                client.Dispose();
+                continue;
+            }
             Interlocked.Increment(ref _totalConnectionsAccepted);
 
-            // Fire-and-forget handler — exception-safe
+            // Linked to bridge lifetime cancellation token
             _ = Task.Run(() => HandleClientAsync(client, ct), CancellationToken.None);
         }
     }
@@ -343,6 +359,7 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
         {
             hdrBuf[len++] = firstByte;
             byte[] one = new byte[1];
+            bool foundEnd = false;
             while (len < 16_384)
             {
                 int n = await clientStream.ReadAsync(one, ct);
@@ -352,8 +369,16 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
                     hdrBuf[len - 4] == '\r' && hdrBuf[len - 3] == '\n' &&
                     hdrBuf[len - 2] == '\r' && hdrBuf[len - 1] == '\n')
                 {
+                    foundEnd = true;
                     break;
                 }
+            }
+
+            if (!foundEnd)
+            {
+                byte[] tooLarge = "HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n"u8.ToArray();
+                try { await clientStream.WriteAsync(tooLarge, ct); } catch { }
+                return;
             }
 
             string headerText = Encoding.ASCII.GetString(hdrBuf, 0, len);
@@ -387,7 +412,8 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
                 }
 
                 ConfigureHighThroughputSocket(upstreamSocket);
-                _killSwitch.Register(DeviceSerial, upstreamSocket);
+                if (!_killSwitch.TryRegister(DeviceSerial, upstreamSocket))
+                    return;
 
                 byte[] established = "HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray();
                 await clientStream.WriteAsync(established, ct);
@@ -410,19 +436,21 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
                 plainConnectCts.CancelAfter(UpstreamConnectTimeout);
                 upstreamSocket = await ConnectUpstreamWithFailClosedGuardAsync(uri.Host, targetPort, plainConnectCts.Token);
             }
-            upstreamSocket.NoDelay = true;
-            _killSwitch.Register(DeviceSerial, upstreamSocket);
+            ConfigureHighThroughputSocket(upstreamSocket);
+            if (!_killSwitch.TryRegister(DeviceSerial, upstreamSocket))
+                return;
 
-            var rewritten = new StringBuilder(len);
+            var rewritten = new StringBuilder(len + 32);
             rewritten.Append(method).Append(' ').Append(uri.PathAndQuery).Append(' ').Append(httpVer).Append("\r\n");
             string[] lines = headerText[(lineEnd + 2)..].Split("\r\n", StringSplitOptions.None);
             foreach (string l in lines)
             {
                 if (string.IsNullOrEmpty(l)) continue;
                 if (l.StartsWith("Proxy-", StringComparison.OrdinalIgnoreCase)) continue;
+                if (l.StartsWith("Connection:", StringComparison.OrdinalIgnoreCase)) continue;
                 rewritten.Append(l).Append("\r\n");
             }
-            rewritten.Append("\r\n");
+            rewritten.Append("Connection: close\r\n\r\n");
 
             await using var plainUpStream = new NetworkStream(upstreamSocket, ownsSocket: false);
             byte[] outHdr = Encoding.ASCII.GetBytes(rewritten.ToString());
@@ -479,110 +507,128 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
     {
         // hev-socks5-tunnel HevSocks5UDPHdr wire layout:
         //   [DATLEN: 2B BE] [HDRLEN: 1B] [ADDR: ATYP(1B) + HOST + PORT(2B BE)] [DATA: DATLEN bytes]
-        // Note: In upstream hev-socks5-tunnel C struct, hdrlen = 3 + addrLen (e.g. 10 for IPv4),
-        //       whereas some forks pass addrLen (7 for IPv4). Reading exact RFC 1928 ATYP length
-        //       handles BOTH conventions seamlessly without ever misaligning the TCP stream!
-        // Do NOT wrap writeLock in `using` because fire-and-forget DNS tasks may finish slightly after EOF
-        var writeLock = new SemaphoreSlim(1, 1);
+        // Bounded reply channel + dedicated writer task ensures zero SemaphoreSlim leak or interleaved writes.
+        var replyChannel = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(128)
+        {
+            FullMode = BoundedChannelFullMode.DropOldest,
+            SingleReader = true,
+            SingleWriter = false
+        });
+
+        using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var writerTask = Task.Run(async () =>
+        {
+            try
+            {
+                await foreach (byte[] outFrame in replyChannel.Reader.ReadAllAsync(sessionCts.Token))
+                {
+                    await clientStream.WriteAsync(outFrame, sessionCts.Token);
+                    await clientStream.FlushAsync(sessionCts.Token);
+                }
+            }
+            catch { }
+        }, CancellationToken.None);
+
         byte[] prefix = new byte[4]; // [datLenHi, datLenLo, rawHdrLen, atyp]
 
-        while (!ct.IsCancellationRequested)
+        try
         {
-            if (!await Socks5Handshake.ReadExactAsync(clientStream, prefix, ct)) break;
-            int  datLen    = (prefix[0] << 8) | prefix[1];
-            byte rawHdrLen = prefix[2];
-            byte atyp      = prefix[3];
-
-            if (datLen < 0 || datLen > 65_535) break;
-
-            byte[] addrBytes;
-            switch (atyp)
+            while (!ct.IsCancellationRequested)
             {
-                case 0x01: // IPv4: 4B IP + 2B Port
+                if (!await Socks5Handshake.ReadExactAsync(clientStream, prefix, ct)) break;
+                int  datLen    = (prefix[0] << 8) | prefix[1];
+                byte rawHdrLen = prefix[2];
+                byte atyp      = prefix[3];
+
+                if (datLen < 0 || datLen > 65_535) break;
+
+                byte[] addrBytes;
+                switch (atyp)
                 {
-                    byte[] rest = new byte[6];
-                    if (!await Socks5Handshake.ReadExactAsync(clientStream, rest, ct)) return;
-                    addrBytes = new byte[7];
-                    addrBytes[0] = atyp;
-                    Buffer.BlockCopy(rest, 0, addrBytes, 1, 6);
-                    break;
+                    case 0x01: // IPv4: 4B IP + 2B Port
+                    {
+                        byte[] rest = new byte[6];
+                        if (!await Socks5Handshake.ReadExactAsync(clientStream, rest, ct)) return;
+                        addrBytes = new byte[7];
+                        addrBytes[0] = atyp;
+                        Buffer.BlockCopy(rest, 0, addrBytes, 1, 6);
+                        break;
+                    }
+                    case 0x04: // IPv6: 16B IP + 2B Port
+                    {
+                        byte[] rest = new byte[18];
+                        if (!await Socks5Handshake.ReadExactAsync(clientStream, rest, ct)) return;
+                        addrBytes = new byte[19];
+                        addrBytes[0] = atyp;
+                        Buffer.BlockCopy(rest, 0, addrBytes, 1, 18);
+                        break;
+                    }
+                    case 0x03: // Domain: 1B len + lenB domain + 2B Port
+                    {
+                        byte[] lenB = new byte[1];
+                        if (!await Socks5Handshake.ReadExactAsync(clientStream, lenB, ct)) return;
+                        int dLen = lenB[0];
+                        byte[] rest = new byte[dLen + 2];
+                        if (!await Socks5Handshake.ReadExactAsync(clientStream, rest, ct)) return;
+                        addrBytes = new byte[2 + dLen + 2];
+                        addrBytes[0] = atyp;
+                        addrBytes[1] = (byte)dLen;
+                        Buffer.BlockCopy(rest, 0, addrBytes, 2, dLen + 2);
+                        break;
+                    }
+                    default:
+                        return;
                 }
-                case 0x04: // IPv6: 16B IP + 2B Port
+
+                // Drain any extra padding if rawHdrLen exceeded (3 + addrBytes.Length)
+                bool includesPrefixInHdrLen = rawHdrLen == addrBytes.Length + 3;
+                if (!includesPrefixInHdrLen && rawHdrLen > addrBytes.Length)
                 {
-                    byte[] rest = new byte[18];
-                    if (!await Socks5Handshake.ReadExactAsync(clientStream, rest, ct)) return;
-                    addrBytes = new byte[19];
-                    addrBytes[0] = atyp;
-                    Buffer.BlockCopy(rest, 0, addrBytes, 1, 18);
-                    break;
+                    int extra = rawHdrLen - addrBytes.Length;
+                    byte[] pad = new byte[extra];
+                    if (!await Socks5Handshake.ReadExactAsync(clientStream, pad, ct)) return;
                 }
-                case 0x03: // Domain: 1B len + lenB domain + 2B Port
+
+                byte[] data = new byte[datLen];
+                if (datLen > 0 && !await Socks5Handshake.ReadExactAsync(clientStream, data, ct)) break;
+
+                int dstPort = (addrBytes[^2] << 8) | addrBytes[^1];
+
+                // CRITICAL: NEVER `break` out of the multiplexed hev-socks5-tunnel FWD_UDP session on non-53 packets!
+                // Simply discard QUIC (443/UDP), STUN, and NTP datagrams while keeping the DNS FWD_UDP stream alive!
+                if (dstPort != 53 || datLen == 0) continue;
+
+                byte replyHdrLenByte = includesPrefixInHdrLen
+                    ? (byte)(addrBytes.Length + 3)
+                    : (byte)addrBytes.Length;
+
+                var sesTok = sessionCts.Token;
+                _ = Task.Run(async () =>
                 {
-                    byte[] lenB = new byte[1];
-                    if (!await Socks5Handshake.ReadExactAsync(clientStream, lenB, ct)) return;
-                    int dLen = lenB[0];
-                    byte[] rest = new byte[dLen + 2];
-                    if (!await Socks5Handshake.ReadExactAsync(clientStream, rest, ct)) return;
-                    addrBytes = new byte[2 + dLen + 2];
-                    addrBytes[0] = atyp;
-                    addrBytes[1] = (byte)dLen;
-                    Buffer.BlockCopy(rest, 0, addrBytes, 2, dLen + 2);
-                    break;
-                }
-                default:
-                    return;
-            }
-
-            // Drain any extra padding if rawHdrLen exceeded (3 + addrBytes.Length)
-            bool includesPrefixInHdrLen = rawHdrLen == addrBytes.Length + 3;
-            if (!includesPrefixInHdrLen && rawHdrLen > addrBytes.Length)
-            {
-                int extra = rawHdrLen - addrBytes.Length;
-                byte[] pad = new byte[extra];
-                if (!await Socks5Handshake.ReadExactAsync(clientStream, pad, ct)) return;
-            }
-
-            byte[] data = new byte[datLen];
-            if (datLen > 0 && !await Socks5Handshake.ReadExactAsync(clientStream, data, ct)) break;
-
-            int dstPort = (addrBytes[^2] << 8) | addrBytes[^1];
-
-            // CRITICAL: NEVER `break` out of the multiplexed hev-socks5-tunnel FWD_UDP session on non-53 packets!
-            // Simply discard QUIC (443/UDP), STUN, and NTP datagrams while keeping the DNS FWD_UDP stream alive!
-            if (dstPort != 53 || datLen == 0) continue;
-
-            byte replyHdrLenByte = includesPrefixInHdrLen
-                ? (byte)(addrBytes.Length + 3)
-                : (byte)addrBytes.Length;
-
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    byte[]? dnsReply = await ResolveDnsPacketAsync(data, ct);
-                    if (dnsReply is not { Length: > 0 }) return;
-
-                    byte[] outFrame = new byte[3 + addrBytes.Length + dnsReply.Length];
-                    outFrame[0] = (byte)(dnsReply.Length >> 8);
-                    outFrame[1] = (byte)dnsReply.Length;
-                    outFrame[2] = replyHdrLenByte;
-                    Buffer.BlockCopy(addrBytes, 0, outFrame, 3, addrBytes.Length);
-                    Buffer.BlockCopy(dnsReply, 0, outFrame, 3 + addrBytes.Length, dnsReply.Length);
-
-                    await writeLock.WaitAsync(ct);
                     try
                     {
-                        await clientStream.WriteAsync(outFrame, ct);
-                        await clientStream.FlushAsync(ct);
+                        byte[]? dnsReply = await ResolveDnsPacketAsync(data, sesTok);
+                        if (dnsReply is not { Length: > 0 }) return;
+
+                        byte[] outFrame = new byte[3 + addrBytes.Length + dnsReply.Length];
+                        outFrame[0] = (byte)(dnsReply.Length >> 8);
+                        outFrame[1] = (byte)dnsReply.Length;
+                        outFrame[2] = replyHdrLenByte;
+                        Buffer.BlockCopy(addrBytes, 0, outFrame, 3, addrBytes.Length);
+                        Buffer.BlockCopy(dnsReply, 0, outFrame, 3 + addrBytes.Length, dnsReply.Length);
+
+                        if (replyChannel.Writer.TryWrite(outFrame))
+                            Interlocked.Add(ref _totalBytesRelayed, dnsReply.Length);
                     }
-                    finally
-                    {
-                        writeLock.Release();
-                    }
-                    Interlocked.Add(ref _totalBytesRelayed, dnsReply.Length);
-                }
-                catch { }
-            }, CancellationToken.None);
+                    catch { }
+                }, CancellationToken.None);
+            }
+        }
+        finally
+        {
+            replyChannel.Writer.TryComplete();
+            await sessionCts.CancelAsync();
+            try { await writerTask; } catch { }
         }
     }
 
@@ -622,20 +668,14 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
                 _dnsCache.TryRemove(cacheKey, out _);
             }
 
-            // Coalesce simultaneous identical DNS lookups from Android netd / Play Store
+            // Coalesce simultaneous identical DNS lookups from Android netd / Play Store.
+            // Use bridge lifetime token + bounded timeout so one caller disconnecting doesn't abort shared resolution.
+            CancellationToken bridgeCt = _cts?.Token ?? ct;
             Task<byte[]?> sharedTask = _inflightDns.GetOrAdd(
                 cacheKey,
-                _ => QueryAndCacheUpstreamDnsAsync(cacheKey, dnsQuery, ct));
+                _ => QueryAndCacheUpstreamDnsIsolatedAsync(cacheKey, dnsQuery, bridgeCt));
 
-            byte[]? templateReply;
-            try
-            {
-                templateReply = await sharedTask;
-            }
-            finally
-            {
-                _inflightDns.TryRemove(cacheKey, out _);
-            }
+            byte[]? templateReply = await sharedTask.WaitAsync(ct);
 
             return templateReply is { Length: >= 12 }
                 ? CloneDnsReplyWithTransactionId(templateReply, dnsQuery[0], dnsQuery[1])
@@ -643,6 +683,20 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
         }
 
         return await QueryDnsViaUpstreamAsync(dnsQuery, ct);
+    }
+
+    private async Task<byte[]?> QueryAndCacheUpstreamDnsIsolatedAsync(string cacheKey, byte[] dnsQuery, CancellationToken bridgeCt)
+    {
+        try
+        {
+            using var dnsTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(bridgeCt);
+            dnsTimeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
+            return await QueryAndCacheUpstreamDnsAsync(cacheKey, dnsQuery, dnsTimeoutCts.Token);
+        }
+        finally
+        {
+            _inflightDns.TryRemove(cacheKey, out _);
+        }
     }
 
     private async Task<byte[]?> QueryAndCacheUpstreamDnsAsync(string cacheKey, byte[] dnsQuery, CancellationToken ct)

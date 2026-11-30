@@ -33,17 +33,24 @@ public sealed class ExternalHttpProxy : IUpstreamProxy, IAsyncDisposable
     public async ValueTask<Socket> ConnectUpstreamAsync(
         string targetHost, int targetPort, CancellationToken ct)
     {
-        var socket = new Socket(SocketType.Stream, ProtocolType.Tcp)
-        {
-            NoDelay           = true,
-            DualMode          = true,
-            ReceiveBufferSize = 262_144,
-            SendBufferSize    = 262_144
-        };
+        Socket socket = IPAddress.TryParse(_opts.Host, out var ip)
+            ? new Socket(ip.AddressFamily, SocketType.Stream, ProtocolType.Tcp)
+            {
+                NoDelay           = true,
+                ReceiveBufferSize = 262_144,
+                SendBufferSize    = 262_144
+            }
+            : new Socket(SocketType.Stream, ProtocolType.Tcp)
+            {
+                NoDelay           = true,
+                DualMode          = true,
+                ReceiveBufferSize = 262_144,
+                SendBufferSize    = 262_144
+            };
 
         try
         {
-            if (IPAddress.TryParse(_opts.Host, out var ip))
+            if (ip is not null)
                 await socket.ConnectAsync(new IPEndPoint(ip, _opts.Port), ct);
             else
                 await socket.ConnectAsync(_opts.Host, _opts.Port, ct);
@@ -126,6 +133,16 @@ public sealed class ExternalHttpProxy : IUpstreamProxy, IAsyncDisposable
         Socket socket, string targetHost, int targetPort,
         string? username, string? password, CancellationToken ct)
     {
+        if (targetHost.AsSpan().IndexOfAny('\r', '\n', ' ') >= 0)
+            throw new ArgumentException("Invalid HTTP CONNECT target host.", nameof(targetHost));
+
+        if (!string.IsNullOrEmpty(username) &&
+            (username.AsSpan().IndexOfAny('\r', '\n') >= 0 ||
+             (password is not null && password.AsSpan().IndexOfAny('\r', '\n') >= 0)))
+        {
+            throw new ArgumentException("HTTP proxy credentials cannot contain CR/LF characters.");
+        }
+
         await using var stream = new NetworkStream(socket, ownsSocket: false);
         var sb = new StringBuilder(256);
         sb.Append("CONNECT ").Append(targetHost).Append(':').Append(targetPort).Append(" HTTP/1.1\r\n");
@@ -148,6 +165,7 @@ public sealed class ExternalHttpProxy : IUpstreamProxy, IAsyncDisposable
         {
             int    len = 0;
             byte[] one = new byte[1];
+            bool foundEnd = false;
             while (len < 4096)
             {
                 int n = await stream.ReadAsync(one, ct);
@@ -158,14 +176,23 @@ public sealed class ExternalHttpProxy : IUpstreamProxy, IAsyncDisposable
                     hdrBuf[len - 4] == '\r' && hdrBuf[len - 3] == '\n' &&
                     hdrBuf[len - 2] == '\r' && hdrBuf[len - 1] == '\n')
                 {
+                    foundEnd = true;
                     break;
                 }
             }
 
-            string statusLine = Encoding.ASCII.GetString(hdrBuf, 0, Math.Min(len, 64));
-            if (!statusLine.Contains(" 200", StringComparison.Ordinal))
+            if (!foundEnd)
+                throw new InvalidDataException("HTTP proxy CONNECT response header exceeded 4096 bytes.");
+
+            string headerText = Encoding.ASCII.GetString(hdrBuf, 0, len);
+            int firstBreak = headerText.IndexOf("\r\n", StringComparison.Ordinal);
+            string firstLine = firstBreak > 0 ? headerText[..firstBreak] : headerText.Trim();
+            string[] statusParts = firstLine.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            bool ok200 = statusParts.Length >= 2
+                && statusParts[0].StartsWith("HTTP/", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(statusParts[1], "200", StringComparison.Ordinal);
+            if (!ok200)
             {
-                string firstLine = statusLine.Split('\r', '\n')[0];
                 throw new SocketException((int)SocketError.ConnectionRefused,
                     $"HTTP proxy CONNECT rejected: {firstLine}");
             }

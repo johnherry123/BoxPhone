@@ -7,6 +7,8 @@
 //   • GetCurrentPublicIpAsync đi xuyên qua chính proxy (không rò rỉ IP thật).
 //   • Lấy thông tin metadata IP qua ip-api.com thay vì api4.my-ip.io.
 // ===========================================================================
+using System.Text.Json;
+
 namespace BoxPhone.Networking.Upstream;
 
 public sealed class ExternalSocks5Proxy : IUpstreamProxy, IAsyncDisposable
@@ -310,15 +312,17 @@ public sealed class ExternalSocks5Proxy : IUpstreamProxy, IAsyncDisposable
         }
         catch when (!ct.IsCancellationRequested) { }
 
-        var handler = new SocketsHttpHandler
+        using var handler = new SocketsHttpHandler
         {
+            UseProxy = false,
             ConnectCallback = async (ctx, token) =>
             {
-                var s = new Socket(SocketType.Stream, ProtocolType.Tcp)
-                        { NoDelay = true, DualMode = true };
+                var s = IPAddress.TryParse(_opts.Host, out var ip)
+                    ? new Socket(ip.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true }
+                    : new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true, DualMode = true };
                 try
                 {
-                    if (IPAddress.TryParse(_opts.Host, out var ip))
+                    if (ip is not null)
                         await s.ConnectAsync(new IPEndPoint(ip, _opts.Port), token);
                     else
                         await s.ConnectAsync(_opts.Host, _opts.Port, token);
@@ -335,9 +339,9 @@ public sealed class ExternalSocks5Proxy : IUpstreamProxy, IAsyncDisposable
             }
         };
 
-        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(12) };
+        using var http = new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(12) };
         string json = await http.GetStringAsync("http://ip-api.com/json/?fields=query", ct);
-        string parsed = ExtractJsonStringField(json, "query");
+        string parsed = ParseJsonField(json, "query");
         if (!string.IsNullOrWhiteSpace(parsed))
             _currentIp = parsed;
         return parsed;
@@ -347,14 +351,16 @@ public sealed class ExternalSocks5Proxy : IUpstreamProxy, IAsyncDisposable
     // Helpers
     // -------------------------------------------------------------------------
 
-    private static string ExtractJsonStringField(string json, string field)
+    private static string ParseJsonField(string json, string field)
     {
-        string key   = $"\"{field}\":\"";
-        int    start = json.IndexOf(key, StringComparison.Ordinal);
-        if (start < 0) return string.Empty;
-        start += key.Length;
-        int end = json.IndexOf('"', start);
-        return end > start ? json[start..end] : string.Empty;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty(field, out var p) && p.ValueKind == JsonValueKind.String)
+                return p.GetString() ?? string.Empty;
+        }
+        catch { }
+        return string.Empty;
     }
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
@@ -417,7 +423,10 @@ internal static class Socks5UpstreamHandshake
                 throw new InvalidOperationException("SOCKS5 upstream requires authentication but no credentials provided.");
 
             byte[] userBytes = Encoding.UTF8.GetBytes(username!);
-            byte[] passBytes = Encoding.UTF8.GetBytes(password!);
+            byte[] passBytes = Encoding.UTF8.GetBytes(password ?? string.Empty);
+            if (userBytes.Length > 255 || passBytes.Length > 255)
+                throw new ArgumentException("SOCKS5 RFC 1929 username/password cannot exceed 255 UTF-8 bytes.");
+
             byte[] authReq   = new byte[3 + userBytes.Length + passBytes.Length];
             authReq[0] = 0x01;                          // RFC 1929 version
             authReq[1] = (byte)userBytes.Length;
@@ -456,6 +465,9 @@ internal static class Socks5UpstreamHandshake
         else
         {
             byte[] domain = Encoding.ASCII.GetBytes(targetHost);
+            if (domain.Length is 0 or > 255)
+                throw new ArgumentException($"SOCKS5 domain '{targetHost}' exceeds 255 bytes or is empty.", nameof(targetHost));
+
             connReq = new byte[7 + domain.Length];
             connReq[0] = 0x05;                     // VER
             connReq[1] = 0x01;                     // CMD = CONNECT

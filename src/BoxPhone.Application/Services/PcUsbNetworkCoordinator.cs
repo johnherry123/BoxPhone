@@ -24,6 +24,7 @@ public sealed class PcUsbNetworkCoordinator
 {
     private static readonly SocketsHttpHandler DirectProbeHandler = new()
     {
+        UseProxy                 = false,
         PooledConnectionLifetime = TimeSpan.FromMinutes(5),
         MaxConnectionsPerServer  = 8
     };
@@ -51,10 +52,13 @@ public sealed class PcUsbNetworkCoordinator
 
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _deviceLocks = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, int> _bgFailCounts = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, CancellationTokenSource> _activeNetOpCts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, List<CancellationTokenSource>> _activeNetOpCts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Lock _netOpCtsLock = new();
     private readonly ConcurrentDictionary<string, int> _activeSessionResets = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, (string PreRotateIp, DateTimeOffset StartedUtc)> _recentManualRotations
         = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SemaphoreSlim _pcWanLock          = new(1, 1);
+    private readonly SemaphoreSlim _proxyAssignmentLock = new(1, 1);
 
     public SemaphoreSlim GetDeviceLock(string serial)
         => _deviceLocks.GetOrAdd(serial, static _ => new SemaphoreSlim(1, 1));
@@ -64,18 +68,35 @@ public sealed class PcUsbNetworkCoordinator
 
     public void SetSessionResetActive(string serial, bool active)
     {
-        if (active) _activeSessionResets[serial] = 1;
-        else _activeSessionResets.TryRemove(serial, out _);
+        if (active)
+        {
+            _activeSessionResets.AddOrUpdate(serial, 1, (_, prev) => Math.Max(0, prev) + 1);
+        }
+        else
+        {
+            _activeSessionResets.AddOrUpdate(serial, 0, (_, prev) => Math.Max(0, prev - 1));
+            if (_activeSessionResets.TryGetValue(serial, out int remaining) && remaining <= 0)
+                _activeSessionResets.TryRemove(new KeyValuePair<string, int>(serial, 0));
+        }
     }
 
     public bool CancelActiveNetworkOperation(string serial)
     {
-        if (_activeNetOpCts.TryRemove(serial, out var cts))
+        List<CancellationTokenSource>? snapshot = null;
+        lock (_netOpCtsLock)
         {
-            try { cts.Cancel(); return true; }
+            if (_activeNetOpCts.TryGetValue(serial, out var list) && list.Count > 0)
+                snapshot = [.. list];
+        }
+
+        if (snapshot is null) return false;
+        bool cancelled = false;
+        foreach (var cts in snapshot)
+        {
+            try { cts.Cancel(); cancelled = true; }
             catch { }
         }
-        return false;
+        return cancelled;
     }
 
     public bool TryGetRecentManualRotationBaselineIp(string serial, TimeSpan maxAge, out string preRotateIp)
@@ -187,22 +208,48 @@ public sealed class PcUsbNetworkCoordinator
         if (_pcWanIpOverride is not null)
             return await _pcWanIpOverride(ct);
 
-        if (!string.IsNullOrEmpty(_cachedPcWanIp) &&
-            DateTimeOffset.UtcNow - _cachedPcWanTime < TimeSpan.FromMinutes(5))
-        {
-            return _cachedPcWanIp;
-        }
+        await _pcWanLock.WaitAsync(ct);
         try
         {
-            var meta = await IpMetadataProbe.QueryDirectAsync(DirectProbeHttp, ct);
-            if (!string.IsNullOrEmpty(meta.Ip))
+            if (!string.IsNullOrEmpty(_cachedPcWanIp) &&
+                DateTimeOffset.UtcNow - _cachedPcWanTime < TimeSpan.FromMinutes(5))
             {
-                _cachedPcWanIp   = meta.Ip;
-                _cachedPcWanTime = DateTimeOffset.UtcNow;
+                return _cachedPcWanIp;
             }
+
+            string resolved = string.Empty;
+            try
+            {
+                var meta = await IpMetadataProbe.QueryDirectAsync(DirectProbeHttp, ct);
+                if (System.Net.IPAddress.TryParse(meta.Ip, out _))
+                    resolved = meta.Ip;
+            }
+            catch when (!ct.IsCancellationRequested) { }
+
+            if (string.IsNullOrEmpty(resolved))
+            {
+                try
+                {
+                    string txt = (await DirectProbeHttp.GetStringAsync("https://api.ipify.org/?format=text", ct)).Trim();
+                    if (System.Net.IPAddress.TryParse(txt, out _))
+                        resolved = txt;
+                }
+                catch when (!ct.IsCancellationRequested) { }
+            }
+
+            if (!string.IsNullOrEmpty(resolved))
+            {
+                _cachedPcWanIp   = resolved;
+                _cachedPcWanTime = DateTimeOffset.UtcNow;
+                return _cachedPcWanIp;
+            }
+
+            throw new InvalidOperationException("Không thể xác thực IP WAN thật của máy tính — giữ HardKillSwitch ở trạng thái khóa để chống trùng IP.");
         }
-        catch { }
-        return _cachedPcWanIp;
+        finally
+        {
+            _pcWanLock.Release();
+        }
     }
 
     public async Task<NetworkApplyResult> ApplyAndVerifyDeviceNetworkAsync(
@@ -220,7 +267,15 @@ public sealed class PcUsbNetworkCoordinator
         }
 
         using var opCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        _activeNetOpCts[serial] = opCts;
+        lock (_netOpCtsLock)
+        {
+            if (!_activeNetOpCts.TryGetValue(serial, out var list))
+            {
+                list = [];
+                _activeNetOpCts[serial] = list;
+            }
+            list.Add(opCts);
+        }
 
         var gate = GetDeviceLock(serial);
         try
@@ -249,8 +304,15 @@ public sealed class PcUsbNetworkCoordinator
         }
         finally
         {
-            if (_activeNetOpCts.TryGetValue(serial, out var current) && ReferenceEquals(current, opCts))
-                _activeNetOpCts.TryRemove(serial, out _);
+            lock (_netOpCtsLock)
+            {
+                if (_activeNetOpCts.TryGetValue(serial, out var list))
+                {
+                    list.Remove(opCts);
+                    if (list.Count == 0)
+                        _activeNetOpCts.Remove(serial);
+                }
+            }
         }
     }
 
@@ -325,53 +387,61 @@ public sealed class PcUsbNetworkCoordinator
             }
         }
 
-        // 2. STRICT 1-DEVICE = 1-UNIQUE-PROXY:
-        var usedByOthers = (await db.Devices
-            .Where(d => d.AssignedProxyId != null && d.Serial != serial)
-            .Select(d => d.AssignedProxyId!)
-            .ToListAsync(ct))
-            .ToHashSet(StringComparer.Ordinal);
-
-        if (!string.IsNullOrWhiteSpace(dev.AssignedProxyId) && usedByOthers.Contains(dev.AssignedProxyId))
-        {
-            dev.AssignedProxyId = null;
-            dev.ProxyProfileId  = null;
-        }
-
-        if (string.IsNullOrWhiteSpace(dev.AssignedProxyId))
-        {
-            var free = await db.ProxyProfiles.FirstOrDefaultAsync(p => !usedByOthers.Contains(p.Id), ct);
-            if (free is not null)
-            {
-                dev.AssignedProxyId = free.Id;
-                dev.ProxyProfileId  = free.Id;
-            }
-        }
-
+        // 2. STRICT 1-DEVICE = 1-UNIQUE-PROXY (serialized across concurrent onboarding threads):
         ProxyProfileEntity? assignedProfile = null;
-        if (!string.IsNullOrWhiteSpace(dev.AssignedProxyId))
-            assignedProfile = await db.ProxyProfiles.FindAsync([dev.AssignedProxyId], ct);
-
-        // 3. STRICT ZERO-LEAK & ZERO-SHARED-IP INVARIANT:
-        if (assignedProfile is null)
+        await _proxyAssignmentLock.WaitAsync(ct);
+        try
         {
-            EngageKillSwitch(serial, KillReason.ProxyDisconnected);
-            dev.AssignedProxyId   = null;
-            dev.ProxyProfileId    = null;
-            dev.LastKnownIp       = null;
-            dev.LastKnownIsp      = null;
-            dev.LastKnownTimezone = null;
+            var usedByOthers = (await db.Devices
+                .Where(d => d.AssignedProxyId != null && d.Serial != serial)
+                .Select(d => d.AssignedProxyId!)
+                .ToListAsync(ct))
+                .ToHashSet(StringComparer.Ordinal);
+
+            if (!string.IsNullOrWhiteSpace(dev.AssignedProxyId) && usedByOthers.Contains(dev.AssignedProxyId))
+            {
+                dev.AssignedProxyId = null;
+                dev.ProxyProfileId  = null;
+            }
+
+            if (string.IsNullOrWhiteSpace(dev.AssignedProxyId))
+            {
+                var free = await db.ProxyProfiles.FirstOrDefaultAsync(p => !usedByOthers.Contains(p.Id), ct);
+                if (free is not null)
+                {
+                    dev.AssignedProxyId = free.Id;
+                    dev.ProxyProfileId  = free.Id;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(dev.AssignedProxyId))
+                assignedProfile = await db.ProxyProfiles.FindAsync([dev.AssignedProxyId], ct);
+
+            // 3. STRICT ZERO-LEAK & ZERO-SHARED-IP INVARIANT:
+            if (assignedProfile is null)
+            {
+                EngageKillSwitch(serial, KillReason.ProxyDisconnected);
+                dev.AssignedProxyId   = null;
+                dev.ProxyProfileId    = null;
+                dev.LastKnownIp       = null;
+                dev.LastKnownIsp      = null;
+                dev.LastKnownTimezone = null;
+                await db.SaveChangesAsync(ct);
+
+                if (_supervisor.TryGet(serial, out var a0) && a0 is DeviceActor ca0)
+                    ca0.UpdateNetworkTelemetry(string.Empty, 0);
+
+                return new NetworkApplyResult(
+                    false, serial, dev.NetworkMode, string.Empty, string.Empty, string.Empty, 0,
+                    "Đã khóa mạng! Mỗi điện thoại bắt buộc phải có 1 Proxy riêng biệt (không dùng chung IP) — hãy nạp thêm Proxy cho máy này.");
+            }
+
             await db.SaveChangesAsync(ct);
-
-            if (_supervisor.TryGet(serial, out var a0) && a0 is DeviceActor ca0)
-                ca0.UpdateNetworkTelemetry(string.Empty, 0);
-
-            return new NetworkApplyResult(
-                false, serial, dev.NetworkMode, string.Empty, string.Empty, string.Empty, 0,
-                "Đã khóa mạng! Mỗi điện thoại bắt buộc phải có 1 Proxy riêng biệt (không dùng chung IP) — hãy nạp thêm Proxy cho máy này.");
         }
-
-        await db.SaveChangesAsync(ct);
+        finally
+        {
+            _proxyAssignmentLock.Release();
+        }
         var dynProxy = _proxyFactory.Create(serial);
         DeviceActor? targetActor = _supervisor.TryGet(serial, out var foundActor) ? foundActor as DeviceActor : null;
 
@@ -380,38 +450,50 @@ public sealed class PcUsbNetworkCoordinator
         //    3) am force-stop Shopee/TikTok/TargetPackage + wait 800ms -> 4) Rotate Proxy IP
         if (forceRotate)
         {
-            string? baselineIp = !string.IsNullOrWhiteSpace(dev.LastKnownIp)
-                ? dev.LastKnownIp
-                : assignedProfile.LastPublicIp;
-            if (!string.IsNullOrWhiteSpace(baselineIp))
-                _recentManualRotations[serial] = (baselineIp!, DateTimeOffset.UtcNow);
-
-            if (targetActor is not null)
-                await targetActor.PauseWorkflowAsync(ct);
-
-            EngageKillSwitch(serial, KillReason.IpRotationInProgress);
-
-            string forceStopCmd = AppCommands.BuildForceStop(dev.TargetPackage);
             try
             {
-                await ExecuteShellIfAvailableAsync(serial, forceStopCmd, ct);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                _log.LogWarning(ex, "[{S}] Force-stop warning before IP rotation.", serial);
-            }
+                string? baselineIp = !string.IsNullOrWhiteSpace(dev.LastKnownIp)
+                    ? dev.LastKnownIp
+                    : assignedProfile.LastPublicIp;
+                if (!string.IsNullOrWhiteSpace(baselineIp))
+                    _recentManualRotations[serial] = (baselineIp!, DateTimeOffset.UtcNow);
 
-            await Task.Delay(ForceStopSettleDelayMs, ct);
+                if (targetActor is not null)
+                    await targetActor.PauseWorkflowAsync(ct);
 
-            var rot = await dynProxy.RotateIpAsync(ct);
-            if (!rot.Success)
+                EngageKillSwitch(serial, KillReason.IpRotationInProgress);
+
+                string forceStopCmd = AppCommands.BuildForceStop(dev.TargetPackage);
+                try
+                {
+                    await ExecuteShellIfAvailableAsync(serial, forceStopCmd, ct);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _log.LogWarning(ex, "[{S}] Force-stop warning before IP rotation.", serial);
+                }
+
+                await Task.Delay(ForceStopSettleDelayMs, ct);
+
+                var rot = await dynProxy.RotateIpAsync(ct);
+                if (!rot.Success)
+                {
+                    await SaveFailureStateAsync(db, dev, assignedProfile, clearIp: false);
+                    targetActor?.CompleteExternalIpRotation(false, string.Empty, 0);
+                    return new NetworkApplyResult(
+                        false, serial, dev.NetworkMode, string.Empty, string.Empty, string.Empty, 0,
+                        rot.FailureReason ?? "Không thể xoay IP — Kill-Switch đang khóa cứng để chống lộ IP thật!");
+                }
+            }
+            catch (Exception ex)
             {
-                assignedProfile.IsHealthy = false;
-                await db.SaveChangesAsync(ct);
+                EngageKillSwitch(serial, KillReason.IpRotationInProgress);
+                await SaveFailureStateAsync(db, dev, assignedProfile, clearIp: ex is not OperationCanceledException);
                 targetActor?.CompleteExternalIpRotation(false, string.Empty, 0);
+                if (ex is OperationCanceledException) throw;
                 return new NetworkApplyResult(
                     false, serial, dev.NetworkMode, string.Empty, string.Empty, string.Empty, 0,
-                    rot.FailureReason ?? "Không thể xoay IP — Kill-Switch đang khóa cứng để chống lộ IP thật!");
+                    $"Lỗi xoay IP ({ex.Message}) — HardKillSwitch đang khóa cứng!");
             }
         }
 
@@ -431,8 +513,10 @@ public sealed class PcUsbNetworkCoordinator
             if (string.IsNullOrEmpty(meta.Ip))
                 throw new IOException("Không nhận được địa chỉ IP từ Proxy.");
 
-            if (!string.IsNullOrEmpty(pcRealWanIp) &&
-                string.Equals(meta.Ip, pcRealWanIp, StringComparison.Ordinal))
+            if (string.IsNullOrWhiteSpace(pcRealWanIp))
+                throw new InvalidOperationException("Không xác thực được IP WAN thật của máy tính — từ chối mở khóa HardKillSwitch.");
+
+            if (string.Equals(meta.Ip, pcRealWanIp, StringComparison.Ordinal))
             {
                 throw new InvalidOperationException(
                     $"IP của Proxy ({meta.Ip}) trùng với IP thật của máy tính — Đã chặn ngay để chống lộ IP!");
@@ -440,11 +524,14 @@ public sealed class PcUsbNetworkCoordinator
 
             // 5b. DUPLICATE PUBLIC IP COLLISION GUARD ACROSS MULTIPLE PHONES:
             var onlineSet = _supervisor.GetAllSnapshots().Select(s => s.Serial).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var collidingDevice = await db.Devices
+            var ipCandidates = await db.Devices
                 .AsNoTracking()
-                .FirstOrDefaultAsync(d => d.Serial != serial && d.LastKnownIp == meta.Ip, ct);
+                .Where(d => d.Serial != serial && d.LastKnownIp == meta.Ip)
+                .Select(d => new { d.Serial, d.DisplayName })
+                .ToListAsync(ct);
+            var collidingDevice = ipCandidates.FirstOrDefault(d => onlineSet.Contains(d.Serial));
 
-            if (collidingDevice is not null && onlineSet.Contains(collidingDevice.Serial))
+            if (collidingDevice is not null)
             {
                 string? rotUrl = assignedProfile.RotationUrl ?? assignedProfile.ResetLinkUrl;
                 if (!forceRotate && !string.IsNullOrWhiteSpace(rotUrl))
@@ -453,13 +540,19 @@ public sealed class PcUsbNetworkCoordinator
                     if (autoRot.Success && !string.Equals(autoRot.NewIp, meta.Ip, StringComparison.Ordinal))
                     {
                         meta = await IpMetadataProbe.QueryViaProxyAsync(dynProxy, probeCts.Token);
-                        collidingDevice = await db.Devices
+                        if (string.Equals(meta.Ip, pcRealWanIp, StringComparison.Ordinal))
+                            throw new InvalidOperationException($"IP của Proxy ({meta.Ip}) trùng với IP thật của máy tính — Đã chặn ngay để chống lộ IP!");
+
+                        ipCandidates = await db.Devices
                             .AsNoTracking()
-                            .FirstOrDefaultAsync(d => d.Serial != serial && d.LastKnownIp == meta.Ip, ct);
+                            .Where(d => d.Serial != serial && d.LastKnownIp == meta.Ip)
+                            .Select(d => new { d.Serial, d.DisplayName })
+                            .ToListAsync(ct);
+                        collidingDevice = ipCandidates.FirstOrDefault(d => onlineSet.Contains(d.Serial));
                     }
                 }
 
-                if (collidingDevice is not null && onlineSet.Contains(collidingDevice.Serial))
+                if (collidingDevice is not null)
                 {
                     EngageKillSwitch(serial, KillReason.ProxyDisconnected);
                     dev.LastKnownIp = null;
@@ -519,12 +612,16 @@ public sealed class PcUsbNetworkCoordinator
                 {
                     try
                     {
+                        using var tzCts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
                         await ExecuteShellIfAvailableAsync(
                             serial,
                             $"cmd alarm set-timezone {safeTz}; setprop persist.sys.timezone {safeTz}",
-                            CancellationToken.None);
+                            tzCts.Token);
                     }
-                    catch { }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        _log.LogDebug(ex, "[{S}] Non-fatal timezone sync warning.", serial);
+                    }
                 });
             }
 
@@ -554,16 +651,41 @@ public sealed class PcUsbNetworkCoordinator
             dev.LastKnownIp           = null;
             dev.LastKnownIsp          = null;
             assignedProfile.IsHealthy = false;
-            await db.SaveChangesAsync(ct);
+            await SaveFailureStateAsync(db, dev, assignedProfile, clearIp: true);
 
             if (forceRotate && targetActor is not null)
                 targetActor.CompleteExternalIpRotation(false, string.Empty, 0);
             else if (targetActor is not null)
                 targetActor.UpdateNetworkTelemetry(string.Empty, 0);
 
+            if (ex is OperationCanceledException) throw;
+
             return new NetworkApplyResult(
                 false, serial, dev.NetworkMode, string.Empty, string.Empty, string.Empty, 0,
                 $"Proxy bị chặn/lỗi ({ex.Message}) — Đã tự động KHÓA CỨNG HardKillSwitch!");
+        }
+    }
+
+    private async Task SaveFailureStateAsync(
+        BoxPhoneDbContext db,
+        DeviceEntity dev,
+        ProxyProfileEntity assignedProfile,
+        bool clearIp)
+    {
+        if (clearIp)
+        {
+            dev.LastKnownIp  = null;
+            dev.LastKnownIsp = null;
+        }
+        assignedProfile.IsHealthy = false;
+        try
+        {
+            using var saveCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            await db.SaveChangesAsync(saveCts.Token);
+        }
+        catch (Exception ex)
+        {
+            _log.LogDebug(ex, "[{S}] Non-fatal failure-state DB save warning.", dev.Serial);
         }
     }
 

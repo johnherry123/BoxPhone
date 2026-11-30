@@ -12,6 +12,8 @@
 //   AS7552  Viettel, AS45899 VNPT, AS38731 Viettel Group,
 //   AS131429 CMC Telecom, AS24086 Mobifone, AS24597 Vinaphone, AS18403 FPT
 // ===========================================================================
+using System.Text.Json;
+
 namespace BoxPhone.Networking.IpVerification;
 
 public sealed class AsnValidator
@@ -195,8 +197,9 @@ public sealed class AsnValidator
     private static async ValueTask<IpMetadata> FetchIpMetadataAsync(
         IUpstreamProxy proxy, CancellationToken ct)
     {
-        var handler = new SocketsHttpHandler
+        using var handler = new SocketsHttpHandler
         {
+            UseProxy = false,
             ConnectCallback = async (ctx, token) =>
             {
                 var s = await proxy.ConnectUpstreamAsync(
@@ -205,25 +208,27 @@ public sealed class AsnValidator
             }
         };
 
-        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(12) };
+        using var http = new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(12) };
         string json    = await http.GetStringAsync(IpApiUrl, ct);
 
-        // Kiểm tra status field
-        string status = ExtractJsonStringField(json, "status");
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+
+        string status = GetJsonString(root, "status");
         if (!string.Equals(status, "success", StringComparison.OrdinalIgnoreCase))
         {
-            string msg = ExtractJsonStringField(json, "message");
+            string msg = GetJsonString(root, "message");
             throw new InvalidOperationException(
                 $"ip-api.com returned status='{status}': {msg}");
         }
 
         return new IpMetadata(
-            Asn:       ExtractJsonStringField(json, "as"),
-            Isp:       ExtractJsonStringField(json, "isp"),
-            Timezone:  ExtractJsonStringField(json, "timezone"),
-            IsMobile:  json.Contains("\"mobile\":true",   StringComparison.Ordinal),
-            IsHosting: json.Contains("\"hosting\":true",  StringComparison.Ordinal),
-            IsProxy:   json.Contains("\"proxy\":true",    StringComparison.Ordinal)
+            Asn:       GetJsonString(root, "as"),
+            Isp:       GetJsonString(root, "isp"),
+            Timezone:  GetJsonString(root, "timezone"),
+            IsMobile:  GetJsonBool(root, "mobile"),
+            IsHosting: GetJsonBool(root, "hosting"),
+            IsProxy:   GetJsonBool(root, "proxy")
         );
     }
 
@@ -233,8 +238,10 @@ public sealed class AsnValidator
     private static async ValueTask<int> MeasureLatencyAsync(
         IUpstreamProxy proxy, CancellationToken ct)
     {
+        using var latCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        latCts.CancelAfter(TimeSpan.FromSeconds(5));
         var sw = Stopwatch.StartNew();
-        using var s = await proxy.ConnectUpstreamAsync("google.com", 443, ct);
+        using var s = await proxy.ConnectUpstreamAsync("google.com", 443, latCts.Token);
         sw.Stop();
         return (int)sw.ElapsedMilliseconds;
     }
@@ -315,58 +322,48 @@ public sealed class AsnValidator
 
     private static bool IsTimezoneCompatible(string proxyTz, string deviceTz)
     {
-        if (proxyTz.Equals(deviceTz, StringComparison.OrdinalIgnoreCase))
+        string p = NormalizeTzAlias(proxyTz);
+        string d = NormalizeTzAlias(deviceTz);
+
+        if (p.Equals(d, StringComparison.OrdinalIgnoreCase))
             return true;
 
-        // Thử so sánh UTC offset — cho phép lệch ±1 giờ
-        if (TryGetUtcOffsetHours(proxyTz,  out double proxyOffset) &&
-            TryGetUtcOffsetHours(deviceTz, out double deviceOffset))
+        // So sánh UTC offset thực tại (bao gồm DST) — cho phép lệch ±1 giờ
+        if (TryGetUtcOffsetHours(p, out double proxyOffset) &&
+            TryGetUtcOffsetHours(d, out double deviceOffset))
         {
             return Math.Abs(proxyOffset - deviceOffset) <= 1.0;
         }
 
-        // Fallback: Levenshtein distance ≤ 3
-        return LevenshteinDistance(proxyTz, deviceTz) <= 3;
+        return false;
+    }
+
+    private static string NormalizeTzAlias(string tz)
+    {
+        string trimmed = tz.Trim();
+        return string.Equals(trimmed, "Asia/Saigon", StringComparison.OrdinalIgnoreCase)
+            ? "Asia/Ho_Chi_Minh"
+            : trimmed;
     }
 
     private static bool TryGetUtcOffsetHours(string tz, out double offsetHours)
     {
         offsetHours = 0;
-        try
+        if (TimeZoneInfo.TryFindSystemTimeZoneById(tz, out var tzi))
         {
-            var tzi = TimeZoneInfo.FindSystemTimeZoneById(tz);
-            offsetHours = tzi.BaseUtcOffset.TotalHours;
+            offsetHours = tzi.GetUtcOffset(DateTimeOffset.UtcNow).TotalHours;
             return true;
         }
-        catch
-        {
-            return false;
-        }
+        return false;
     }
 
-    private static string ExtractJsonStringField(string json, string field)
-    {
-        string key   = $"\"{field}\":\"";
-        int    start = json.IndexOf(key, StringComparison.Ordinal);
-        if (start < 0) return string.Empty;
-        start += key.Length;
-        int end = json.IndexOf('"', start);
-        return end > start ? json[start..end] : string.Empty;
-    }
+    private static string GetJsonString(JsonElement root, string propName)
+        => root.TryGetProperty(propName, out var p) && p.ValueKind == JsonValueKind.String
+            ? (p.GetString() ?? string.Empty)
+            : string.Empty;
 
-    private static int LevenshteinDistance(string a, string b)
-    {
-        int n = a.Length, m = b.Length;
-        int[,] d = new int[n + 1, m + 1];
-        for (int i = 0; i <= n; i++) d[i, 0] = i;
-        for (int j = 0; j <= m; j++) d[0, j] = j;
-        for (int i = 1; i <= n; i++)
-        for (int j = 1; j <= m; j++)
-            d[i, j] = Math.Min(
-                Math.Min(d[i - 1, j] + 1, d[i, j - 1] + 1),
-                d[i - 1, j - 1] + (a[i - 1] != b[j - 1] ? 1 : 0));
-        return d[n, m];
-    }
+    private static bool GetJsonBool(JsonElement root, string propName)
+        => root.TryGetProperty(propName, out var p) && p.ValueKind == JsonValueKind.True;
 }
 
 // =============================================================================

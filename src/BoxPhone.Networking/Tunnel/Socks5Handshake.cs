@@ -10,6 +10,8 @@
 //   This guarantees 100% DNS-over-proxy — no DNS queries ever leave the PC
 //   through the default network interface.
 // ===========================================================================
+using System.Security.Cryptography;
+
 namespace BoxPhone.Networking.Tunnel;
 
 /// <summary>Parsed SOCKS5 target from the client's CONNECT or FWD_UDP request.</summary>
@@ -124,8 +126,8 @@ public static class Socks5Handshake
             string pass = Encoding.UTF8.GetString(pBytes);
 
             bool ok = credentials is not null
-                      && user == credentials.Username
-                      && pass == credentials.Password;
+                      && CryptographicEquals(user, credentials.Username)
+                      && CryptographicEquals(pass, credentials.Password);
 
             await stream.WriteAsync(
                 new byte[] { AuthVer, ok ? AuthSuccess : (byte)0x01 }, ct);
@@ -164,6 +166,11 @@ public static class Socks5Handshake
                 // !! DO NOT resolve — pass domain bytes verbatim to upstream !!
                 byte[] lenBuf = new byte[1];
                 if (!await ReadExactAsync(stream, lenBuf, ct)) return null;
+                if (lenBuf[0] == 0)
+                {
+                    await SendResponseAsync(stream, RepGenFail, ct);
+                    return null;
+                }
                 byte[] domBuf = new byte[lenBuf[0]];
                 if (!await ReadExactAsync(stream, domBuf, ct)) return null;
                 host = Encoding.ASCII.GetString(domBuf); // safe: domains are ASCII
@@ -215,6 +222,13 @@ public static class Socks5Handshake
             read += n;
         }
         return true;
+    }
+
+    private static bool CryptographicEquals(string a, string b)
+    {
+        byte[] ha = SHA256.HashData(Encoding.UTF8.GetBytes(a));
+        byte[] hb = SHA256.HashData(Encoding.UTF8.GetBytes(b));
+        return CryptographicOperations.FixedTimeEquals(ha, hb);
     }
 }
 
