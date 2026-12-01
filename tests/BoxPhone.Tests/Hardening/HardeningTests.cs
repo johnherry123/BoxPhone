@@ -142,16 +142,21 @@ public sealed class StealthAndProductionHardeningTests
     public void BuildDeepIdentityResetScript_PreservesGApps_RotatesBootIdAndAbxSsaid()
     {
         string script = DeviceSessionResetOrchestrator.BuildDeepIdentityResetScript(
-            ["com.shopee.vn", "com.android.vending", "com.google.android.gms", "com.ss.android.ugc.trill"],
+            ["com.shopee.vn", "com.android.vending", "com.google.android.gms", "com.ss.android.ugc.trill", "com.custom.shopapp"],
             "abcdef0123456789",
             "11111111-2222-3333-4444-555555555555");
 
+        script.Should().Contain("BP_ID_NO_ROOT");
+        script.Should().Contain("BP_SSAID_ABX_TOOL_MISSING");
         script.Should().Contain("/proc/sys/kernel/random/boot_id");
         script.Should().Contain("mount --bind /data/local/tmp/.bp_boot_id /proc/sys/kernel/random/boot_id");
         script.Should().Contain("settings_ssaid.xml");
         script.Should().Contain("abx2xml");
         script.Should().Contain("xml2abx");
         script.Should().Contain("com.shopee.vn");
+        script.Should().Contain("com\\.custom\\.shopapp");
+        script.Should().NotContain("input tap 400 305");
+        script.Should().NotContain("input tap 887 1324");
         script.Should().NotContain("pm clear com.android.vending");
         script.Should().NotContain("pm clear com.google.android.gms");
     }
@@ -162,6 +167,8 @@ public sealed class StealthAndProductionHardeningTests
         NetworkLinkPolicy.IsProtectedTargetApp("com.shopee.vn").Should().BeTrue();
         NetworkLinkPolicy.IsProtectedTargetApp("com.ss.android.ugc.trill").Should().BeTrue();
         NetworkLinkPolicy.AllowVpnFallbackForDevice(true, "com.shopee.vn").Should().BeFalse();
+        NetworkLinkPolicy.AllowVpnFallbackForDevice(true, null).Should().BeFalse();
+        NetworkLinkPolicy.AllowVpnFallbackForDevice(true, "").Should().BeFalse();
         NetworkLinkPolicy.AllowVpnFallbackForDevice(true, "com.android.settings").Should().BeTrue();
         NetworkLinkPolicy.AllowVpnFallbackForDevice(false, "com.android.settings").Should().BeFalse();
     }

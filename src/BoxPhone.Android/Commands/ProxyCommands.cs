@@ -15,10 +15,9 @@ public static class ProxyCommands
 
     /// <summary>Wipes all Android global HTTP proxy settings so apps see a clean direct link.</summary>
     public const string ClearSystemHttpProxy =
-        "settings put global http_proxy :0; " +
-        "settings delete global http_proxy 2>/dev/null || true; " +
         "settings delete global global_http_proxy_host 2>/dev/null || true; " +
         "settings delete global global_http_proxy_port 2>/dev/null || true; " +
+        "settings put global http_proxy :0; " +
         "settings put global development_settings_enabled 0 2>/dev/null || true; " +
         "settings put secure accessibility_enabled 0 2>/dev/null || true; " +
         "settings delete secure enabled_accessibility_services 2>/dev/null || true; " +

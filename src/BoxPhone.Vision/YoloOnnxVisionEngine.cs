@@ -55,7 +55,7 @@ public sealed class YoloOnnxVisionEngine : IVisionEngine
     private static readonly HashSet<string> DangerousClasses = new(StringComparer.OrdinalIgnoreCase)
     {
         "captcha_slider", "captcha_puzzle", "captcha_rotate",
-        "shopee_error_f01", "shopee_error_d01",
+        "shopee_error_f00", "shopee_error_f01", "shopee_error_d01",
         "shopee_error_m01", "shopee_error_m02",
         "account_restricted", "login_blocked"
     };
@@ -261,6 +261,7 @@ public sealed class YoloOnnxVisionEngine : IVisionEngine
             if (d.Confidence < 0.55f) continue;
             switch (d.Label.ToUpperInvariant())
             {
+                case "SHOPEE_ERROR_F00": return AppErrorCode.F00;
                 case "SHOPEE_ERROR_F01": return AppErrorCode.F01;
                 case "SHOPEE_ERROR_D01": return AppErrorCode.D01;
                 case "SHOPEE_ERROR_M01": return AppErrorCode.M01;
@@ -516,7 +517,8 @@ public sealed class YoloOnnxVisionEngine : IVisionEngine
         "shopee_error_m01", "shopee_error_m02",
         "account_restricted", "login_blocked",
         "add_to_cart_btn", "buy_now_btn", "quantity_plus", "quantity_minus",
-        "search_bar", "back_arrow", "menu_icon"
+        "search_bar", "back_arrow", "menu_icon",
+        "shopee_error_f00"
     ];
 
     // -------------------------------------------------------------------------
@@ -555,7 +557,7 @@ public sealed class CaptchaCircuitBreaker
     private static readonly HashSet<string> TriggerLabels = new(StringComparer.OrdinalIgnoreCase)
     {
         "captcha_slider", "captcha_puzzle", "captcha_rotate",
-        "shopee_error_f01", "shopee_error_d01",
+        "shopee_error_f00", "shopee_error_f01", "shopee_error_d01",
         "shopee_error_m01", "shopee_error_m02",
         "account_restricted", "login_blocked"
     };

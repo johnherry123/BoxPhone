@@ -101,4 +101,37 @@ public sealed class Batch4AndroidTests
         script.Should().Contain("Gid:");
         script.Should().Contain("23333");
     }
+
+    [Fact]
+    public async Task ScrcpyControlSocket_HonorsPressureRaw_AndCreatesKeyboardLazily()
+    {
+        using var ms = new MemoryStream();
+        using var ctrl = new ScrcpyControlSocket(null, ms, TestLoggerFactory.Create<ScrcpyControlSocket>(), "SER-UHID");
+
+        // Touch injects UHID id=1 without registering UHID keyboard id=2
+        await ctrl.InjectTouchAsync(new HardwareTouch(0, 0.5f, 0.5f, 211, TouchPhase.Begin), 1080, 2340);
+        byte[] touchBytes = ms.ToArray();
+        // First message: UHID_CREATE for id=1
+        touchBytes[0].Should().Be(AdbConstants.MsgUhidCreate);
+        BinaryPrimitives.ReadUInt16BigEndian(touchBytes.AsSpan(1, 2)).Should().Be(1);
+        int nameLen = touchBytes[7];
+        int descLen = BinaryPrimitives.ReadUInt16BigEndian(touchBytes.AsSpan(8 + nameLen, 2));
+        int createMsgLen = 10 + nameLen + descLen;
+        // Second message: UHID_INPUT (type=13) with id=1 and pressure=211 at offset +6
+        touchBytes[createMsgLen].Should().Be(AdbConstants.MsgUhidInput);
+        touchBytes[createMsgLen + 6].Should().Be(211);
+        touchBytes.Length.Should().Be(createMsgLen + 11, because: "keyboard id=2 must not be registered until keyboard input is needed");
+
+        // Release sets pressure = 0
+        long posBeforeEnd = ms.Length;
+        await ctrl.InjectTouchAsync(new HardwareTouch(0, 0.5f, 0.5f, 211, TouchPhase.End), 1080, 2340);
+        ms.ToArray()[(int)posBeforeEnd + 6].Should().Be(0);
+
+        // Sending ASCII text lazily creates UHID keyboard (id=2)
+        long posBeforeText = ms.Length;
+        await ctrl.SendTextSmartAsync("a", CancellationToken.None);
+        byte[] textBytes = ms.ToArray()[(int)posBeforeText..];
+        textBytes[0].Should().Be(AdbConstants.MsgUhidCreate);
+        BinaryPrimitives.ReadUInt16BigEndian(textBytes.AsSpan(1, 2)).Should().Be(2);
+    }
 }

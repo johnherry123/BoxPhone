@@ -55,6 +55,7 @@ public sealed class ScrcpyControlSocket : IDisposable
     private const ushort UhidPid        = 0x0000;
 
     private volatile bool  _uhidCreated;
+    private volatile bool  _uhidKeyboardCreated;
     private float          _currentTouchPressure = 0.55f;
 
     /// <summary>
@@ -124,46 +125,55 @@ public sealed class ScrcpyControlSocket : IDisposable
         {
             if (_uhidCreated) return;
 
-            byte[] name       = Encoding.UTF8.GetBytes("qwerty2");
-            byte[] descriptor = AdbConstants.UhidTouchscreenDescriptor;
-
-            int totalLen = 1 + 2 + 2 + 2 + 1 + name.Length + 2 + descriptor.Length;
-            byte[] msg   = new byte[totalLen];
-            int    i     = 0;
-
-            msg[i++] = AdbConstants.MsgUhidCreate;
-            WriteUInt16Be(msg, i, UhidDeviceId); i += 2;
-            WriteUInt16Be(msg, i, UhidVid);      i += 2;
-            WriteUInt16Be(msg, i, UhidPid);      i += 2;
-            msg[i++] = (byte)name.Length;
-            name.CopyTo(msg, i);                 i += name.Length;
-            WriteUInt16Be(msg, i, (ushort)descriptor.Length); i += 2;
-            descriptor.CopyTo(msg, i);
-
+            byte[] name = Encoding.UTF8.GetBytes("qwerty2");
+            byte[] msg  = BuildUhidCreateMessage(UhidDeviceId, name, AdbConstants.UhidTouchscreenDescriptor);
             await SendRawAsync(msg, ct);
 
-            // Also create UHID internal hardware keyboard (id=2, name="qwerty2" -> keyboard.builtIn=1)
-            byte[] kbDesc = AdbConstants.UhidKeyboardDescriptor;
-            int kbLen     = 1 + 2 + 2 + 2 + 1 + name.Length + 2 + kbDesc.Length;
-            byte[] kbMsg  = new byte[kbLen];
-            int k         = 0;
-            kbMsg[k++] = AdbConstants.MsgUhidCreate;
-            WriteUInt16Be(kbMsg, k, UhidKeyboardId); k += 2;
-            WriteUInt16Be(kbMsg, k, UhidVid);        k += 2;
-            WriteUInt16Be(kbMsg, k, UhidPid);        k += 2;
-            kbMsg[k++] = (byte)name.Length;
-            name.CopyTo(kbMsg, k);                   k += name.Length;
-            WriteUInt16Be(kbMsg, k, (ushort)kbDesc.Length); k += 2;
-            kbDesc.CopyTo(kbMsg, k);
-            await SendRawAsync(kbMsg, ct);
-
             _uhidCreated = true;
-            _log.LogDebug("scrcpy UHID touchscreen (id=1) and built-in keyboard (id=2) created.");
+            _log.LogDebug("scrcpy UHID touchscreen (id=1) created.");
         }
         finally
         {
             _uhidInitLock.Release();
         }
+    }
+
+    private async ValueTask EnsureUhidKeyboardCreatedAsync(CancellationToken ct = default)
+    {
+        if (_uhidKeyboardCreated) return;
+        await _uhidInitLock.WaitAsync(ct);
+        try
+        {
+            if (_uhidKeyboardCreated) return;
+
+            byte[] name  = Encoding.UTF8.GetBytes("qwerty2");
+            byte[] kbMsg = BuildUhidCreateMessage(UhidKeyboardId, name, AdbConstants.UhidKeyboardDescriptor);
+            await SendRawAsync(kbMsg, ct);
+
+            _uhidKeyboardCreated = true;
+            _log.LogDebug("scrcpy UHID keyboard (id=2) created lazily.");
+        }
+        finally
+        {
+            _uhidInitLock.Release();
+        }
+    }
+
+    private static byte[] BuildUhidCreateMessage(ushort deviceId, byte[] name, byte[] descriptor)
+    {
+        int totalLen = 1 + 2 + 2 + 2 + 1 + name.Length + 2 + descriptor.Length;
+        byte[] msg   = new byte[totalLen];
+        int i        = 0;
+
+        msg[i++] = AdbConstants.MsgUhidCreate;
+        WriteUInt16Be(msg, i, deviceId); i += 2;
+        WriteUInt16Be(msg, i, UhidVid);  i += 2;
+        WriteUInt16Be(msg, i, UhidPid);  i += 2;
+        msg[i++] = (byte)name.Length;
+        name.CopyTo(msg, i);             i += name.Length;
+        WriteUInt16Be(msg, i, (ushort)descriptor.Length); i += 2;
+        descriptor.CopyTo(msg, i);
+        return msg;
     }
 
     /// <summary>
@@ -201,10 +211,7 @@ public sealed class ScrcpyControlSocket : IDisposable
                 _lastUhidY = absY;
             }
         }
-        float  pFloat   = NextTouchPressureFloat(touch.Phase);
-        byte   pressure = touch.Phase == TouchPhase.End
-            ? (byte)0
-            : (byte)Math.Clamp((int)MathF.Round(pFloat * 255f), 1, 255);
+        byte pressure = ResolveTouchPressureByte(touch);
 
         const int reportSize = 6;
         byte[] msg = new byte[1 + 2 + 2 + reportSize];
@@ -219,6 +226,13 @@ public sealed class ScrcpyControlSocket : IDisposable
         msg[10] = (byte)(absY >> 8);
 
         await SendRawAsync(msg, ct);
+    }
+
+    private byte ResolveTouchPressureByte(HardwareTouch touch)
+    {
+        if (touch.Phase == TouchPhase.End) return 0;
+        if (touch.PressureRaw > 0) return (byte)Math.Clamp(touch.PressureRaw, 1, 255);
+        return (byte)Math.Clamp((int)MathF.Round(NextTouchPressureFloat(touch.Phase) * 255f), 1, 255);
     }
 
     public async ValueTask InjectTouchAsync(HardwareTouch touch,
@@ -253,10 +267,11 @@ public sealed class ScrcpyControlSocket : IDisposable
         float  clampedY     = Math.Clamp(touch.NormY, 0f, 1f);
         int    absX         = Math.Clamp((int)(clampedX * screenWidth),  0, screenWidth  - 1);
         int    absY         = Math.Clamp((int)(clampedY * screenHeight), 0, screenHeight - 1);
-        float  pFloat       = NextTouchPressureFloat(touch.Phase);
         ushort pressure     = touch.Phase == TouchPhase.End
                                 ? (ushort)0
-                                : (ushort)Math.Clamp((int)MathF.Round(pFloat * 65535f), 1, 65534);
+                                : touch.PressureRaw > 0
+                                    ? (ushort)Math.Clamp((int)MathF.Round(Math.Clamp(touch.PressureRaw, 1, 255) / 255f * 65535f), 1, 65534)
+                                    : (ushort)Math.Clamp((int)MathF.Round(NextTouchPressureFloat(touch.Phase) * 65535f), 1, 65534);
         int    actionButton = 0;
         int    buttons      = 0;
 
@@ -279,16 +294,17 @@ public sealed class ScrcpyControlSocket : IDisposable
     /// <summary>Injects a hardware key event (Back, Home, Enter, etc.).</summary>
     public async ValueTask InjectKeyAsync(HardwareKey key, CancellationToken ct = default)
     {
-        if (!_uhidCreated)
-            await CreateUhidDeviceAsync(ct);
-
-        if (_uhidCreated && TryMapAndroidKeyToHidUsage(key.KeyCode, out byte usage))
+        if (TryMapAndroidKeyToHidUsage(key.KeyCode, out byte usage))
         {
-            if (key.Action == KeyAction.Down)
-                await SendUhidKeyboardReportAsync(0, usage, ct);
-            else
-                await SendUhidKeyboardReportAsync(0, 0, ct);
-            return;
+            await EnsureUhidKeyboardCreatedAsync(ct);
+            if (_uhidKeyboardCreated)
+            {
+                if (key.Action == KeyAction.Down)
+                    await SendUhidKeyboardReportAsync(0, usage, ct);
+                else
+                    await SendUhidKeyboardReportAsync(0, 0, ct);
+                return;
+            }
         }
 
         // SC_CONTROL_MSG_TYPE_INJECT_KEY_EVENT (type=0) — 14 bytes:
@@ -445,7 +461,7 @@ public sealed class ScrcpyControlSocket : IDisposable
 
     /// <summary>
     /// Sends text into the currently focused Android input field:
-    ///   • Pure printable ASCII → SC_CONTROL_MSG_TYPE_INJECT_TEXT (type=1, preserves clipboard)
+    ///   • Pure printable ASCII → lazy UHID keyboard (id=2) with human Gaussian cadence
     ///   • Unicode / Vietnamese → SC_CONTROL_MSG_TYPE_SET_CLIPBOARD with paste=true
     /// </summary>
     public async ValueTask SendTextSmartAsync(string text, CancellationToken ct = default)
@@ -460,20 +476,19 @@ public sealed class ScrcpyControlSocket : IDisposable
 
         if (isPureAscii)
         {
-            if (!_uhidCreated)
-                await CreateUhidDeviceAsync(ct);
+            await EnsureUhidKeyboardCreatedAsync(ct);
 
             // Inject each ASCII character via /dev/uhid built-in hardware keyboard (UhidKeyboardId=2)
-            // with natural human inter-keystroke cadence (55..125ms) and ZERO FLAG_IS_GENERATED_EVENT!
+            // with variable Gaussian hold/inter-key cadence and natural word-boundary pauses.
             for (int idx = 0; idx < text.Length; idx++)
             {
                 char c = text[idx];
-                if (_uhidCreated && TryMapAsciiToHidUsage(c, out byte modifier, out byte usage))
+                if (_uhidKeyboardCreated && TryMapAsciiToHidUsage(c, out byte modifier, out byte usage))
                 {
                     await SendUhidKeyboardReportAsync(modifier, usage, ct);
                     try
                     {
-                        await Task.Delay(Random.Shared.Next(18, 38), ct);
+                        await Task.Delay(SampleGaussianInt(mean: 29, stdDev: 7, min: 16, max: 52), ct);
                     }
                     finally
                     {
@@ -493,7 +508,10 @@ public sealed class ScrcpyControlSocket : IDisposable
 
                 if (idx + 1 < text.Length)
                 {
-                    await Task.Delay(Random.Shared.Next(55, 126), ct);
+                    int gapMs = SampleGaussianInt(mean: 88, stdDev: 24, min: 44, max: 180);
+                    if (c == ' ')
+                        gapMs += SampleGaussianInt(mean: 42, stdDev: 14, min: 15, max: 85);
+                    await Task.Delay(gapMs, ct);
                 }
             }
         }
@@ -501,6 +519,14 @@ public sealed class ScrcpyControlSocket : IDisposable
         {
             await SetClipboardAsync(text, paste: true, ct);
         }
+    }
+
+    private static int SampleGaussianInt(double mean, double stdDev, int min, int max)
+    {
+        double u1 = Math.Max(1e-12, 1.0 - Random.Shared.NextDouble());
+        double u2 = 1.0 - Random.Shared.NextDouble();
+        double z  = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
+        return Math.Clamp((int)Math.Round(mean + z * stdDev), min, max);
     }
 
     /// <summary>

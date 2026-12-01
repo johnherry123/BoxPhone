@@ -87,6 +87,7 @@ public sealed class CaptchaDetectorTests
     [InlineData("Please verify you are human")]
     [InlineData("Complete the puzzle to continue")]
     [InlineData("Slide to verify your identity")]
+    [InlineData("Error code F00 detected")]
     [InlineData("Error code F01 detected")]
     [InlineData("Account error D01")]
     [InlineData("Error M01")]
@@ -129,6 +130,7 @@ public sealed class CaptchaDetectorTests
     // -----------------------------------------------------------------------
 
     [Theory]
+    [InlineData("Error F00: System busy")]
     [InlineData("Error F01: Please try again")]
     [InlineData("Error D01")]
     [InlineData("M01 account suspended")]

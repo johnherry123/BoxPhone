@@ -51,7 +51,11 @@ public sealed class Batch6VisionSessionOrdersTests
         };
         YoloOnnxVisionEngine.SelectErrorCode(detections).Should().Be(AppErrorCode.F01);
 
+        YoloOnnxVisionEngine.SelectErrorCode([new(26, "shopee_error_f00", 0.81f, new Rect(10, 50, 200, 40))])
+            .Should().Be(AppErrorCode.F00);
+
         var cb = new CaptchaCircuitBreaker();
+        cb.Check([new(26, "shopee_error_f00", 0.80f, new Rect(0, 0, 20, 20))]).Triggered.Should().BeTrue();
         var mixed = new List<UiDetection>
         {
             new(10, "captcha_slider", 0.30f, new Rect(0, 0, 20, 20)),

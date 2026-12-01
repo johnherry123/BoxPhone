@@ -18,6 +18,8 @@ public interface IWorkflowTransportBridge
     ValueTask InjectTouchAsync(string serial, HardwareTouch touch, CancellationToken ct);
     ValueTask InjectKeyAsync(string serial, HardwareKey key, CancellationToken ct);
     ValueTask SetClipboardAndPasteAsync(string serial, string text, ulong sequence, CancellationToken ct);
+    ValueTask SendTextAsync(string serial, string text, CancellationToken ct)
+        => SetClipboardAndPasteAsync(serial, text, (ulong)Random.Shared.NextInt64(1, long.MaxValue), ct);
     bool IsNetworkLocked(string serial);
     IDisposable PinProxyForCriticalSection(string serial) => NullPinLease.Instance;
 }
@@ -55,7 +57,18 @@ public sealed class StealthWorkflowDeviceOps : IWorkflowDeviceOps
         => _bridge.PinProxyForCriticalSection(serial);
 
     public ValueTask InputTextAsync(string serial, string text, CancellationToken ct)
-        => InputUnicodeTextAsync(serial, text, ct);
+    {
+        if (string.IsNullOrEmpty(text))
+            return ValueTask.CompletedTask;
+
+        foreach (char c in text)
+        {
+            if (c < 0x20 || c > 0x7E)
+                return InputUnicodeTextAsync(serial, text, ct);
+        }
+
+        return _bridge.SendTextAsync(serial, text, ct);
+    }
 
     public async ValueTask InputUnicodeTextAsync(string serial, string vietnameseText, CancellationToken ct)
     {
@@ -80,11 +93,34 @@ public sealed class StealthWorkflowDeviceOps : IWorkflowDeviceOps
         };
         await _bridge.InjectTouchAsync(serial, beginTouch, ct);
 
+        HardwareTouch lastTouch = beginTouch;
         bool released = false;
         try
         {
-            await Task.Delay(Random.Shared.Next(65, 146), ct);
-            await _bridge.InjectTouchAsync(serial, beginTouch with
+            TimeSpan totalHold = _humanizer.SampleHoldDuration();
+            double split       = 0.42 + Random.Shared.NextDouble() * 0.24;
+            TimeSpan firstHalf = TimeSpan.FromMilliseconds(totalHold.TotalMilliseconds * split);
+            TimeSpan secondHalf = totalHold - firstHalf;
+
+            await Task.Delay(firstHalf, ct);
+
+            float dx = (float)((Random.Shared.NextDouble() - 0.5) * 0.0032);
+            float dy = (float)((Random.Shared.NextDouble() - 0.5) * 0.0022);
+            int driftPressure = Math.Clamp(beginTouch.PressureRaw + Random.Shared.Next(-12, 13), 100, 180);
+            var moveTouch = beginTouch with
+            {
+                NormX       = Math.Clamp(beginTouch.NormX + dx, 0f, 1f),
+                NormY       = Math.Clamp(beginTouch.NormY + dy, 0f, 1f),
+                PressureRaw = driftPressure,
+                Phase       = TouchPhase.Move
+            };
+            await _bridge.InjectTouchAsync(serial, moveTouch, ct);
+            lastTouch = moveTouch;
+
+            if (secondHalf > TimeSpan.Zero)
+                await Task.Delay(secondHalf, ct);
+
+            await _bridge.InjectTouchAsync(serial, lastTouch with
             {
                 PressureRaw = 0,
                 Phase       = TouchPhase.End
@@ -98,7 +134,7 @@ public sealed class StealthWorkflowDeviceOps : IWorkflowDeviceOps
                 using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
                 try
                 {
-                    await _bridge.InjectTouchAsync(serial, beginTouch with
+                    await _bridge.InjectTouchAsync(serial, lastTouch with
                     {
                         PressureRaw = 0,
                         Phase       = TouchPhase.End

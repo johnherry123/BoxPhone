@@ -302,26 +302,57 @@ public sealed partial class WorkflowEngine : IWorkflowRunner
     // -----------------------------------------------------------------------
     private async Task TapAsync(RunContext ctx, RectangleF bbox, bool fast, CancellationToken ct)
     {
-        HardwareTouch down = fast
-            ? new HardwareTouch(0, bbox.X + bbox.Width / 2f, bbox.Y + bbox.Height / 2f, 180, TouchPhase.Begin)
-            : ctx.Humanizer.SampleBoundingBoxTarget(bbox);
+        HardwareTouch down = ctx.Humanizer.SampleBoundingBoxTarget(bbox);
 
         down = down with
         {
-            NormX = Math.Clamp(down.NormX, 0f, 1f),
-            NormY = Math.Clamp(down.NormY, 0f, 1f),
-            Phase = TouchPhase.Begin
+            NormX       = Math.Clamp(down.NormX, 0f, 1f),
+            NormY       = Math.Clamp(down.NormY, 0f, 1f),
+            PressureRaw = fast
+                ? Math.Clamp(down.PressureRaw > 0 ? down.PressureRaw : Random.Shared.Next(135, 195), 115, 210)
+                : Math.Clamp(down.PressureRaw > 0 ? down.PressureRaw : Random.Shared.Next(130, 215), 115, 225),
+            Phase       = TouchPhase.Begin
         };
 
         await _ops.InjectTouchAsync(ctx.Serial, down, ct);
+        HardwareTouch lastTouch = down;
         bool released = false;
         try
         {
             TimeSpan hold = fast
-                ? TimeSpan.FromMilliseconds(Random.Shared.Next(25, 46))
+                ? TimeSpan.FromMilliseconds(Random.Shared.Next(22, 43))
                 : ctx.Humanizer.GenerateTouchHoldDuration();
-            await _delay(hold, ct);
-            await _ops.InjectTouchAsync(ctx.Serial, down with { PressureRaw = 0, Phase = TouchPhase.End }, ct);
+
+            if (!fast && hold.TotalMilliseconds >= 35.0)
+            {
+                double split       = 0.42 + Random.Shared.NextDouble() * 0.24;
+                TimeSpan firstHalf = TimeSpan.FromMilliseconds(hold.TotalMilliseconds * split);
+                TimeSpan secondHalf = hold - firstHalf;
+
+                await _delay(firstHalf, ct);
+
+                float dx = (float)((Random.Shared.NextDouble() - 0.5) * 0.0032);
+                float dy = (float)((Random.Shared.NextDouble() - 0.5) * 0.0022);
+                int driftPressure = Math.Clamp(down.PressureRaw + Random.Shared.Next(-12, 13), 100, 225);
+                var moveTouch = down with
+                {
+                    NormX       = Math.Clamp(down.NormX + dx, 0f, 1f),
+                    NormY       = Math.Clamp(down.NormY + dy, 0f, 1f),
+                    PressureRaw = driftPressure,
+                    Phase       = TouchPhase.Move
+                };
+                await _ops.InjectTouchAsync(ctx.Serial, moveTouch, ct);
+                lastTouch = moveTouch;
+
+                if (secondHalf > TimeSpan.Zero)
+                    await _delay(secondHalf, ct);
+            }
+            else
+            {
+                await _delay(hold, ct);
+            }
+
+            await _ops.InjectTouchAsync(ctx.Serial, lastTouch with { PressureRaw = 0, Phase = TouchPhase.End }, ct);
             released = true;
         }
         finally
@@ -331,7 +362,7 @@ public sealed partial class WorkflowEngine : IWorkflowRunner
                 using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
                 try
                 {
-                    await _ops.InjectTouchAsync(ctx.Serial, down with { PressureRaw = 0, Phase = TouchPhase.End }, cleanupCts.Token);
+                    await _ops.InjectTouchAsync(ctx.Serial, lastTouch with { PressureRaw = 0, Phase = TouchPhase.End }, cleanupCts.Token);
                 }
                 catch { /* best-effort touch release */ }
             }
@@ -396,11 +427,14 @@ public sealed partial class WorkflowEngine : IWorkflowRunner
     private async Task TapRepeatAsync(RunContext ctx, WorkflowStep s, CancellationToken ct)
     {
         float x = (float)s.X!.Value, y = (float)s.Y!.Value;
-        var bbox      = new RectangleF(x - 0.006f, y - 0.004f, 0.012f, 0.008f);
-        var interval  = TimeSpan.FromMilliseconds(Math.Max(20, s.IntervalMs ?? 100));
+        float bw = 0.024f, bh = 0.014f;
+        float bx = Math.Clamp(x - bw / 2f, 0f, Math.Max(0f, 1f - bw));
+        float by = Math.Clamp(y - bh / 2f, 0f, Math.Max(0f, 1f - bh));
+        var bbox       = new RectangleF(bx, by, Math.Min(bw, 1f - bx), Math.Min(bh, 1f - by));
+        int baseMs     = Math.Max(20, s.IntervalMs ?? 100);
         var checkEvery = TimeSpan.FromMilliseconds(1_000);
-        var deadline  = _clock() + TimeSpan.FromMilliseconds(s.MaxMs!.Value);
-        var nextCheck = _clock() + checkEvery;
+        var deadline   = _clock() + TimeSpan.FromMilliseconds(s.MaxMs!.Value);
+        var nextCheck  = _clock() + checkEvery;
 
         while (_clock() < deadline)
         {
@@ -413,7 +447,10 @@ public sealed partial class WorkflowEngine : IWorkflowRunner
                 if (UiDump.ContainsText(await DumpAsync(ctx, ct), s.UntilText)) return;
                 nextCheck = _clock() + checkEvery;
             }
-            await _delay(interval, ct);
+
+            // Jitter interval slightly (0.76x..1.14x, avg ~0.95x) so repeated taps are non-metronomic
+            int jitterMs = Math.Max(15, (int)Math.Round(baseMs * (0.76 + Random.Shared.NextDouble() * 0.38)));
+            await _delay(TimeSpan.FromMilliseconds(jitterMs), ct);
         }
 
         if (s.UntilText is not null &&

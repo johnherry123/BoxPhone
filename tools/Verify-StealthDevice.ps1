@@ -187,10 +187,13 @@ Write-Host "[ C9 ] ConnectivityService NOT_VPN capability & zero TRANSPORT_VPN" 
 $connDump = AdbShell "dumpsys connectivity 2>/dev/null"
 $hasNotVpn = $connDump -match "\bNOT_VPN\b"
 $hasTransportVpn = $connDump -match "Transports:\s*VPN\b|TRANSPORT_VPN|type:\s*VPN\[[^\]]*\],\s*state:\s*CONNECTED/CONNECTED"
-if ($hasNotVpn -and (-not $hasTransportVpn)) {
-    $results.Add((Pass "C9: Zero TRANSPORT_VPN" "NOT_VPN present, no active TRANSPORT_VPN in dumpsys connectivity"))
+$hasActiveNone = $connDump -match "Active default network:\s*none"
+if ($hasNotVpn -and (-not $hasTransportVpn) -and (-not $hasActiveNone)) {
+    $results.Add((Pass "C9: Zero TRANSPORT_VPN" "NOT_VPN present, active default network ok, no TRANSPORT_VPN"))
+} elseif ($hasActiveNone -and (-not $hasTransportVpn)) {
+    $results.Add((Warn "C9: Zero TRANSPORT_VPN" "Active default network is none (zero TRANSPORT_VPN; KeepUnderlyingNetwork=false or tunnel inactive)"))
 } else {
-    $results.Add((Fail "C9: Zero TRANSPORT_VPN" "NOT_VPN=$hasNotVpn  ActiveTransportVpn=$hasTransportVpn"))
+    $results.Add((Fail "C9: Zero TRANSPORT_VPN" "NOT_VPN=$hasNotVpn  ActiveTransportVpn=$hasTransportVpn  ActiveNone=$hasActiveNone"))
 }
 
 # ===========================================================================
@@ -270,7 +273,7 @@ $dnsAllOk = $true
 $dnsDetails = @()
 foreach ($dom in $dnsDomains) {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    $code = (AdbShell "curl -sS -o /dev/null -H 'Cache-Control: no-cache' -w '%{http_code}' --max-time 3 'https://$dom?_bp=$dnsNonce' 2>/dev/null").Trim()
+    $code = (AdbShell "curl -sS -o /dev/null -H 'Cache-Control: no-cache' -w '%{http_code}' --max-time 3 'https://${dom}?_bp=${dnsNonce}' 2>/dev/null").Trim()
     $sw.Stop()
     if ($code -match '^[234]\d\d$' -and $sw.ElapsedMilliseconds -lt 3000) {
         $dnsDetails += "${dom}:${code}($($sw.ElapsedMilliseconds)ms)"
@@ -302,16 +305,60 @@ if ($postCode -eq "200" -and $swPost.ElapsedMilliseconds -lt 6000) {
 # CRITERION 15 (Gate 7) -- Live Smoke Test on CH Play & Shopee + logcat scan
 # ===========================================================================
 Write-Host "[ C15 / Gate 7 ] Live Smoke Test (CH Play + Shopee) & logcat network error scan" -ForegroundColor White
-$null = AdbShell "logcat -c 2>/dev/null"
-$null = AdbShell "input keyevent 224; wm dismiss-keyguard; am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.android.vending >/dev/null 2>&1"
-Start-Sleep -Seconds 8
-$null = AdbShell "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.shopee.vn >/dev/null 2>&1"
-Start-Sleep -Seconds 10
-$netErrs = AdbShell "logcat -d 2>/dev/null | grep -E 'com\.shopee\.vn|com\.android\.vending|Finsky' | grep -E 'UnknownHostException|SSLHandshakeException|CertPathValidatorException|SocketTimeoutException|ERR_NAME_NOT_RESOLVED|ERR_CONNECTION_RESET|DF-DFERH-01' | head -n 5"
-if ([string]::IsNullOrWhiteSpace($netErrs)) {
-    $results.Add((Pass "C15: Gate 7 App Smoke" "0 fatal network exceptions in CH Play & Shopee logcat"))
+$shopeeInstalled = (AdbShell "pm path com.shopee.vn 2>/dev/null").Trim()
+if ([string]::IsNullOrWhiteSpace($shopeeInstalled)) {
+    $results.Add((Fail "C15: Gate 7 App Smoke" "com.shopee.vn is not installed on device"))
 } else {
-    $results.Add((Fail "C15: Gate 7 App Smoke" ("Found network error(s): " + ($netErrs -replace "\r?\n", " | "))))
+    $null = AdbShell "logcat -c 2>/dev/null"
+    $null = AdbShell "input keyevent 224; wm dismiss-keyguard; am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.android.vending >/dev/null 2>&1"
+    Start-Sleep -Seconds 8
+    $null = AdbShell "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.shopee.vn >/dev/null 2>&1"
+    Start-Sleep -Seconds 10
+    $netErrs = AdbShell "logcat -d 2>/dev/null | grep -E 'com\.shopee\.vn|com\.android\.vending|Finsky' | grep -E 'UnknownHostException|SSLHandshakeException|CertPathValidatorException|SocketTimeoutException|ERR_NAME_NOT_RESOLVED|ERR_CONNECTION_RESET|DF-DFERH-01' | head -n 5"
+    if ([string]::IsNullOrWhiteSpace($netErrs)) {
+        $results.Add((Pass "C15: Gate 7 App Smoke" "0 fatal network exceptions in CH Play & Shopee logcat"))
+    } else {
+        $results.Add((Fail "C15: Gate 7 App Smoke" ("Found network error(s): " + ($netErrs -replace "\r?\n", " | "))))
+    }
+}
+
+# ===========================================================================
+# CRITERION 16 -- System clock accuracy vs Host UTC (prevent 2022 clock drift)
+# ===========================================================================
+Write-Host "[ C16 ] Device clock synchronization (UTC drift <= 60s)" -ForegroundColor White
+$devEpochRaw = (AdbShell "date +%s 2>/dev/null").Trim()
+$pcEpoch     = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+$devEpoch    = 0L
+if ([long]::TryParse($devEpochRaw, [ref]$devEpoch)) {
+    $driftSec = [Math]::Abs($pcEpoch - $devEpoch)
+    if ($driftSec -le 60) {
+        $results.Add((Pass "C16: Clock sync" "drift=${driftSec}s"))
+    } else {
+        $results.Add((Fail "C16: Clock sync" "drift=${driftSec}s (phone=$([DateTimeOffset]::FromUnixTimeSeconds($devEpoch).ToString('u')) vs PC=$([DateTimeOffset]::FromUnixTimeSeconds($pcEpoch).ToString('u')))"))
+    }
+} else {
+    $results.Add((Fail "C16: Clock sync" "Could not parse device epoch '$devEpochRaw'"))
+}
+
+# ===========================================================================
+# CRITERION 17 -- Hardware Modem/Baseband/MAC integrity & Root + sing-box readiness
+# ===========================================================================
+Write-Host "[ C17 ] Baseband/OEM-MAC integrity & Root/sing-box Zero-TUN readiness" -ForegroundColor White
+$baseband = (AdbShell "getprop gsm.version.baseband 2>/dev/null").Trim()
+$oemWifi  = (AdbShell "getprop ro.ril.oem.wifimac 2>/dev/null").Trim().ToLowerInvariant()
+$oemBt    = (AdbShell "getprop ro.ril.oem.btmac 2>/dev/null").Trim().ToLowerInvariant()
+$rootUid  = (AdbShell "su -c 'id -u' 2>/dev/null || echo NO_ROOT").Trim()
+$hasRoot  = @($rootUid -split "\r?\n" | Where-Object { $_.Trim() -eq "0" }).Count -gt 0
+$sbPath1  = Join-Path $PSScriptRoot "sing-box"
+$sbPath2  = Join-Path $PSScriptRoot "sing-box-android-arm64"
+$hasSb    = (Test-Path $sbPath1) -or (Test-Path $sbPath2) -or ((AdbShell "su -c '[ -x /data/local/tmp/sing-box ] && echo OK' 2>/dev/null").Trim() -match "OK")
+
+if ([string]::IsNullOrWhiteSpace($baseband) -or $oemWifi -eq "75:6e:6b:6e:6f:77" -or $oemBt -eq "77:6f:6e:6b:6e:75") {
+    $results.Add((Fail "C17: Radio/OEM hardware" "baseband='$baseband' oemWifi='$oemWifi' oemBt='$oemBt' (corrupt EFS/QCN/persist risks F00!)"))
+} elseif (-not $hasRoot -or -not $hasSb) {
+    $results.Add((Fail "C17: Zero-TUN Root & sing-box" "hasRoot=$hasRoot hasSingBox=$hasSb (required for RootTProxyBootstrapper Zero-TUN)"))
+} else {
+    $results.Add((Pass "C17: Hardware & Zero-TUN" "baseband=$baseband hasRoot=$hasRoot hasSingBox=$hasSb"))
 }
 
 Write-Host ""

@@ -74,4 +74,7 @@ public sealed partial class ScrcpyWorkflowTransportBridge(
 
     public ValueTask SetClipboardAndPasteAsync(string serial, string text, ulong sequence, CancellationToken ct)
         => Control(serial).SetClipboardAsync(text, paste: true, ct: ct, sequence: sequence);
+
+    public ValueTask SendTextAsync(string serial, string text, CancellationToken ct)
+        => Control(serial).SendTextSmartAsync(text, ct);
 }

@@ -740,4 +740,80 @@ public sealed class SessionResetPipelineTests
         outcome.NewIp.Should().Be(newIp);
         outcome.ReadyForNextSession.Should().BeTrue();
     }
+
+    [Fact]
+    public async Task Step3Failure_UnrootedDeviceEmitsNoRootMarker_FailsLoudly()
+    {
+        const string serial = "RESET-NOROOT-S3";
+        await using var sqlite = new SqliteConnection("Data Source=:memory:");
+        await sqlite.OpenAsync();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDbContext<BoxPhoneDbContext>(o => o.UseSqlite(sqlite));
+        await using var sp = services.BuildServiceProvider();
+
+        using (var seed = sp.CreateScope())
+        {
+            var db = seed.ServiceProvider.GetRequiredService<BoxPhoneDbContext>();
+            await db.Database.EnsureCreatedAsync();
+            db.ProxyProfiles.Add(new ProxyProfileEntity { Id = "p-nr", Name = "P", Type = "ExternalSocks5", Host = "127.0.0.1", Port = 10801 });
+            db.ApprovedProfileTemplates.Add(new ApprovedProfileTemplateEntity
+            {
+                Id = "tpl-nr", Name = "NR", IsApproved = true, RotateSsaidAndGaid = true, TargetPackagesCsv = "com.shopee.vn"
+            });
+            db.Devices.Add(new DeviceEntity
+            {
+                Serial = serial, AssignedProxyId = "p-nr", ApprovedTemplateId = "tpl-nr", LastKnownIp = "1.1.1.1"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var ks = new HardKillSwitch(TestLoggerFactory.Create<HardKillSwitch>());
+        await using var supervisor = new DeviceActorSupervisor(TestLoggerFactory.Create<DeviceActorSupervisor>());
+        await using var actor = new DeviceActor(
+            TestLoggerFactory.Create<DeviceActor>(),
+            new DeviceDescriptor(serial, "Redmi Note 8", "Xiaomi", 1080, 2340, 10801),
+            Substitute.For<IHardwareInputSink>(), Substitute.For<IVideoFrameSource>(), Substitute.For<IUpstreamProxy>(), ks);
+        actor.MarkBootstrapped();
+        supervisor.Register(actor);
+
+        var proxy = Substitute.For<IUpstreamProxy>();
+        proxy.RotateIpAsync(Arg.Any<CancellationToken>())
+            .Returns(ValueTask.FromResult(new IpRotationResult(true, "171.224.20.20", "1.1.1.1", "AS45899", "VNPT", true, 18, "Asia/Ho_Chi_Minh")));
+        proxy.ConnectUpstreamAsync("ip-api.com", 80, Arg.Any<CancellationToken>())
+            .Returns(_ => new ValueTask<Socket>(CreateLoopbackIpApiSocketAsync("171.224.20.20", hosting: false)));
+        var proxyFactory = Substitute.For<IUpstreamProxyFactory>();
+        proxyFactory.Create(serial).Returns(proxy);
+
+        var netCoord = new PcUsbNetworkCoordinator(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance,
+            ks, supervisor, TestLoggerFactory.Create<PcUsbNetworkCoordinator>(),
+            allowUnrootedVpnFallback: false, proxyFactoryOverride: proxyFactory);
+
+        var hw = Substitute.For<ISessionResetHardwareOperations>();
+        hw.ResolvePackageApks("com.shopee.vn").Returns([("base.apk", [0x50, 0x4B])]);
+        hw.ExecuteShellAsync(serial, Arg.Any<string>(), Arg.Any<CancellationToken>())
+          .Returns(ci =>
+          {
+              string cmd = ci.ArgAt<string>(1);
+              if (cmd.StartsWith("pm path ", StringComparison.Ordinal)) return ValueTask.FromResult("package:/base.apk\n");
+              if (cmd.Contains("pm clear ", StringComparison.Ordinal) && cmd.Contains("set-installer", StringComparison.Ordinal)) return ValueTask.FromResult("Success\n");
+              if (cmd.Contains("BP_ID_NO_ROOT", StringComparison.Ordinal)) return ValueTask.FromResult("BP_ID_NO_ROOT\n");
+              return ValueTask.FromResult(string.Empty);
+          });
+
+        var orchestrator = new DeviceSessionResetOrchestrator(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            ks, supervisor, netCoord, proxyFactory, hw,
+            TestLoggerFactory.Create<DeviceSessionResetOrchestrator>(),
+            appLaunchVerifyDelayMs: 5,
+            pcWanIpOverride: _ => Task.FromResult("14.161.1.1"));
+
+        var outcome = await orchestrator.ExecuteResetAsync(serial);
+        outcome.Success.Should().BeFalse();
+        outcome.FailedStep.Should().Be(3);
+        outcome.Message.Should().Contain("Root");
+        ks.GetState(serial).Should().Be(KillSwitchState.Active);
+    }
 }

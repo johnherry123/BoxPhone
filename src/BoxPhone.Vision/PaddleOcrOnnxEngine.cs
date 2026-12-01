@@ -4,7 +4,7 @@
 // complementary to YoloOnnxVisionEngine for reading dynamic Shopee text:
 //   • Product variant labels (color/size)
 //   • Total checkout price after voucher discount
-//   • Voucher exhaustion / error codes (F01/D01/M01/M02)
+//   • Voucher exhaustion / error codes (F00/F01/D01/M01/M02)
 // Falls back cleanly to stub mode if models/paddleocr_rec.onnx is not present.
 // ===========================================================================
 using Microsoft.ML.OnnxRuntime;

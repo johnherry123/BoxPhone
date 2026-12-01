@@ -41,6 +41,7 @@ public sealed class PcUsbNetworkCoordinator
     private readonly DeviceActorSupervisor            _supervisor;
     private readonly ILogger<PcUsbNetworkCoordinator> _log;
     private readonly bool                             _allowUnrootedVpnFallback;
+    private readonly bool                             _requireZeroTunStealth;
     private readonly IUpstreamProxyFactory            _proxyFactory;
 
     public bool KeepUnderlyingNetwork { get; }
@@ -133,6 +134,8 @@ public sealed class PcUsbNetworkCoordinator
         _supervisor               = supervisor;
         _log                      = log;
         _allowUnrootedVpnFallback = config?.GetValue<bool>("BoxPhone:AllowUnrootedVpnFallback", false) ?? false;
+        _requireZeroTunStealth    = config?.GetValue<bool>(NetworkLinkPolicy.RequireZeroTunConfigKey, NetworkLinkPolicy.RequireZeroTunStealth)
+                                 ?? NetworkLinkPolicy.RequireZeroTunStealth;
         KeepUnderlyingNetwork     = config?.GetValue<bool>(NetworkLinkPolicy.ConfigKey, false) ?? false;
         _proxyFactory             = proxyFactory ?? new DatabaseUpstreamProxyFactory(scopeFactory, loggerFactory);
     }
@@ -156,6 +159,7 @@ public sealed class PcUsbNetworkCoordinator
         _supervisor                 = supervisor;
         _log                        = log;
         _allowUnrootedVpnFallback   = allowUnrootedVpnFallback;
+        _requireZeroTunStealth      = !allowUnrootedVpnFallback;
         _shellExecutorOverride      = shellExecutorOverride;
         _tunnelBootstrapperOverride = tunnelBootstrapperOverride;
         _proxyFactory               = proxyFactoryOverride ?? new DatabaseUpstreamProxyFactory(scopeFactory, loggerFactory);
@@ -176,6 +180,7 @@ public sealed class PcUsbNetworkCoordinator
     public IUpstreamProxyFactory ProxyFactory => _proxyFactory;
 
     public bool AllowUnrootedVpnFallback => _allowUnrootedVpnFallback;
+    public bool RequireZeroTunStealth    => _requireZeroTunStealth;
 
     private void EngageKillSwitch(string serial, KillReason reason)
     {
@@ -346,14 +351,13 @@ public sealed class PcUsbNetworkCoordinator
                 await ExecuteShellIfAvailableAsync(
                     serial,
                     RadioCommands.Apply(KeepUnderlyingNetwork) + "; " +
-                    "settings put global http_proxy :0; settings delete global http_proxy 2>/dev/null; " +
-                    "settings delete global global_http_proxy_host 2>/dev/null; settings delete global global_http_proxy_port 2>/dev/null; " +
+                    ProxyCommands.ClearSystemHttpProxy + "; " +
                     "settings put global captive_portal_mode 0; " +
                     "settings put global download_manager_max_bytes_over_mobile 5368709120; " +
                     "settings put global download_manager_recommended_max_bytes_over_mobile 5368709120",
                     ct);
 
-                bool requireZeroTun = NetworkLinkPolicy.RequireZeroTunStealth && !_allowUnrootedVpnFallback;
+                bool requireZeroTun = _requireZeroTunStealth || (NetworkLinkPolicy.RequireZeroTunStealth && !_allowUnrootedVpnFallback);
                 bool allowVpnFallback = NetworkLinkPolicy.AllowVpnFallbackForDevice(
                     _allowUnrootedVpnFallback, dev.TargetPackage, requireZeroTun);
 

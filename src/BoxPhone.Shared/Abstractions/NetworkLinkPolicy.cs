@@ -46,11 +46,14 @@ public static class NetworkLinkPolicy
 
     /// <summary>
     /// Never allow VPN APK fallback (sockstun.apk / tun0) for protected Shopee/TikTok devices,
-    /// or when <paramref name="requireZeroTunStealth"/> is enabled.
+    /// unassigned devices (<c>targetPackageOrApp</c> null/empty), or when <paramref name="requireZeroTunStealth"/> is enabled.
     /// </summary>
     public static bool AllowVpnFallbackForDevice(
         bool    configAllowUnrootedVpnFallback,
         string? targetPackageOrApp,
         bool    requireZeroTunStealth = false)
-        => !requireZeroTunStealth && configAllowUnrootedVpnFallback && !IsProtectedTargetApp(targetPackageOrApp);
+        => !requireZeroTunStealth
+        && configAllowUnrootedVpnFallback
+        && !string.IsNullOrWhiteSpace(targetPackageOrApp)
+        && !IsProtectedTargetApp(targetPackageOrApp);
 }

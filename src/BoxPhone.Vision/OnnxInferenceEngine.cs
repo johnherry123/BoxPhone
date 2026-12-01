@@ -86,7 +86,7 @@ public sealed class CaptchaDetector
     private static readonly HashSet<string> KnownErrorTexts =
         new(StringComparer.OrdinalIgnoreCase)
         {
-            "F01", "D01", "M01", "M02",
+            "F00", "F01", "D01", "M01", "M02",
             "verify you are human",
             "complete the puzzle",
             "slide to verify"
@@ -108,6 +108,9 @@ public sealed class CaptchaDetector
     /// <summary>Checks for known Shopee/TikTok error codes in OCR output.</summary>
     public bool ContainsShopeeErrorCode(string? ocrText) =>
         !string.IsNullOrWhiteSpace(ocrText) &&
-        (ocrText.Contains("F01") || ocrText.Contains("D01") ||
-         ocrText.Contains("M01") || ocrText.Contains("M02"));
+        (ocrText.Contains("F00", StringComparison.OrdinalIgnoreCase) ||
+         ocrText.Contains("F01", StringComparison.OrdinalIgnoreCase) ||
+         ocrText.Contains("D01", StringComparison.OrdinalIgnoreCase) ||
+         ocrText.Contains("M01", StringComparison.OrdinalIgnoreCase) ||
+         ocrText.Contains("M02", StringComparison.OrdinalIgnoreCase));
 }

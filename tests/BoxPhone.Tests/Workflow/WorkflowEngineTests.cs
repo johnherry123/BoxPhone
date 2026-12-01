@@ -218,9 +218,10 @@ public sealed class WorkflowEngineTests
         var r = await Run(e, """{ "op": "tap_text", "text": "Mua ngay" }""");
 
         r.Success.Should().BeTrue();
-        ops.Touches.Should().HaveCount(2);
+        ops.Touches.Should().HaveCountGreaterThanOrEqualTo(2);
         ops.Touches[0].Phase.Should().Be(TouchPhase.Begin);
-        ops.Touches[1].Phase.Should().Be(TouchPhase.End);
+        ops.Touches.Should().Contain(t => t.Phase == TouchPhase.Move);
+        ops.Touches[^1].Phase.Should().Be(TouchPhase.End);
         ops.Touches[0].NormX.Should().BeInRange(0.10f, 0.90f);   // inside [100..900] / 1000
         ops.Touches[0].NormY.Should().BeInRange(0.90f, 0.95f);   // inside [1800..1900] / 2000
     }
@@ -250,7 +251,9 @@ public sealed class WorkflowEngineTests
         var r = await Run(e, """{ "op": "tap", "x": 0.5, "y": 0.5 }""", extra: """ "lockWaitMs": 10000, """);
 
         r.Success.Should().BeTrue();
-        ops.Touches.Should().HaveCount(2);
+        ops.Touches.Should().HaveCountGreaterThanOrEqualTo(2);
+        ops.Touches[0].Phase.Should().Be(TouchPhase.Begin);
+        ops.Touches[^1].Phase.Should().Be(TouchPhase.End);
     }
 
     [Fact]
@@ -307,7 +310,9 @@ public sealed class WorkflowEngineTests
         var r = await Run(e,
             """{ "op": "wait", "ms": 1 }, { "op": "tap_text", "text": "Mua ngay" }""", startAt: 1, resumed: true);
         r.Success.Should().BeTrue();
-        ops.Touches.Should().HaveCount(2);
+        ops.Touches.Should().HaveCountGreaterThanOrEqualTo(2);
+        ops.Touches[0].Phase.Should().Be(TouchPhase.Begin);
+        ops.Touches[^1].Phase.Should().Be(TouchPhase.End);
     }
 
     [Fact]
@@ -456,6 +461,8 @@ public sealed class WorkflowEngineTests
         var bridge = Substitute.For<IWorkflowTransportBridge>();
         bridge.SetClipboardAndPasteAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
             .Returns(ValueTask.CompletedTask);
+        bridge.SendTextAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(ValueTask.CompletedTask);
         bridge.InjectTouchAsync(Arg.Any<string>(), Arg.Any<HardwareTouch>(), Arg.Any<CancellationToken>())
             .Returns(ValueTask.CompletedTask);
 
@@ -464,10 +471,38 @@ public sealed class WorkflowEngineTests
         await ops.InputTextAsync("SER-S1", "tai nghe không dây màu đen", CancellationToken.None);
         await bridge.Received(1).SetClipboardAndPasteAsync(
             "SER-S1", "tai nghe không dây màu đen", Arg.Is<ulong>(seq => seq > 0), Arg.Any<CancellationToken>());
+
+        // Pure ASCII types cleanly via SendTextAsync without abusing clipboard paste
+        await ops.InputTextAsync("SER-S1", "tai nghe bluetooth", CancellationToken.None);
+        await bridge.Received(1).SendTextAsync("SER-S1", "tai nghe bluetooth", Arg.Any<CancellationToken>());
         await bridge.DidNotReceiveWithAnyArgs().ShellAsync(default!, default!, default);
 
         await ops.TapAsync("SER-S1", 540, 1200, 1080, 2340, CancellationToken.None);
         await bridge.Received(1).InjectTouchAsync("SER-S1", Arg.Is<HardwareTouch>(t => t.Phase == TouchPhase.Begin), Arg.Any<CancellationToken>());
+        await bridge.Received(1).InjectTouchAsync("SER-S1", Arg.Is<HardwareTouch>(t => t.Phase == TouchPhase.Move), Arg.Any<CancellationToken>());
         await bridge.Received(1).InjectTouchAsync("SER-S1", Arg.Is<HardwareTouch>(t => t.Phase == TouchPhase.End), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task TapRepeat_VariesTouchCoordinates_InsteadOfFixedCenterPixel()
+    {
+        var (e, ops, _) = Make();
+        var r = await Run(e, """{ "op": "tap_repeat", "x": 0.7, "y": 0.93, "intervalMs": 90, "maxMs": 1200 }""");
+
+        r.Success.Should().BeTrue();
+        var begins = ops.Touches.Where(t => t.Phase == TouchPhase.Begin).ToList();
+        begins.Count.Should().BeGreaterThanOrEqualTo(5);
+        begins.Select(t => (t.NormX, t.NormY)).Distinct().Count().Should().BeGreaterThan(2,
+            because: "tap_repeat must jitter coordinates naturally instead of clicking one identical pixel");
+    }
+
+    [Fact]
+    public void ShopeeBuyTemplate_IsValid_AndEnforcesProductionStealth()
+    {
+        var (def, errors) = WorkflowParser.Parse(BoxPhone.Server.Api.WorkflowToolEndpoints.ShopeeBuyTemplate);
+        errors.Should().BeEmpty();
+        def.Should().NotBeNull();
+        def!.ProductionStealth.Should().BeTrue();
+        def.Steps.Should().NotContain(s => s.Op == WorkflowOps.TapText || s.Op == WorkflowOps.WaitText);
     }
 }

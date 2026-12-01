@@ -29,21 +29,22 @@ public static class WorkflowToolEndpoints
       "name": "shopee-buy-example",
       "targetApp": "shopee",
       "autoThink": true,
+      "productionStealth": true,
       "lockWaitMs": 30000,
       "vars": { "keyword": "tai nghe bluetooth" },
       "steps": [
         { "op": "force_stop", "package": "com.shopee.vn", "label": "start clean" },
         { "op": "open_app",   "package": "com.shopee.vn" },
-        { "op": "wait",       "ms": 6000 },
-        { "op": "tap_text",   "text": "Tìm kiếm", "contains": true, "optional": true, "label": "focus search" },
+        { "op": "wait",       "ms": 6200 },
+        { "op": "tap",        "x": 0.45, "y": 0.11, "label": "focus search" },
         { "op": "input_text", "text": "{{keyword}}" },
         { "op": "key",        "code": 66, "label": "Enter" },
-        { "op": "wait_text",  "text": "Đã bán", "timeoutMs": 15000, "label": "results loaded" },
+        { "op": "wait",       "ms": 2800, "label": "results load" },
         { "op": "swipe",      "from": [0.5, 0.78], "to": [0.5, 0.40] },
         { "op": "tap",        "x": 0.27, "y": 0.45, "label": "first product" },
         { "op": "wait_until", "time": "20:00:00", "leadMs": 150, "label": "flash-sale start (GMT+7)" },
-        { "op": "tap_repeat", "x": 0.70, "y": 0.93, "intervalMs": 90, "maxMs": 6000, "untilText": "Đặt hàng", "label": "Mua ngay" },
-        { "op": "tap_text",   "text": "Đặt hàng", "idempotent": false, "label": "place order" }
+        { "op": "tap_repeat", "x": 0.70, "y": 0.93, "intervalMs": 120, "maxMs": 3500, "label": "Mua ngay" },
+        { "op": "tap",        "x": 0.78, "y": 0.94, "idempotent": false, "label": "place order" }
       ]
     }
     """;
@@ -80,20 +81,13 @@ public static class WorkflowToolEndpoints
             var (def, errors) = WorkflowParser.Parse(entity.JsonContent);
             if (def is null) return Results.BadRequest(new { error = "Workflow không hợp lệ.", errors });
 
-            // Optional synchronized start for flash sales: every phone waits for the same GMT+7 instant.
-            if (!string.IsNullOrWhiteSpace(req.StartAtGmt7))
+            // Optional synchronized start for flash sales, staggered slightly per device to avoid identical millisecond bursts.
+            bool addPerDeviceStagger = !string.IsNullOrWhiteSpace(req.StartAtGmt7);
+            if (addPerDeviceStagger &&
+                !WorkflowTime.TryParseGmt7(req.StartAtGmt7, DateTimeOffset.UtcNow, out _))
             {
-                if (!WorkflowTime.TryParseGmt7(req.StartAtGmt7, DateTimeOffset.UtcNow, out _))
-                    return Results.BadRequest(new { error = "startAtGmt7 không hợp lệ (yyyy-MM-ddTHH:mm:ss hoặc HH:mm:ss, GMT+7)." });
-
-                def.Steps.Insert(0, new WorkflowStep
-                {
-                    Op = WorkflowOps.WaitUntil, Time = req.StartAtGmt7, LeadMs = req.LeadMs ?? 150,
-                    Label = "synchronized start"
-                });
+                return Results.BadRequest(new { error = "startAtGmt7 không hợp lệ (yyyy-MM-ddTHH:mm:ss hoặc HH:mm:ss, GMT+7)." });
             }
-
-            string json = JsonSerializer.Serialize(def, OutJson);
 
             var serials = req.Serials is { Count: > 0 }
                 ? req.Serials
@@ -101,8 +95,26 @@ public static class WorkflowToolEndpoints
 
             var started = new List<string>();
             var missing = new List<string>();
+            int baseLeadMs = Math.Max(0, req.LeadMs ?? 150);
             foreach (string serial in serials)
             {
+                var perDeviceDef = JsonSerializer.Deserialize<WorkflowDefinition>(
+                    JsonSerializer.Serialize(def, OutJson),
+                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? def;
+
+                if (addPerDeviceStagger)
+                {
+                    int deviceJitter = serials.Count > 1 ? Random.Shared.Next(0, 350) : 0;
+                    perDeviceDef.Steps.Insert(0, new WorkflowStep
+                    {
+                        Op = WorkflowOps.WaitUntil,
+                        Time = req.StartAtGmt7,
+                        LeadMs = Math.Max(0, baseLeadMs - deviceJitter),
+                        Label = "synchronized start"
+                    });
+                }
+
+                string json = JsonSerializer.Serialize(perDeviceDef, OutJson);
                 bool ok = await supervisor.SendAsync(serial, new ActorMessage.StartWorkflow(entity.Id, json), ct);
                 (ok ? started : missing).Add(serial);
             }

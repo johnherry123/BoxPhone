@@ -538,7 +538,21 @@ public sealed partial class DeviceSessionResetOrchestrator
                 string newSsaid = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8));
                 string newGaid  = Guid.NewGuid().ToString("D");
                 string rotateIdsCmd = BuildDeepIdentityResetScript(targetPackages, newSsaid, newGaid);
-                await _hw.ExecuteShellAsync(serial, rotateIdsCmd, ct);
+                string rotateOut = await _hw.ExecuteShellAsync(serial, rotateIdsCmd, ct);
+
+                if (rotateOut.Contains("BP_ID_NO_ROOT", StringComparison.Ordinal))
+                {
+                    if (_netCoordinator.RequireZeroTunStealth || !_netCoordinator.AllowUnrootedVpnFallback)
+                    {
+                        throw new InvalidOperationException(
+                            "Thiết bị chưa có quyền Root (su) — không thể xoay boot_id & settings_ssaid.xml, từ chối hoàn tất Reset để tránh Shopee đánh dấu bot/F00!");
+                    }
+                    _log.LogWarning("[{S}] Thiết bị chưa có Root — boot_id & settings_ssaid.xml không thể xoay.", serial);
+                }
+                else if (rotateOut.Contains("BP_SSAID_ABX_TOOL_MISSING", StringComparison.Ordinal))
+                {
+                    _log.LogWarning("[{S}] settings_ssaid.xml ở định dạng ABX nhưng hệ điều hành thiếu abx2xml/xml2abx — SSAID chưa được xoay!", serial);
+                }
             }
 
             if (!_netCoordinator.AllowUnrootedVpnFallback)
@@ -557,13 +571,7 @@ public sealed partial class DeviceSessionResetOrchestrator
                 ClockCommands.SetTime(DateTimeOffset.UtcNow) + "; " +
                 RadioCommands.Apply(_netCoordinator.KeepUnderlyingNetwork) + "; " +
                 "settings put global wifi_scan_always_enabled 0; settings put global ble_scan_always_enabled 0; " +
-                "settings put secure location_mode 0; settings put global http_proxy :0; " +
-                "settings put global development_settings_enabled 0 2>/dev/null || true; " +
-                "settings delete secure advertising_id 2>/dev/null || true; " +
-                "settings delete secure icon_blacklist 2>/dev/null || true; " +
-                "settings delete global http_proxy 2>/dev/null; " +
-                "settings delete global global_http_proxy_host 2>/dev/null; " +
-                "settings delete global global_http_proxy_port 2>/dev/null; " +
+                "settings put secure location_mode 0; " +
                 $"cmd alarm set-timezone {safeTz}; setprop persist.sys.timezone {safeTz}; " +
                 $"su -c \"setprop persist.sys.locale {safeLocale}\" 2>/dev/null || true";
             await _hw.ExecuteShellAsync(serial, lockSystemCmd, ct);
@@ -1048,24 +1056,38 @@ public sealed partial class DeviceSessionResetOrchestrator
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
-        string targetsStr = string.Join(" ", safeTargets.Length > 0
+        string[] effectiveTargets = safeTargets.Length > 0
             ? safeTargets
-            : ["com.shopee.vn", "com.ss.android.ugc.trill", "com.zhiliaoapp.musically"]);
+            : ["com.shopee.vn", "com.ss.android.ugc.trill", "com.zhiliaoapp.musically"];
 
-        string shopId = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8));
-        string tikId  = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8));
+        string targetsStr = string.Join(" ", effectiveTargets);
 
-        return $$"""
+        // Pre-build deterministic sed substitutions for every target package (with distinct random 16-hex SSAIDs)
+        var ssaidSeds = new StringBuilder();
+        foreach (string pkg in effectiveTargets)
+        {
+            string pkgSsaid    = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8));
+            string escapedPkg  = pkg.Replace(".", "\\.", StringComparison.Ordinal);
+            ssaidSeds.Append("sed -i -E \"s/(name=\\\"")
+                     .Append(escapedPkg)
+                     .Append("\\\"[^>]*value=\\\")[0-9a-f]{16}/\\1")
+                     .Append(pkgSsaid)
+                     .Append("/g\" \"$1\" 2>/dev/null || true\n");
+        }
+
+        string ssaidRewriteBlock = ssaidSeds.ToString().TrimEnd('\r', '\n');
+
+        return ($$"""
+            if [ "$(su -c 'id -u' 2>/dev/null)" != "0" ]; then
+                echo "BP_ID_NO_ROOT"
+            else
             su -c '
             for vp in hev.sockstun moe.zhs.sockstun; do
                 cmd package uninstall $vp >/dev/null 2>&1 || true
             done
-            settings put global http_proxy :0
-            settings delete global http_proxy 2>/dev/null || true
-            settings delete global global_http_proxy_host 2>/dev/null || true
-            settings delete global global_http_proxy_port 2>/dev/null || true
+            {{ProxyCommands.ClearSystemHttpProxy}}
             settings put secure android_id {{newSsaid}} 2>/dev/null || true
-            rm -f /data/data/com.google.android.gms/shared_prefs/adid_settings.xml 2>/dev/null || true
+            rm -f /data/data/com.google.android.gms/shared_prefs/adid*.xml /data/user/0/com.google.android.gms/shared_prefs/adid*.xml 2>/dev/null || true
             settings put secure advertising_id {{newGaid}} 2>/dev/null || true
 
             for pkg in {{targetsStr}}; do
@@ -1080,36 +1102,35 @@ public sealed partial class DeviceSessionResetOrchestrator
             umount /proc/sys/kernel/random/boot_id 2>/dev/null || true
             mount --bind /data/local/tmp/.bp_boot_id /proc/sys/kernel/random/boot_id 2>/dev/null || true
 
-            # 2. Rotate per-app SSAID for Shopee/TikTok (supports Android 11+ ABX binary XML)
+            rewrite_ssaid() {
+            {{ssaidRewriteBlock}}
+            }
+
+            # 2. Rotate per-app SSAID for all target packages (supports Android 12+ ABX or plain XML)
             SSAID_FILE="/data/system/users/0/settings_ssaid.xml"
             if [ -f "$SSAID_FILE" ]; then
                 if head -c 4 "$SSAID_FILE" 2>/dev/null | grep -q "ABX"; then
-                    abx2xml "$SSAID_FILE" /data/local/tmp/ssaid.xml 2>/dev/null || true
-                    sed -i -E "s/(name=\"com\.shopee\.vn\"[^>]*value=\")[0-9a-f]{16}/\1{{shopId}}/g" /data/local/tmp/ssaid.xml 2>/dev/null || true
-                    sed -i -E "s/(name=\"com\.ss\.android\.ugc\.trill\"[^>]*value=\")[0-9a-f]{16}/\1{{tikId}}/g" /data/local/tmp/ssaid.xml 2>/dev/null || true
-                    xml2abx /data/local/tmp/ssaid.xml "$SSAID_FILE" 2>/dev/null || true
-                    rm -f /data/local/tmp/ssaid.xml 2>/dev/null || true
+                    if command -v abx2xml >/dev/null 2>&1 && command -v xml2abx >/dev/null 2>&1; then
+                        abx2xml "$SSAID_FILE" /data/local/tmp/ssaid.xml 2>/dev/null || true
+                        rewrite_ssaid /data/local/tmp/ssaid.xml
+                        xml2abx /data/local/tmp/ssaid.xml "$SSAID_FILE" 2>/dev/null || true
+                        rm -f /data/local/tmp/ssaid.xml 2>/dev/null || true
+                        echo "BP_SSAID_ABX_ROTATED"
+                    else
+                        echo "BP_SSAID_ABX_TOOL_MISSING"
+                    fi
                 else
-                    sed -i -E "s/(name=\"com\.shopee\.vn\"[^>]*value=\")[0-9a-f]{16}/\1{{shopId}}/g" "$SSAID_FILE" 2>/dev/null || true
-                    sed -i -E "s/(name=\"com\.ss\.android\.ugc\.trill\"[^>]*value=\")[0-9a-f]{16}/\1{{tikId}}/g" "$SSAID_FILE" 2>/dev/null || true
+                    rewrite_ssaid "$SSAID_FILE"
+                    echo "BP_SSAID_TEXT_ROTATED"
                 fi
                 chown system:system "$SSAID_FILE" 2>/dev/null || true
                 chmod 600 "$SSAID_FILE" 2>/dev/null || true
             fi
-            ' 2>/dev/null || true
-            settings delete secure advertising_id 2>/dev/null || true
-            settings delete secure icon_blacklist 2>/dev/null || true
-            settings put global development_settings_enabled 0 2>/dev/null || true
-            input keyevent 224 2>/dev/null || true
-            wm dismiss-keyguard 2>/dev/null || true
-            am start -a com.google.android.gms.settings.ADS_PRIVACY >/dev/null 2>&1 || true
-            sleep 1
-            input tap 400 305 >/dev/null 2>&1 || true
-            sleep 1
-            input tap 887 1324 >/dev/null 2>&1 || true
-            sleep 1
-            am force-stop com.google.android.gms.ui >/dev/null 2>&1 || input keyevent 4 >/dev/null 2>&1 || true
-            """;
+            echo "BP_ID_ROOT_OK"
+            '
+            fi
+            {{ProxyCommands.ClearSystemHttpProxy}}
+            """).Replace("\r\n", "\n", StringComparison.Ordinal);
     }
 
     private static string SanitizePackageName(string raw)
