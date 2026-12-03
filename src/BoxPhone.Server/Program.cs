@@ -7,7 +7,13 @@ using BoxPhone.Infrastructure.Persistence;
 
 Log.Logger = new LoggerConfiguration()
     .WriteTo.Console()
-    .WriteTo.File("logs/boxphone-.log", rollingInterval: RollingInterval.Day, shared: true)
+    .WriteTo.File(
+        "logs/boxphone-.log",
+        rollingInterval: RollingInterval.Day,
+        fileSizeLimitBytes: 50_000_000,
+        rollOnFileSizeLimit: true,
+        retainedFileCountLimit: 30,
+        shared: true)
     .Enrich.FromLogContext()
     .CreateLogger();
 
@@ -20,7 +26,13 @@ try
     builder.Host.UseSerilog((ctx, lc) => lc
         .ReadFrom.Configuration(ctx.Configuration)
         .WriteTo.Console()
-        .WriteTo.File("logs/boxphone-.log", rollingInterval: RollingInterval.Day, shared: true),
+        .WriteTo.File(
+            "logs/boxphone-.log",
+            rollingInterval: RollingInterval.Day,
+            fileSizeLimitBytes: 50_000_000,
+            rollOnFileSizeLimit: true,
+            retainedFileCountLimit: 30,
+            shared: true),
         preserveStaticLogger: true);
 
     builder

@@ -84,6 +84,9 @@ public sealed class H264FrameDecoder : IAsyncDisposable
     public VideoDecodePolicy DecodePolicy { get; set; } = VideoDecodePolicy.FullRealtime;
     private long _lastIdrDecodedTick;
 
+    public bool IsStubMode => _stubMode;
+    public static bool IsFfmpegAvailable => _ffmpegLibsLoaded || ResolveFfmpegDirectory() is not null;
+
     public long DecodedFrameCount => Interlocked.Read(ref _decodedFrameCount);
 
     public H264FrameDecoder(
@@ -106,8 +109,9 @@ public sealed class H264FrameDecoder : IAsyncDisposable
 
         InitializeFfmpeg();
 
-        _cts        = CancellationTokenSource.CreateLinkedTokenSource(externalCt);
-        _decodeLoop = Task.Run(() => DecodeLoopAsync(_cts.Token), CancellationToken.None);
+        _cts = CancellationTokenSource.CreateLinkedTokenSource(externalCt);
+        CancellationToken ct = _cts.Token;
+        _decodeLoop = Task.Run(() => DecodeLoopAsync(ct), CancellationToken.None);
         _log.LogInformation("[{S}] H264FrameDecoder started (target={W}x{H}, visionFps={F}, stub={Stub}).",
             _deviceSerial, TargetWidth, TargetHeight, VisionFps, _stubMode);
     }
@@ -655,16 +659,15 @@ public sealed class H264FrameDecoder : IAsyncDisposable
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
 
         if (_cts is not null)
-        {
             await _cts.CancelAsync();
-            _cts.Dispose();
-        }
 
         if (_decodeLoop is not null)
         {
             try { await _decodeLoop.ConfigureAwait(false); }
             catch (OperationCanceledException) { }
         }
+
+        _cts?.Dispose();
 
         // Free unmanaged FFmpeg resources via non-async unsafe helper
         FreeFfmpegResources();

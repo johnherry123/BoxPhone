@@ -213,8 +213,8 @@ public static class OrderEndpoints
             BoxPhoneDbContext db,
             CancellationToken ct) =>
         {
-            if (string.IsNullOrWhiteSpace(req.DeviceSerial))
-                return Results.BadRequest(new { error = "Thiếu mã thiết bị (DeviceSerial)." });
+            if (string.IsNullOrWhiteSpace(req.DeviceSerial) || !SecurityValidation.IsValidDeviceSerial(req.DeviceSerial.Trim()))
+                return Results.BadRequest(new { error = "Mã thiết bị (DeviceSerial) không hợp lệ." });
 
             string serial   = req.DeviceSerial.Trim();
             string username = (req.Username ?? string.Empty).Trim();
@@ -271,6 +271,11 @@ public static class OrderEndpoints
                 return Results.BadRequest(new { error = "Nội dung mã đơn / vận đơn trống." });
 
             string serial = string.IsNullOrWhiteSpace(req.DeviceSerial) ? "MANUAL" : req.DeviceSerial.Trim();
+            if (!string.Equals(serial, "MANUAL", StringComparison.OrdinalIgnoreCase) &&
+                !SecurityValidation.IsValidDeviceSerial(serial))
+            {
+                return Results.BadRequest(new { error = "Mã thiết bị (DeviceSerial) không hợp lệ." });
+            }
             var res = await coordinator.ProcessClipboardAsync(serial, req.Text, req.TargetOrderSn, ct);
             return Results.Ok(new
             {

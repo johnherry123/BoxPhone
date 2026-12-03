@@ -698,10 +698,22 @@ public sealed class ShopeeAuthSessionManager : IDisposable
     public Task NotifyDeviceSessionResetAsync(string serial, CancellationToken ct = default)
         => CancelOrResetAsync(serial, resetToIdle: true, reason: "6-Step Device Session Reset cleared prior auth session.", ct);
 
-    /// <summary>Synchronizes Vision AI F00/F01/Captcha detections into the active auth session.</summary>
+    /// <summary>Synchronizes Vision AI F00/F01/Captcha detections into the device auth state.</summary>
     public Task TryRecordVisionDetectionAsync(string serial, string rawCode, string detail, CancellationToken ct = default)
     {
-        if (!IsAuthSessionActive(serial)) return Task.CompletedTask;
+        string norm = (rawCode ?? string.Empty).Trim().ToUpperInvariant();
+        bool isCriticalProviderSignal = norm is "F00" or "SHOPEE_ERROR_F00"
+            or "F01" or "SHOPEE_ERROR_F01"
+            or "F02" or "SHOPEE_ERROR_F02"
+            or "D01" or "SHOPEE_ERROR_D01"
+            or "M01" or "SHOPEE_ERROR_M01"
+            or "M02" or "SHOPEE_ERROR_M02"
+            or "CAPTCHA" or "CAPTCHA_REQUIRED" or "VERIFICATION_REQUIRED"
+            or "ACCOUNT_RESTRICTED" or "LOGIN_BLOCKED";
+
+        if (!IsAuthSessionActive(serial) && !isCriticalProviderSignal)
+            return Task.CompletedTask;
+
         return RecordProviderOutcomeAsync(serial, rawCode, httpStatusCode: null, message: detail, ct: ct);
     }
 

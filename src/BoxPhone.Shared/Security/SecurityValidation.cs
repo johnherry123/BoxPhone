@@ -280,7 +280,7 @@ public static partial class SecurityValidation
 /// Encrypts proxy credentials at rest using Windows DPAPI (CurrentUser scope) with
 /// transparent backward-compatible reads for legacy plaintext rows.
 /// </summary>
-public static partial class ProxySecretProtector
+public static class ProxySecretProtector
 {
     public const string DpapiPrefix = "dpapi:v1:";
     private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("BoxPhone.ProxyCredential.v1");
@@ -328,7 +328,7 @@ public static partial class ProxySecretProtector
         }
     }
 
-    private static partial class DpapiNative
+    private static class DpapiNative
     {
         private const int CryptProtectUiForbidden = 0x1;
 
@@ -339,9 +339,9 @@ public static partial class ProxySecretProtector
             public IntPtr pbData;
         }
 
-        [LibraryImport("crypt32.dll", SetLastError = true)]
+        [DllImport("crypt32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
-        private static partial bool CryptProtectData(
+        private static extern bool CryptProtectData(
             ref DataBlob pDataIn,
             IntPtr szDataDescr,
             ref DataBlob pOptionalEntropy,
@@ -350,9 +350,9 @@ public static partial class ProxySecretProtector
             int dwFlags,
             out DataBlob pDataOut);
 
-        [LibraryImport("crypt32.dll", SetLastError = true)]
+        [DllImport("crypt32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
-        private static partial bool CryptUnprotectData(
+        private static extern bool CryptUnprotectData(
             ref DataBlob pDataIn,
             IntPtr ppszDataDescr,
             ref DataBlob pOptionalEntropy,
@@ -361,8 +361,8 @@ public static partial class ProxySecretProtector
             int dwFlags,
             out DataBlob pDataOut);
 
-        [LibraryImport("kernel32.dll")]
-        private static partial IntPtr LocalFree(IntPtr hMem);
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr LocalFree(IntPtr hMem);
 
         public static byte[] Protect(byte[] plainBytes, byte[] entropyBytes)
             => Transform(plainBytes, entropyBytes, protect: true);
@@ -387,7 +387,7 @@ public static partial class ProxySecretProtector
 
                 if (!ok)
                 {
-                    int err = Marshal.GetLastPInvokeError();
+                    int err = Marshal.GetLastWin32Error();
                     throw new CryptographicException($"Windows DPAPI {(protect ? "CryptProtectData" : "CryptUnprotectData")} failed with Win32 error {err}.");
                 }
 

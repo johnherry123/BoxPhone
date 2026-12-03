@@ -118,8 +118,13 @@ public sealed class DeviceActorTests
         var proxy      = Substitute.For<IUpstreamProxy>();
         var killSwitch = Substitute.For<IKillSwitch>();
 
+        var touchSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         inputSink.InjectTouchAsync(Arg.Any<HardwareTouch>(), Arg.Any<CancellationToken>())
-            .Returns(ValueTask.CompletedTask);
+            .Returns(_ =>
+            {
+                touchSignal.TrySetResult();
+                return ValueTask.CompletedTask;
+            });
 
         await using var actor = new DeviceActor(
             TestLoggerFactory.Create<DeviceActor>(),
@@ -130,7 +135,7 @@ public sealed class DeviceActorTests
 
         var touch = new HardwareTouch(0, 0.5f, 0.5f, 180, TouchPhase.Begin);
         await actor.PostAsync(new ActorMessage.InjectManualTouch(touch));
-        await Task.Delay(100); // Give actor time to process
+        await touchSignal.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         await inputSink.Received().InjectTouchAsync(
             Arg.Any<HardwareTouch>(), Arg.Any<CancellationToken>());
@@ -154,16 +159,17 @@ public sealed class DeviceActorTests
                       "Rotation failed"));
 
         DeviceAlert? receivedAlert = null;
+        var alertSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var actor = new DeviceActor(
             TestLoggerFactory.Create<DeviceActor>(),
             MakeDescriptor(),
             inputSink, videoSrc, proxy, killSwitch);
 
-        actor.OnAlert += (alert) => { receivedAlert = alert; return ValueTask.CompletedTask; };
+        actor.OnAlert += (alert) => { receivedAlert = alert; alertSignal.TrySetResult(); return ValueTask.CompletedTask; };
         actor.Start();
 
         await actor.PostAsync(new ActorMessage.TriggerIpRotation());
-        await Task.Delay(300); // Let actor process rotation
+        await alertSignal.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         receivedAlert.Should().NotBeNull("failed rotation should fire an alert");
         receivedAlert!.Type.Should().Be(AlertType.IpRotationFailed);

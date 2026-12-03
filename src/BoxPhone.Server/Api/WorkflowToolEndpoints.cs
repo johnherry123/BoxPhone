@@ -72,6 +72,9 @@ public static class WorkflowToolEndpoints
             [FromBody] RunWorkflowRequest req,
             BoxPhoneDbContext db,
             DeviceActorSupervisor supervisor,
+            ShopeeAuthSessionManager authSessions,
+            DeviceControlLeaseManager leases,
+            HttpContext httpCtx,
             CancellationToken ct) =>
         {
             var entity = await db.Workflows.AsNoTracking()
@@ -89,15 +92,29 @@ public static class WorkflowToolEndpoints
                 return Results.BadRequest(new { error = "startAtGmt7 không hợp lệ (yyyy-MM-ddTHH:mm:ss hoặc HH:mm:ss, GMT+7)." });
             }
 
+            if (req.Serials is { Count: > 0 } && req.Serials.Any(s => !SecurityValidation.IsValidDeviceSerial(s)))
+                return Results.BadRequest(new { error = "Danh sách chứa mã thiết bị (serial) không hợp lệ." });
+
             var serials = req.Serials is { Count: > 0 }
-                ? req.Serials
+                ? req.Serials.Select(s => s.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
                 : supervisor.GetAllSnapshots().Select(s => s.Serial).ToList();
+
+            string ownerId = httpCtx.Request.Headers["X-Operator-Id"].FirstOrDefault()
+                          ?? httpCtx.User?.Identity?.Name
+                          ?? "admin-default";
 
             var started = new List<string>();
             var missing = new List<string>();
+            var blocked = new List<string>();
             int baseLeadMs = Math.Max(0, req.LeadMs ?? 150);
             foreach (string serial in serials)
             {
+                if (authSessions.IsAutomationBlocked(serial) || !leases.CanControl(serial, ownerId))
+                {
+                    blocked.Add(serial);
+                    continue;
+                }
+
                 var perDeviceDef = JsonSerializer.Deserialize<WorkflowDefinition>(
                     JsonSerializer.Serialize(def, OutJson),
                     new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? def;
@@ -118,13 +135,35 @@ public static class WorkflowToolEndpoints
                 bool ok = await supervisor.SendAsync(serial, new ActorMessage.StartWorkflow(entity.Id, json), ct);
                 (ok ? started : missing).Add(serial);
             }
-            return Results.Accepted(value: new { workflowId = entity.Id, started, notFound = missing });
+
+            if (started.Count == 0 && missing.Count == 0 && blocked.Count > 0)
+            {
+                return Results.Conflict(new
+                {
+                    error = "Thiết bị đang khóa tự động hóa do phiên OTP, cảnh báo F00/F01/CAPTCHA hoặc đang có khóa điều khiển.",
+                    workflowId = entity.Id,
+                    started,
+                    notFound = missing,
+                    blockedByAuthOrLock = blocked
+                });
+            }
+
+            return Results.Accepted(value: new
+            {
+                workflowId = entity.Id,
+                started,
+                notFound = missing,
+                blockedByAuthOrLock = blocked
+            });
         });
 
         grp.MapPost("/stop-all", async ([FromBody] StopWorkflowsRequest? req, DeviceActorSupervisor supervisor, CancellationToken ct) =>
         {
+            if (req?.Serials is { Count: > 0 } && req.Serials.Any(s => !SecurityValidation.IsValidDeviceSerial(s)))
+                return Results.BadRequest(new { error = "Danh sách chứa mã thiết bị (serial) không hợp lệ." });
+
             var serials = req?.Serials is { Count: > 0 }
-                ? req.Serials
+                ? req.Serials.Select(s => s.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
                 : supervisor.GetAllSnapshots().Select(s => s.Serial).ToList();
 
             foreach (string serial in serials)

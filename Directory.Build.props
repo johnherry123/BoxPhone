@@ -1,5 +1,7 @@
 <Project>
   <PropertyGroup>
-    <NoWarn>$(NoWarn);NU1902;NU1903</NoWarn>
+    <NuGetAudit>true</NuGetAudit>
+    <NuGetAuditLevel>moderate</NuGetAuditLevel>
+    <NuGetAuditMode>all</NuGetAuditMode>
   </PropertyGroup>
 </Project>

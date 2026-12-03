@@ -23,6 +23,8 @@ public static class CoreServiceExtensions
         builder.Services.AddSingleton<PcUsbNetworkCoordinator>();
         builder.Services.AddSingleton<ITelemetryPublisher, SignalRTelemetryPublisher>();
         builder.Services.AddSingleton<ShopeeAuthSessionManager>();
+        builder.Services.AddSingleton<DeviceControlLeaseManager>();
+        builder.Services.AddSingleton<RemoteControlAuditTracker>();
 
         string yoloModelPath = builder.Configuration["BoxPhone:YoloModelPath"] ?? "models/yolov8n_ui.onnx";
         builder.Services.AddSingleton<IVisionEngine>(sp => new YoloOnnxVisionEngine(
@@ -77,7 +79,9 @@ public static class CoreServiceExtensions
             sp.GetRequiredService<DeviceActorSupervisor>(),
             sp.GetRequiredService<ILogger<OrderCaptureCoordinator>>(),
             sp.GetService<ITelemetryPublisher>(),
-            Path.Combine(builder.Environment.ContentRootPath, "data")));
+            Path.Combine(builder.Environment.ContentRootPath, "data"),
+            sp.GetService<ShopeeAuthSessionManager>(),
+            sp.GetService<PublicShareTunnelService>()));
         builder.Services.AddHostedService(sp => sp.GetRequiredService<OrderCaptureCoordinator>());
         builder.Services.AddSingleton<OrderTrackingBackgroundService>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<OrderTrackingBackgroundService>());

@@ -64,10 +64,24 @@ public sealed class Batch4AndroidTests
         await serverTask;
     }
 
+    private sealed class CancelOnFlushStream : MemoryStream
+    {
+        private CancellationTokenSource? _armedCts;
+
+        public void ArmCancelOnNextFlush(CancellationTokenSource cts) => _armedCts = cts;
+
+        public override async Task FlushAsync(CancellationToken cancellationToken)
+        {
+            await base.FlushAsync(cancellationToken);
+            var cts = Interlocked.Exchange(ref _armedCts, null);
+            cts?.Cancel();
+        }
+    }
+
     [Fact]
     public async Task ScrcpyControlSocket_IgnoresNonFiniteTouchAndReleasesKeyOnCancel()
     {
-        using var ms = new MemoryStream();
+        using var ms = new CancelOnFlushStream();
         using var ctrl = new ScrcpyControlSocket(null, ms, TestLoggerFactory.Create<ScrcpyControlSocket>(), "SER-TEST");
 
         // Pre-seed UHID via reflection? Let's call InjectTouchViaUhidAsync first on valid touch to create UHID cleanly,
@@ -86,8 +100,10 @@ public sealed class Batch4AndroidTests
         long beforeKey = ms.Length;
         Func<Task> act = async () => await ctrl.PressBackAsync(cts.Token);
         await act.Should().ThrowAsync<OperationCanceledException>();
-        // KeyDown wasn't sent if already canceled before write; test delay cancel specifically:
-        using var cts2 = new CancellationTokenSource(TimeSpan.FromMilliseconds(15));
+        // KeyDown wasn't sent if already canceled before write; deterministically cancel right after KeyDown flush
+        // so Task.Delay is canceled cleanly under any host timer/CPU load and finally still emits KeyUp.
+        using var cts2 = new CancellationTokenSource();
+        ms.ArmCancelOnNextFlush(cts2);
         Func<Task> act2 = async () => await ctrl.PressBackAsync(cts2.Token);
         await act2.Should().ThrowAsync<OperationCanceledException>();
         ms.Length.Should().BeGreaterThan(beforeKey + 10, because: "KeyUp must still be emitted in finally when hold delay cancels");

@@ -19,6 +19,7 @@ public static class PersistenceServiceExtensions
                     configuration.GetConnectionString("Default") ?? "Data Source=boxphone.db",
                     sql => sql.CommandTimeout(30))
                 .AddInterceptors(sqliteWalInterceptor));
+        services.AddSingleton<DatabaseMaintenanceService>();
         return services;
     }
 }

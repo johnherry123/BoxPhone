@@ -313,10 +313,15 @@ public class OrderExcelAndT3Service
             && !hookSecret.Contains("CHANGE_THIS", StringComparison.OrdinalIgnoreCase)
             && !hookSecret.Contains("boxphone-t3-default", StringComparison.OrdinalIgnoreCase);
 
+        string deliveryId = Guid.NewGuid().ToString("N");
+        var sentAtUtc     = DateTimeOffset.UtcNow;
+
         var webhookPayload = new
         {
+            deliveryId,
+            sentAtUtc,
             reportDate   = dateKey,
-            generatedUtc = DateTimeOffset.UtcNow,
+            generatedUtc = sentAtUtc,
             summary      = new { total, completed, inTransit = transit, cancelledOrFailed = cancelled },
             orders       = orders.Select(OrderDtoMapper.ToDto).ToList()
         };
@@ -393,6 +398,8 @@ public class OrderExcelAndT3Service
                         using var req = new HttpRequestMessage(HttpMethod.Post, safeHookUri);
                         req.Headers.TryAddWithoutValidation("X-BoxPhone-Signature-256", $"sha256={signatureHex}");
                         req.Headers.TryAddWithoutValidation("X-BoxPhone-Report-Date", dateKey);
+                        req.Headers.TryAddWithoutValidation("X-BoxPhone-Delivery-Id", deliveryId);
+                        req.Headers.TryAddWithoutValidation("X-BoxPhone-Timestamp", sentAtUtc.ToUnixTimeSeconds().ToString());
                         req.Content = new ByteArrayContent(jsonBytes);
                         req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 

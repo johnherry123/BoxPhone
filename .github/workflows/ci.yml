@@ -1,0 +1,47 @@
+name: BoxPhone CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-audit-test:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore BoxPhone.slnx
+
+      - name: Check NuGet vulnerability advisories
+        shell: pwsh
+        run: |
+          $out = dotnet list BoxPhone.slnx package --vulnerable --include-transitive 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($out -match "has the following vulnerable packages") {
+            Write-Error "Vulnerable NuGet package advisories detected."
+            exit 1
+          }
+
+      - name: Build solution (Release)
+        run: dotnet build BoxPhone.slnx -c Release --no-restore -warnaserror
+
+      - name: Run full test suite with coverage
+        run: dotnet test tests/BoxPhone.Tests/BoxPhone.Tests.csproj -c Release --no-build --collect:"XPlat Code Coverage" --results-directory TestResults
+
+      - name: Upload coverage reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: boxphone-test-coverage
+          path: TestResults/**/coverage.cobertura.xml

@@ -593,6 +593,7 @@
         entry.idxEl.textContent = `#${String(d.index || (idx + 1)).padStart(2, '0')}`;
         entry.setOnline(d.online !== false);
         const canAct = allowControl && d.online !== false;
+        if (!canAct && typeof entry.releaseDrag === 'function') entry.releaseDrag();
         entry.wrap.classList.toggle('interactive', canAct);
         entry.quickStrip.hidden = !canAct;
         entry.chin.hidden = !canAct;
@@ -601,6 +602,7 @@
 
       for (const [s, entry] of cards.entries()) {
         if (!seen.has(s)) {
+          if (typeof entry.releaseDrag === 'function') entry.releaseDrag();
           entry.player?.destroy();
           entry.el.remove();
           cards.delete(s);
@@ -608,10 +610,33 @@
       }
     }
 
-    let pasteChain = Promise.resolve();
+    const pasteChains = new Map();
     function queuePaste(serial, txt) {
-      pasteChain = pasteChain.then(() => sendAction(serial, { type: 'paste', text: txt })).catch(() => {});
-      return pasteChain;
+      const prev = pasteChains.get(serial) || Promise.resolve();
+      const next = prev.then(() => sendAction(serial, { type: 'paste', text: txt }));
+      pasteChains.set(serial, next.catch(() => {}));
+      return next;
+    }
+
+    async function reportCustomerIssue(serial, code) {
+      try {
+        const res = await fetch(
+          `${apiBase}/api/customer/${encodeURIComponent(creds.id)}/report-issue/${encodeURIComponent(serial)}?k=${encodeURIComponent(creds.key)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code })
+          }
+        );
+        if (res.ok) {
+          showToast(`Đã ghi nhận báo lỗi ${code} — hệ thống đã tạm dừng tác vụ nền để bạn kiểm tra.`);
+        } else {
+          const err = await res.json().catch(() => ({}));
+          showToast(err.error || `Không gửi được báo lỗi (HTTP ${res.status})`);
+        }
+      } catch (_) {
+        showToast('Mất kết nối tới máy chủ');
+      }
     }
 
     async function sendAction(serial, payload) {
@@ -642,6 +667,7 @@
             <span class="phone-idx">#${String(num).padStart(2, '0')}</span><span class="phone-name"></span>
           </div>
           <div class="head-actions">
+            <button type="button" class="mini-head-btn btn-report-issue" title="Báo lỗi màn hình (F00 / F01 / Captcha)">⚠ Báo lỗi</button>
             <button type="button" class="mini-head-btn btn-refresh-vid" title="Làm nét lại hình ảnh ngay">↻ Làm nét</button>
             <span class="live-pill">LIVE</span>
           </div>
@@ -689,11 +715,29 @@
 
       let player = null;
       let currentOnline = false;
+      let dragging = false;
+      let lastMoveTs = 0;
+      let lastX = 0.5, lastY = 0.5;
+      let wheelBusy = false;
+      const wheelTimers = [];
+
+      function clearWheelTimers() {
+        while (wheelTimers.length) clearTimeout(wheelTimers.pop());
+        wheelBusy = false;
+      }
+
+      function releaseDrag() {
+        clearWheelTimers();
+        if (!dragging) return;
+        dragging = false;
+        if (player) player.sendControl(buildControlPacket(OP_TOUCH_END, lastX, lastY));
+      }
 
       function setOnline(isOnline) {
         if (isOnline === currentOnline) return;
         currentOnline = isOnline;
         if (!isOnline) {
+          releaseDrag();
           player?.destroy();
           player = null;
           pill.className = 'offline-pill';
@@ -722,6 +766,13 @@
 
       setOnline(dev.online !== false);
 
+      el.querySelector('.btn-report-issue').addEventListener('click', () => {
+        const picked = prompt('Nhập mã lỗi hiển thị (F00, F01, CAPTCHA, OTP_TIMEOUT, OTP_FAILED):', 'F00');
+        if (!picked) return;
+        const cleanCode = picked.trim().toUpperCase();
+        reportCustomerIssue(dev.serial, cleanCode);
+      });
+
       el.querySelector('.btn-refresh-vid').addEventListener('click', () => {
         player?.requestKeyframe();
         sendAction(dev.serial, { type: 'refresh-video' });
@@ -736,8 +787,6 @@
         });
       });
 
-      let dragging = false;
-      let lastMoveTs = 0;
       canvas.addEventListener('pointerdown', (e) => {
         if (!allowControl) {
           showToast('Đường dẫn này đang ở chế độ Chỉ xem trực tiếp');
@@ -750,6 +799,7 @@
         lastMoveTs = 0;
         spawnRipple(wrap, e);
         const p = normalizeCanvasPoint(canvas, e);
+        lastX = p.x; lastY = p.y;
         player.sendControl(buildControlPacket(OP_TOUCH_BEGIN, p.x, p.y));
         e.preventDefault();
       }, { passive: false });
@@ -761,6 +811,7 @@
         if (now - lastMoveTs < 16) return;
         lastMoveTs = now;
         const p = normalizeCanvasPoint(canvas, e);
+        lastX = p.x; lastY = p.y;
         player.sendControl(buildControlPacket(OP_TOUCH_MOVE, p.x, p.y));
       });
 
@@ -769,13 +820,14 @@
         dragging = false;
         if (!allowControl || !player) return;
         const p = normalizeCanvasPoint(canvas, e);
+        lastX = p.x; lastY = p.y;
         player.sendControl(buildControlPacket(OP_TOUCH_END, p.x, p.y));
       };
       canvas.addEventListener('pointerup', endTouch);
       canvas.addEventListener('pointercancel', endTouch);
+      window.addEventListener('blur', releaseDrag);
 
       // Mouse wheel scroll for desktop customers
-      let wheelBusy = false;
       canvas.addEventListener('wheel', (e) => {
         if (!allowControl || !player) return;
         e.preventDefault();
@@ -787,12 +839,12 @@
         const steps = 5;
         player.sendControl(buildControlPacket(OP_TOUCH_BEGIN, p.x, sy));
         for (let i = 1; i <= steps; i++) {
-          setTimeout(() => player?.sendControl(buildControlPacket(OP_TOUCH_MOVE, p.x, Math.max(0.06, Math.min(0.94, sy + (dy * i / steps))))), i * 16);
+          wheelTimers.push(setTimeout(() => player?.sendControl(buildControlPacket(OP_TOUCH_MOVE, p.x, Math.max(0.06, Math.min(0.94, sy + (dy * i / steps))))), i * 16));
         }
-        setTimeout(() => {
+        wheelTimers.push(setTimeout(() => {
           player?.sendControl(buildControlPacket(OP_TOUCH_END, p.x, Math.max(0.06, Math.min(0.94, sy + dy))));
-          wheelBusy = false;
-        }, steps * 16 + 20);
+          clearWheelTimers();
+        }, steps * 16 + 20));
       }, { passive: false });
 
       typeBar.addEventListener('submit', async (e) => {
@@ -803,10 +855,13 @@
         await queuePaste(dev.serial, txt);
       });
 
-      const pressHardwareKey = (k) => {
+      const pressHardwareKey = async (k) => {
+        if (!allowControl) return;
+        // Wait for any queued HTTP text/paste keystrokes on this device so Backspace/Enter never overtake digits.
+        await (pasteChains.get(dev.serial) || Promise.resolve());
         if (!allowControl) return;
         if (player?.isConnected) player.sendControl(buildControlPacket(OP_KEY_PRESS, k, 0));
-        else sendAction(dev.serial, { type: 'key', keyCode: k });
+        else await sendAction(dev.serial, { type: 'key', keyCode: k });
       };
 
       typeBar.querySelectorAll('[data-key]').forEach((btn) => {
@@ -824,11 +879,21 @@
         });
       });
 
-      wrap.addEventListener('keydown', (e) => {
+      wrap.addEventListener('keydown', async (e) => {
         if (!allowControl) return;
-        if (e.key === 'Backspace') { e.preventDefault(); pressHardwareKey(67); }
-        else if (e.key === 'Enter') { e.preventDefault(); pressHardwareKey(66); }
-        else if (e.key === 'Escape') { e.preventDefault(); pressHardwareKey(4); }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
+          e.preventDefault();
+          try {
+            const clip = await navigator.clipboard.readText();
+            if (clip) await queuePaste(dev.serial, clip);
+          } catch (_) {
+            showToast('Hãy dán văn bản vào ô nhập bên dưới để gửi.');
+          }
+          return;
+        }
+        if (e.key === 'Backspace') { e.preventDefault(); await pressHardwareKey(67); }
+        else if (e.key === 'Enter') { e.preventDefault(); await pressHardwareKey(66); }
+        else if (e.key === 'Escape') { e.preventDefault(); await pressHardwareKey(4); }
         else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
           e.preventDefault();
           queuePaste(dev.serial, e.key);
@@ -839,6 +904,7 @@
         el,
         get player() { return player; },
         setOnline,
+        releaseDrag,
         wrap,
         loader,
         quickStrip,

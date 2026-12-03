@@ -705,6 +705,7 @@ function wireCanvasInteractive(canvas, serial) {
 
   let dragging = false;
   let lastMoveTs = 0;
+  let lastDragX = 0.5, lastDragY = 0.5;
 
   canvas.addEventListener('pointerdown', (e) => {
     canvas.focus({ preventScroll: true });
@@ -713,6 +714,7 @@ function wireCanvasInteractive(canvas, serial) {
     lastMoveTs = 0;
     spawnTouchRipple(canvas.parentElement, e);
     const { x, y } = toNorm(e);
+    lastDragX = x; lastDragY = y;
     send(OP_TOUCH_BEGIN, x, y);
     e.preventDefault();
   }, { passive: false });
@@ -723,6 +725,7 @@ function wireCanvasInteractive(canvas, serial) {
     if (now - lastMoveTs < 16) return;
     lastMoveTs = now;
     const { x, y } = toNorm(e);
+    lastDragX = x; lastDragY = y;
     send(OP_TOUCH_MOVE, x, y);
   });
 
@@ -730,10 +733,16 @@ function wireCanvasInteractive(canvas, serial) {
     if (!dragging) return;
     dragging = false;
     const { x, y } = toNorm(e);
+    lastDragX = x; lastDragY = y;
     send(OP_TOUCH_END, x, y);
   };
   canvas.addEventListener('pointerup', stopDrag);
   canvas.addEventListener('pointercancel', stopDrag);
+  window.addEventListener('blur', () => {
+    if (!dragging) return;
+    dragging = false;
+    send(OP_TOUCH_END, lastDragX, lastDragY);
+  });
 
   // Mouse wheel → smooth finger scroll
   let wheelLock = false;
@@ -1037,7 +1046,9 @@ function openStudioModal(serial) {
 
   wireCanvasInteractive(freshCanvas, serial);
   document.getElementById('focus-modal').hidden = false;
-  wakeDevice(serial, true);
+  const authSnap = STATE.authSessions.get(serial);
+  const authActive = authSnap && ['AuthenticationPending', 'OtpRequesting', 'OtpSent', 'OtpVerifying', 'VerificationRequired'].includes(authSnap.state);
+  if (!authActive) wakeDevice(serial, true);
   setTimeout(() => freshCanvas.focus(), 60);
 }
 
@@ -1229,7 +1240,11 @@ function enqueueDeviceKeyHttp(serial, keyCode) {
   return next;
 }
 
-function pressKeySingle(serial, keyCode) {
+async function pressKeySingle(serial, keyCode) {
+  const pendingPaste = PASTE_QUEUES.get(serial);
+  if (pendingPaste) {
+    try { await pendingPaste; } catch (_) { }
+  }
   const player = (STATE.focusSerial === serial && STATE.focusPlayer?.isConnected)
     ? STATE.focusPlayer
     : STATE.players.get(serial);

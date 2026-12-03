@@ -20,6 +20,8 @@ public static class AuthServiceExtensions
                 builder.Configuration["T3Integration:WebhookSecret"],
                 builder.Configuration["T3Integration:WebhookUrl"]);
         }
+        string? validIssuer   = builder.Configuration["Jwt:ValidIssuer"];
+        string? validAudience = builder.Configuration["Jwt:ValidAudience"];
         builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             .AddJwtBearer(opt =>
             {
@@ -27,8 +29,13 @@ public static class AuthServiceExtensions
                 {
                     ValidateIssuerSigningKey = true,
                     IssuerSigningKey         = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey)),
-                    ValidateIssuer           = false,
-                    ValidateAudience         = false,
+                    RequireSignedTokens      = true,
+                    RequireExpirationTime    = true,
+                    ValidateLifetime         = true,
+                    ValidateIssuer           = !string.IsNullOrWhiteSpace(validIssuer),
+                    ValidIssuer              = validIssuer,
+                    ValidateAudience         = !string.IsNullOrWhiteSpace(validAudience),
+                    ValidAudience            = validAudience,
                     ClockSkew                = TimeSpan.FromMinutes(1),
                     ValidAlgorithms          = [SecurityAlgorithms.HmacSha256]
                 };

@@ -34,6 +34,8 @@ public static class ShareEndpoints
     private const int MaxShareExpireHours = 24 * 365;
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> FrameFallbackGates =
         new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> CustomerActionGates =
+        new(StringComparer.OrdinalIgnoreCase);
 
     public static void MapShareEndpoints(this IEndpointRouteBuilder app)
     {
@@ -99,7 +101,7 @@ public static class ShareEndpoints
             var entity = new ShareLinkEntity
             {
                 Id                = id,
-                SecretKey         = secret,
+                SecretKey         = ProxySecretProtector.Protect(secret) ?? string.Empty,
                 SecretKeyHash     = HashToken(secret),
                 CustomerName      = name,
                 AllowedSerialsCsv = string.Join(',', serials),
@@ -189,11 +191,14 @@ public static class ShareEndpoints
             CancellationToken ct) =>
         {
             string url = (req.ViewerBaseUrl ?? string.Empty).Trim().TrimEnd('/');
-            if (!string.IsNullOrEmpty(url) &&
-                (!Uri.TryCreate(url, UriKind.Absolute, out var parsed) ||
-                 (parsed.Scheme != Uri.UriSchemeHttp && parsed.Scheme != Uri.UriSchemeHttps)))
+            if (!string.IsNullOrEmpty(url))
             {
-                return Results.BadRequest(new { error = "ViewerBaseUrl phải dùng giao thức http:// hoặc https://." });
+                if (!SecurityValidation.ValidateOutboundHttpUrl(url, OutboundUrlPolicy.DeviceBrowserUrl, out var parsed, out string? urlErr) ||
+                    parsed is null)
+                {
+                    return Results.BadRequest(new { error = urlErr ?? "ViewerBaseUrl phải dùng giao thức http:// hoặc https:// an toàn." });
+                }
+                url = parsed.AbsoluteUri.TrimEnd('/');
             }
             string cfgPath = Path.Combine(env.ContentRootPath, "viewer-config.json");
             string json = JsonSerializer.Serialize(new { viewerBaseUrl = url });
@@ -291,6 +296,11 @@ public static class ShareEndpoints
                 ctx.Response.StatusCode = 429;
                 return;
             }
+            if (!SecurityValidation.IsValidDeviceSerial(serial))
+            {
+                ctx.Response.StatusCode = 400;
+                return;
+            }
 
             var (ok, _, share, serials) = await ValidateCustomerAccessAsync(db, id, k, ct);
             if (!ok || share is null || !serials.Contains(serial, StringComparer.OrdinalIgnoreCase))
@@ -299,7 +309,7 @@ public static class ShareEndpoints
                 return;
             }
 
-            var kickToken = tunnel.RegisterViewerConnection(share.Id, share.AllowControl);
+            var kickToken = tunnel.RegisterViewerConnection(share.Id, share.AllowControl, serial);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, kickToken);
             try
             {
@@ -308,11 +318,12 @@ public static class ShareEndpoints
                     serial,
                     linked.Token,
                     canControl: () => tunnel.IsControlAllowed(share.Id),
-                    allowSyncBroadcast: false);
+                    allowSyncBroadcast: false,
+                    controllerId: $"share:{id}");
             }
             finally
             {
-                tunnel.UnregisterViewerConnection(share.Id);
+                tunnel.UnregisterViewerConnection(share.Id, serial);
             }
         });
 
@@ -327,10 +338,15 @@ public static class ShareEndpoints
         {
             if (CustomerRateLimiter.IsRateLimited(ctx))
                 return Results.StatusCode(429);
+            if (!SecurityValidation.IsValidDeviceSerial(serial))
+                return Results.BadRequest(new { error = "Serial thiết bị không hợp lệ." });
 
             var (ok, _, _, serials) = await ValidateCustomerAccessAsync(db, id, k, ct);
             if (!ok || !serials.Contains(serial, StringComparer.OrdinalIgnoreCase))
                 return Results.StatusCode(403);
+
+            ctx.Response.Headers.CacheControl = "no-store, no-cache, max-age=0";
+            ctx.Response.Headers.Pragma = "no-cache";
 
             if (DecoderRegistry.TryGet(serial, out var decoder) && decoder is not null)
             {
@@ -374,6 +390,10 @@ public static class ShareEndpoints
             [FromBody] CustomerActionRequest req,
             BoxPhoneDbContext db,
             DeviceActorSupervisor supervisor,
+            DeviceControlLeaseManager leases,
+            PublicShareTunnelService tunnel,
+            RemoteControlAuditTracker diagnostics,
+            ShopeeAuthSessionManager authSessions,
             CancellationToken ct) =>
         {
             if (CustomerRateLimiter.IsRateLimited(ctx))
@@ -381,51 +401,92 @@ public static class ShareEndpoints
                 ctx.Response.StatusCode = 429;
                 return Results.StatusCode(429);
             }
+            if (!SecurityValidation.IsValidDeviceSerial(serial))
+                return Results.BadRequest(new { error = "Serial thiết bị không hợp lệ." });
 
             var (ok, err, share, serials) = await ValidateCustomerAccessAsync(db, id, k, ct);
             if (!ok || share is null || !serials.Contains(serial, StringComparer.OrdinalIgnoreCase))
                 return Results.Json(new { error = err ?? "Không có quyền truy cập thiết bị này." }, statusCode: 403);
 
             string type = (req.Type ?? string.Empty).Trim().ToLowerInvariant();
+            string ctlSession = $"share:{id}";
+            string? corrId = authSessions.GetSnapshot(serial).CorrelationId;
+            if (string.IsNullOrWhiteSpace(corrId)) corrId = null;
+
             if (type == "refresh-video")
             {
-                if (ScrcpyControlRegistry.TryGet(serial, out var vCtrl) && vCtrl is not null)
-                    await vCtrl.WakeScreenAsync(ct);
+                // Never inject KEYCODE_WAKEUP (224) on video refresh (prevents synthetic KeyEvent into foreground app).
+                diagnostics.RecordOperation(serial, ctlSession, "refresh-video", true, corrId);
                 return Results.Ok(new { ok = true });
             }
 
             if (!share.AllowControl)
                 return Results.Json(new { error = "Link này đang ở chế độ Chỉ Xem trực tiếp." }, statusCode: 403);
-
-            if (type == "open-app")
+            if (!leases.CanControl(serial, ctlSession))
             {
-                string appCmd = QuickActionCommands.ForCustomer(req.Text);
-                if (string.IsNullOrEmpty(appCmd))
-                    return Results.BadRequest(new { error = "Ứng dụng không hỗ trợ." });
-
-                if (ScrcpyControlRegistry.SharedAdb is { } adbApp)
-                    await adbApp.ShellCommandAsync(serial, appCmd, ct);
-                return Results.Ok(new { ok = true });
+                diagnostics.RecordLeaseBlocked(serial, ctlSession);
+                return Results.Json(new { error = "Kỹ thuật viên đang khóa thao tác trực tiếp trên thiết bị này." }, statusCode: 423);
             }
 
-            if (type == "wake")
+            tunnel.MarkDeviceCustomerActivity(share.Id, serial);
+            var actionGate = CustomerActionGates.GetOrAdd(serial, _ => new SemaphoreSlim(1, 1));
+            await actionGate.WaitAsync(ct);
+            try
             {
-                if (ScrcpyControlRegistry.TryGet(serial, out var ctrl) && ctrl is not null)
-                    await ctrl.WakeScreenAsync(ct);
-                if (ScrcpyControlRegistry.SharedAdb is { } adb)
+                if (type == "open-app")
                 {
-                    try { await adb.ShellCommandAsync(serial, "input keyevent 224; wm dismiss-keyguard", ct); }
-                    catch { }
+                    string appCmd = QuickActionCommands.ForCustomer(req.Text);
+                    if (string.IsNullOrEmpty(appCmd))
+                        return Results.BadRequest(new { error = "Ứng dụng không hỗ trợ." });
+
+                    if (ScrcpyControlRegistry.SharedAdb is { } adbApp)
+                    {
+                        await adbApp.ShellCommandAsync(serial, appCmd, ct);
+                        diagnostics.RecordOperation(serial, ctlSession, $"open-app:{req.Text}", true, corrId);
+                        return Results.Ok(new { ok = true });
+                    }
+                    diagnostics.RecordOperation(serial, ctlSession, "open-app", false, corrId, connectionErr: "ADB not ready");
+                    return Results.Json(new { error = "Kết nối ADB chưa sẵn sàng." }, statusCode: 503);
                 }
-                return Results.Ok(new { ok = true });
-            }
 
-            if (type == "key" && req.KeyCode is > 0 and <= 350)
-            {
-                var code = (AndroidKeyCode)req.KeyCode.Value;
-                if (ScrcpyControlRegistry.TryGet(serial, out var ctrl) && ctrl is not null)
+                if (type == "wake")
                 {
-                    await ctrl.InjectKeyAsync(new HardwareKey(code, KeyAction.Down), ct);
+                    if (ScrcpyControlRegistry.TryGet(serial, out var ctrl) && ctrl is not null)
+                        await ctrl.WakeScreenAsync(ct);
+                    if (ScrcpyControlRegistry.SharedAdb is { } adb)
+                    {
+                        try { await adb.ShellCommandAsync(serial, "input keyevent 224; wm dismiss-keyguard", ct); }
+                        catch { }
+                    }
+                    diagnostics.RecordOperation(serial, ctlSession, "wake", true, corrId);
+                    return Results.Ok(new { ok = true });
+                }
+
+                if (type == "key" && req.KeyCode is > 0 and <= 350)
+                {
+                    var code = (AndroidKeyCode)req.KeyCode.Value;
+                    if (ScrcpyControlRegistry.TryGet(serial, out var ctrl) && ctrl is not null)
+                    {
+                        await ctrl.InjectKeyAsync(new HardwareKey(code, KeyAction.Down), ct);
+                        try
+                        {
+                            await Task.Delay(25, ct);
+                        }
+                        finally
+                        {
+                            using var upCts = new CancellationTokenSource(1_000);
+                            try { await ctrl.InjectKeyAsync(new HardwareKey(code, KeyAction.Up), upCts.Token); } catch { }
+                        }
+                        diagnostics.RecordOperation(serial, ctlSession, $"key:{req.KeyCode.Value}", true, corrId);
+                        return Results.Ok(new { ok = true });
+                    }
+
+                    bool sent = await supervisor.SendAsync(serial, new ActorMessage.InjectManualKey(new HardwareKey(code, KeyAction.Down)), ct);
+                    if (!sent)
+                    {
+                        diagnostics.RecordOperation(serial, ctlSession, $"key:{req.KeyCode.Value}", false, corrId, connectionErr: "Device actor unavailable");
+                        return Results.Json(new { error = "Kênh điều khiển đang kết nối lại, vui lòng thử lại." }, statusCode: 503);
+                    }
                     try
                     {
                         await Task.Delay(25, ct);
@@ -433,35 +494,72 @@ public static class ShareEndpoints
                     finally
                     {
                         using var upCts = new CancellationTokenSource(1_000);
-                        try { await ctrl.InjectKeyAsync(new HardwareKey(code, KeyAction.Up), upCts.Token); } catch { }
+                        try { await supervisor.SendAsync(serial, new ActorMessage.InjectManualKey(new HardwareKey(code, KeyAction.Up)), upCts.Token); } catch { }
                     }
+                    diagnostics.RecordOperation(serial, ctlSession, $"key:{req.KeyCode.Value}", true, corrId);
                     return Results.Ok(new { ok = true });
                 }
 
-                await supervisor.SendAsync(serial, new ActorMessage.InjectManualKey(new HardwareKey(code, KeyAction.Down)), ct);
-                try
+                if (type == "paste" && !string.IsNullOrEmpty(req.Text))
                 {
-                    await Task.Delay(25, ct);
+                    if (req.Text.IndexOf('\0') >= 0)
+                        return Results.BadRequest(new { error = "Nội dung chứa ký tự không hợp lệ." });
+                    string safeText = req.Text.Length > 500 ? req.Text[..500] : req.Text;
+                    if (ScrcpyControlRegistry.TryGet(serial, out var ctrl) && ctrl is not null)
+                    {
+                        await ctrl.SendTextSmartAsync(safeText, ct);
+                        // Privacy invariant: NEVER log req.Text / OTP / sensitive clipboard payload; record length only.
+                        diagnostics.RecordOperation(serial, ctlSession, $"text-input(len={safeText.Length})", true, corrId);
+                        return Results.Ok(new { ok = true, length = safeText.Length });
+                    }
+                    diagnostics.RecordOperation(serial, ctlSession, "text-input", false, corrId, connectionErr: "Scrcpy control channel inactive");
+                    return Results.Json(new { error = "Kênh điều khiển bàn phím đang khởi động lại, vui lòng thử lại sau giây lát." }, statusCode: 503);
                 }
-                finally
-                {
-                    using var upCts = new CancellationTokenSource(1_000);
-                    try { await supervisor.SendAsync(serial, new ActorMessage.InjectManualKey(new HardwareKey(code, KeyAction.Up)), upCts.Token); } catch { }
-                }
-                return Results.Ok(new { ok = true });
-            }
 
-            if (type == "paste" && !string.IsNullOrEmpty(req.Text))
+                return Results.BadRequest(new { error = "Thao tác không hợp lệ." });
+            }
+            finally
             {
-                string safeText = req.Text.Length > 500 ? req.Text[..500] : req.Text;
-                if (ScrcpyControlRegistry.TryGet(serial, out var ctrl) && ctrl is not null)
-                {
-                    await ctrl.SendTextSmartAsync(safeText, ct);
-                    return Results.Ok(new { ok = true });
-                }
+                actionGate.Release();
+            }
+        });
+
+        // Customer Issue Report (allowlisted error codes ONLY: F00, F01, CAPTCHA, OTP_TIMEOUT, etc. — zero free-text/OTP)
+        app.MapPost("/api/customer/{id}/report-issue/{serial}", async (
+            HttpContext ctx,
+            string id,
+            string serial,
+            [FromQuery] string? k,
+            [FromBody] CustomerReportIssueRequest req,
+            BoxPhoneDbContext db,
+            ShopeeAuthSessionManager authSessions,
+            RemoteControlAuditTracker diagnostics,
+            CancellationToken ct) =>
+        {
+            if (CustomerRateLimiter.IsRateLimited(ctx))
+                return Results.StatusCode(429);
+            if (!SecurityValidation.IsValidDeviceSerial(serial))
+                return Results.BadRequest(new { error = "Serial thiết bị không hợp lệ." });
+
+            var (ok, err, _, serials) = await ValidateCustomerAccessAsync(db, id, k, ct);
+            if (!ok || !serials.Contains(serial, StringComparer.OrdinalIgnoreCase))
+                return Results.Json(new { error = err ?? "Không có quyền truy cập thiết bị này." }, statusCode: 403);
+
+            if (!RemoteControlAuditTracker.IsAllowedReportedCode(req.Code, out string normalizedCode))
+                return Results.BadRequest(new { error = "Mã lỗi báo cáo không nằm trong danh sách cho phép (F00, F01, CAPTCHA, OTP_TIMEOUT, OTP_FAILED, SCREEN_FROZEN, INPUT_ISSUE)." });
+
+            string ctlSession = $"share:{id}";
+            if (normalizedCode is "F00" or "F01" or "F02" or "D01" or "M01" or "M02"
+                or "CAPTCHA" or "CAPTCHA_REQUIRED" or "OTP_TIMEOUT" or "OTP_FAILED"
+                or "OTP_EXPIRED" or "OTP_INVALID" or "ACCOUNT_RESTRICTED" or "HTTP_429")
+            {
+                await authSessions.RecordProviderOutcomeAsync(
+                    serial, normalizedCode, httpStatusCode: null, message: $"Customer reported {normalizedCode} via remote share.", ct: ct);
             }
 
-            return Results.BadRequest(new { error = "Thao tác không hợp lệ." });
+            string? corrId = authSessions.GetSnapshot(serial).CorrelationId;
+            diagnostics.RecordReportedIssue(serial, normalizedCode, "CustomerViewer", ctlSession, string.IsNullOrWhiteSpace(corrId) ? null : corrId);
+            return Results.Ok(new { recorded = true, code = normalizedCode });
         });
     }
 
@@ -481,7 +579,7 @@ public static class ShareEndpoints
         bool keyMatch = share is not null
             && (!string.IsNullOrEmpty(share.SecretKeyHash)
                 ? FixedEquals(share.SecretKeyHash, providedHash)
-                : FixedEquals(share.SecretKey, secretKey.Trim()));
+                : FixedEquals(ProxySecretProtector.Unprotect(share.SecretKey) ?? string.Empty, secretKey.Trim()));
         if (share is null || !keyMatch)
             return (false, "Đường dẫn xem không tồn tại hoặc đã bị thu hồi.", null, []);
 
@@ -512,7 +610,7 @@ public static class ShareEndpoints
         return new
         {
             r.Id,
-            r.SecretKey,
+            SecretKey = ProxySecretProtector.Unprotect(r.SecretKey) ?? string.Empty,
             r.CustomerName,
             serials,
             r.AllowControl,
@@ -526,7 +624,7 @@ public static class ShareEndpoints
 
     private static string[] NormalizeSerials(IEnumerable<string>? list)
         => (list ?? [])
-            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Where(s => SecurityValidation.IsValidDeviceSerial(s?.Trim()))
             .Select(s => s.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
@@ -561,3 +659,5 @@ public static class ShareEndpoints
         return string.Empty;
     }
 }
+
+public sealed record CustomerReportIssueRequest(string Code);

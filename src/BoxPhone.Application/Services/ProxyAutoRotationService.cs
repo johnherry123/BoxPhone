@@ -20,6 +20,7 @@ public sealed class ProxyAutoRotationService : BackgroundService
     private readonly DeviceActorSupervisor             _supervisor;
     private readonly HardKillSwitch?                   _killSwitch;
     private readonly ShopeeAuthSessionManager?         _authSessions;
+    private readonly PublicShareTunnelService?         _shareTunnel;
     private readonly ILogger<ProxyAutoRotationService> _log;
     private readonly ConcurrentDictionary<string, (int FailCount, DateTimeOffset NextRetryUtc)> _healBackoff
         = new(StringComparer.OrdinalIgnoreCase);
@@ -30,7 +31,8 @@ public sealed class ProxyAutoRotationService : BackgroundService
         DeviceActorSupervisor             supervisor,
         ILogger<ProxyAutoRotationService> log,
         HardKillSwitch?                   killSwitch   = null,
-        ShopeeAuthSessionManager?         authSessions = null)
+        ShopeeAuthSessionManager?         authSessions = null,
+        PublicShareTunnelService?         shareTunnel  = null)
     {
         _scopeFactory   = scopeFactory;
         _netCoordinator = netCoordinator;
@@ -38,6 +40,7 @@ public sealed class ProxyAutoRotationService : BackgroundService
         _log            = log;
         _killSwitch     = killSwitch;
         _authSessions   = authSessions;
+        _shareTunnel    = shareTunnel;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -101,6 +104,13 @@ public sealed class ProxyAutoRotationService : BackgroundService
             if (_authSessions?.IsAuthSessionActive(dev.Serial) == true)
             {
                 _log.LogInformation("[ProxyCron] Deferring rotation/probe for {Serial} — Shopee auth/OTP session is active.",
+                    dev.Serial);
+                continue;
+            }
+
+            if (profile.AutoRotateMinutes > 0 && _shareTunnel?.IsDeviceInActiveCustomerControl(dev.Serial) == true)
+            {
+                _log.LogInformation("[ProxyCron] Deferring auto-rotation for {Serial} — live Customer Share interactive control session is active.",
                     dev.Serial);
                 continue;
             }

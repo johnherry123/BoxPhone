@@ -154,13 +154,18 @@ public sealed class PaddleOcrOnnxEngine : IAsyncDisposable
     public IReadOnlyList<OcrRegionResult> RecognizeAll(Mat frameBgr, IEnumerable<Rect> regions)
         => regions.Select(r => RecognizeText(frameBgr, r)).ToList();
 
-    private OcrRegionResult DecodeCtcGreedy(Tensor<float> logits, Rect region)
+    private const float MinTokenConfidence = 0.35f;
+
+    internal OcrRegionResult DecodeCtcGreedy(Tensor<float> logits, Rect region)
     {
         if (logits.Dimensions.Length < 3)
             return new OcrRegionResult(region, string.Empty, 0f);
 
         int steps      = logits.Dimensions[1];
         int numClasses = logits.Dimensions[2];
+        if (steps <= 0 || numClasses <= 0)
+            return new OcrRegionResult(region, string.Empty, 0f);
+
         var sb         = new System.Text.StringBuilder(steps);
         int prevIdx    = 0;
         float confSum  = 0f;
@@ -169,17 +174,24 @@ public sealed class PaddleOcrOnnxEngine : IAsyncDisposable
         for (int t = 0; t < steps; t++)
         {
             int bestIdx  = 0;
-            float bestP  = float.MinValue;
+            float maxLogit = float.MinValue;
             for (int c = 0; c < numClasses; c++)
             {
                 float v = logits[0, t, c];
-                if (v > bestP) { bestP = v; bestIdx = c; }
+                if (v > maxLogit) { maxLogit = v; bestIdx = c; }
             }
 
-            if (bestIdx > 0 && bestIdx != prevIdx && bestIdx - 1 < _charset.Length)
+            // Compute calibrated softmax probability of the argmax class at timestep t
+            double sumExp = 0.0;
+            for (int c = 0; c < numClasses; c++)
+                sumExp += Math.Exp(Math.Clamp(logits[0, t, c] - maxLogit, -40f, 0f));
+
+            float bestProb = sumExp > 0.0 ? (float)(1.0 / sumExp) : 0f;
+
+            if (bestIdx > 0 && bestIdx != prevIdx && bestIdx - 1 < _charset.Length && bestProb >= MinTokenConfidence)
             {
                 sb.Append(_charset[bestIdx - 1]);
-                confSum += bestP;
+                confSum += bestProb;
                 confCount++;
             }
             prevIdx = bestIdx;

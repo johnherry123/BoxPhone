@@ -152,8 +152,10 @@ public static class DeviceEndpoints
         });
 
         // GET /api/devices/{serial}/frame.png — Sub-ms in-RAM JPEG from H264FrameDecoder (fallback to screencap only if needed)
-        grp.MapGet("/{serial}/frame.png", async (string serial, CancellationToken ct) =>
+        grp.MapGet("/{serial}/frame.png", async (string serial, HttpContext httpCtx, CancellationToken ct) =>
         {
+            httpCtx.Response.Headers.CacheControl = "no-store, no-cache, max-age=0";
+            httpCtx.Response.Headers.Pragma = "no-cache";
             if (DecoderRegistry.TryGet(serial, out var decoder) && decoder is not null)
             {
                 byte[]? ramJpg = decoder.TryEncodeLatestJpeg(quality: 78);
@@ -224,10 +226,12 @@ public static class DeviceEndpoints
 
         // POST /api/devices/{serial}/workflow/start
         grp.MapPost("/{serial}/workflow/start",
-            async (string serial, [FromBody] StartWorkflowRequest req, DeviceActorSupervisor supervisor, ShopeeAuthSessionManager authSessions) =>
+            async (string serial, [FromBody] StartWorkflowRequest req, DeviceActorSupervisor supervisor, ShopeeAuthSessionManager authSessions, DeviceControlLeaseManager leases, HttpContext httpCtx) =>
             {
                 if (authSessions.IsAutomationBlocked(serial))
                     return Results.Conflict(new { error = "Thiết bị đang khóa tự động hóa do phiên OTP hoặc lỗi F00/F01/CAPTCHA cần kiểm tra thủ công." });
+                if (!leases.CanControl(serial, ResolveControlOwnerId(httpCtx)))
+                    return Results.Json(new { error = "Thiết bị đang được khóa điều khiển bởi phiên khác.", lease = leases.GetSnapshot(serial) }, statusCode: 423);
                 bool ok = await supervisor.SendAsync(serial,
                     new ActorMessage.StartWorkflow(req.WorkflowId, req.WorkflowJson));
                 return ok ? Results.Accepted() : Results.NotFound();
@@ -240,21 +244,67 @@ public static class DeviceEndpoints
             return ok ? Results.Accepted() : Results.NotFound();
         });
 
+        // GET/POST/DELETE /api/devices/{serial}/control-lock — Per-device exclusive operator/viewer lease
+        grp.MapGet("/{serial}/control-lock", (string serial, DeviceControlLeaseManager leases) =>
+            Results.Ok(leases.GetSnapshot(serial)));
+
+        grp.MapPost("/{serial}/control-lock", (
+            string serial,
+            [FromBody] DeviceControlLockRequest? req,
+            DeviceControlLeaseManager leases,
+            HttpContext httpCtx) =>
+        {
+            string ownerId = ResolveControlOwnerId(httpCtx, req?.OwnerId);
+            string kind    = string.IsNullOrWhiteSpace(req?.HolderKind) ? "Operator" : req!.HolderKind!.Trim();
+            TimeSpan? ttl  = req?.TtlSeconds is > 0 ? TimeSpan.FromSeconds(Math.Clamp(req.TtlSeconds.Value, 10, 3600)) : null;
+            var res = leases.Acquire(serial, ownerId, kind, ttl, req?.ForceTakeover ?? false);
+            return res.Allowed ? Results.Ok(res) : Results.Json(res, statusCode: res.StatusCode);
+        });
+
+        grp.MapDelete("/{serial}/control-lock", (
+            string serial,
+            [FromQuery] string? ownerId,
+            [FromQuery] bool? force,
+            DeviceControlLeaseManager leases,
+            HttpContext httpCtx) =>
+        {
+            var res = leases.Release(serial, ResolveControlOwnerId(httpCtx, ownerId), force ?? false);
+            return res.Allowed ? Results.Ok(res) : Results.Json(res, statusCode: res.StatusCode);
+        });
+
         // POST /api/devices/{serial}/paste — Smart text inject (ASCII direct or UTF-8 Vietnamese paste)
         grp.MapPost("/{serial}/paste", async (
             string serial,
             [FromBody] PasteTextRequest req,
+            DeviceControlLeaseManager leases,
+            RemoteControlAuditTracker diagnostics,
+            ShopeeAuthSessionManager authSessions,
+            HttpContext httpCtx,
             CancellationToken ct) =>
         {
             if (string.IsNullOrEmpty(req.Text))
                 return Results.BadRequest(new { error = "Text is required" });
             if (req.Text.Length > 4096)
                 return Results.BadRequest(new { error = "Text vượt quá giới hạn 4096 ký tự." });
+            if (req.Text.IndexOf('\0') >= 0)
+                return Results.BadRequest(new { error = "Text chứa ký tự null không hợp lệ." });
+
+            string ownerId = ResolveControlOwnerId(httpCtx);
+            string? corrId = authSessions.GetSnapshot(serial).CorrelationId;
+            if (!leases.CanControl(serial, ownerId))
+            {
+                diagnostics.RecordLeaseBlocked(serial, $"op:{ownerId}");
+                return Results.Json(new { error = "Thiết bị đang được khóa điều khiển bởi phiên khác.", lease = leases.GetSnapshot(serial) }, statusCode: 423);
+            }
 
             if (!ScrcpyControlRegistry.TryGet(serial, out var control) || control is null)
+            {
+                diagnostics.RecordOperation(serial, $"op:{ownerId}", "paste", false, string.IsNullOrWhiteSpace(corrId) ? null : corrId, connectionErr: "Control channel not active");
                 return Results.NotFound(new { error = "Control channel not active for device" });
+            }
 
             await control.SendTextSmartAsync(req.Text, ct);
+            diagnostics.RecordOperation(serial, $"op:{ownerId}", $"paste(len={req.Text.Length})", true, string.IsNullOrWhiteSpace(corrId) ? null : corrId);
             return Results.Ok(new { serial, pastedLength = req.Text.Length });
         });
 
@@ -277,21 +327,52 @@ public static class DeviceEndpoints
             string serial,
             [FromBody] KeyPressRequest req,
             DeviceActorSupervisor supervisor,
+            DeviceControlLeaseManager leases,
+            RemoteControlAuditTracker diagnostics,
+            ShopeeAuthSessionManager authSessions,
+            HttpContext httpCtx,
             CancellationToken ct) =>
         {
+            string ownerId = ResolveControlOwnerId(httpCtx);
+            string? corrId = authSessions.GetSnapshot(serial).CorrelationId;
+            if (!leases.CanControl(serial, ownerId))
+            {
+                diagnostics.RecordLeaseBlocked(serial, $"op:{ownerId}");
+                return Results.Json(new { error = "Thiết bị đang được khóa điều khiển bởi phiên khác.", lease = leases.GetSnapshot(serial) }, statusCode: 423);
+            }
             var code = (AndroidKeyCode)req.KeyCode;
             if (ScrcpyControlRegistry.TryGet(serial, out var ctrl) && ctrl is not null)
             {
                 await ctrl.InjectKeyAsync(new HardwareKey(code, KeyAction.Down), ct);
-                await Task.Delay(25, ct);
-                await ctrl.InjectKeyAsync(new HardwareKey(code, KeyAction.Up), ct);
+                try
+                {
+                    await Task.Delay(25, ct);
+                }
+                finally
+                {
+                    using var upCts = new CancellationTokenSource(1_000);
+                    try { await ctrl.InjectKeyAsync(new HardwareKey(code, KeyAction.Up), upCts.Token); } catch { }
+                }
+                diagnostics.RecordOperation(serial, $"op:{ownerId}", $"key:{req.KeyCode}", true, string.IsNullOrWhiteSpace(corrId) ? null : corrId);
                 return Results.Ok(new { serial, keyCode = req.KeyCode });
             }
 
             bool ok = await supervisor.SendAsync(serial, new ActorMessage.InjectManualKey(new HardwareKey(code, KeyAction.Down)), ct);
-            if (!ok) return Results.NotFound();
-            await Task.Delay(30, ct);
-            await supervisor.SendAsync(serial, new ActorMessage.InjectManualKey(new HardwareKey(code, KeyAction.Up)), ct);
+            if (!ok)
+            {
+                diagnostics.RecordOperation(serial, $"op:{ownerId}", $"key:{req.KeyCode}", false, string.IsNullOrWhiteSpace(corrId) ? null : corrId, connectionErr: "Device actor unavailable");
+                return Results.NotFound();
+            }
+            try
+            {
+                await Task.Delay(30, ct);
+            }
+            finally
+            {
+                using var upCts = new CancellationTokenSource(1_000);
+                try { await supervisor.SendAsync(serial, new ActorMessage.InjectManualKey(new HardwareKey(code, KeyAction.Up)), upCts.Token); } catch { }
+            }
+            diagnostics.RecordOperation(serial, $"op:{ownerId}", $"key:{req.KeyCode}", true, string.IsNullOrWhiteSpace(corrId) ? null : corrId);
             return Results.Ok(new { serial, keyCode = req.KeyCode });
         });
 
@@ -381,8 +462,12 @@ public static class DeviceEndpoints
         grp.MapPost("/{serial}/open-url", async (
             string serial,
             [FromBody] OpenUrlRequest req,
+            DeviceControlLeaseManager leases,
+            HttpContext httpCtx,
             CancellationToken ct) =>
         {
+            if (!leases.CanControl(serial, ResolveControlOwnerId(httpCtx)))
+                return Results.Json(new { error = "Thiết bị đang được khóa điều khiển bởi phiên khác.", lease = leases.GetSnapshot(serial) }, statusCode: 423);
             if (string.IsNullOrWhiteSpace(req.Url))
                 return Results.BadRequest(new { error = "URL không hợp lệ" });
 
@@ -495,5 +580,53 @@ public static class DeviceEndpoints
             }
             return Results.Accepted();
         });
+
+        // GET/DELETE /api/devices/{serial}/diagnostics — Structured privacy-safe control & incident diagnostics
+        grp.MapGet("/{serial}/diagnostics", (
+            string serial,
+            RemoteControlAuditTracker diagnostics,
+            DeviceActorSupervisor supervisor,
+            ShopeeAuthSessionManager authSessions,
+            DeviceControlLeaseManager leases,
+            BoxPhone.Networking.KillSwitch.HardKillSwitch killSwitch) =>
+        {
+            var snap = diagnostics.GetSnapshot(serial, supervisor, authSessions);
+            return Results.Ok(new
+            {
+                diagnostics = snap,
+                controlLease = leases.GetSnapshot(serial),
+                killSwitchState = killSwitch.GetState(serial).ToString(),
+                authSession = authSessions.GetSnapshot(serial)
+            });
+        });
+
+        grp.MapDelete("/{serial}/diagnostics", (string serial, RemoteControlAuditTracker diagnostics) =>
+        {
+            bool cleared = diagnostics.PurgeDeviceDiagnostics(serial);
+            return Results.Ok(new { serial, purged = cleared });
+        });
+    }
+
+    private static string ResolveControlOwnerId(HttpContext ctx, string? explicitOwner = null)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitOwner))
+            return explicitOwner.Trim();
+
+        string? header = ctx.Request.Headers["X-Operator-Id"].FirstOrDefault()
+                      ?? ctx.Request.Headers["X-BoxPhone-Client"].FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(header))
+            return header.Trim();
+
+        string? identity = ctx.User?.Identity?.Name;
+        if (!string.IsNullOrWhiteSpace(identity))
+            return identity.Trim();
+
+        return "admin-default";
     }
 }
+
+public sealed record DeviceControlLockRequest(
+    string? OwnerId       = null,
+    string? HolderKind    = null,
+    int?    TtlSeconds    = null,
+    bool    ForceTakeover = false);

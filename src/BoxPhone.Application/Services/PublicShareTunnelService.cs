@@ -35,6 +35,10 @@ public sealed partial class PublicShareTunnelService : BackgroundService
 
     private readonly ConcurrentDictionary<string, SharePermissionState> _shareStates = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, int>                  _viewerCounts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, int>> _serialViewerCounts =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, DateTimeOffset>       _recentDeviceControlUtc =
+        new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, KickEntry>                      _kickEntries  = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock                                               _kickLock     = new();
     private readonly Lock                                               _procLock     = new();
@@ -101,10 +105,15 @@ public sealed partial class PublicShareTunnelService : BackgroundService
     public int GetTotalViewerCount()
         => _viewerCounts.Values.Sum(v => Math.Max(0, v));
 
-    public CancellationToken RegisterViewerConnection(string shareId, bool initialAllowControl)
+    public CancellationToken RegisterViewerConnection(string shareId, bool initialAllowControl, string? serial = null)
     {
         _shareStates.TryAdd(shareId, new SharePermissionState(true, initialAllowControl, null));
         _viewerCounts.AddOrUpdate(shareId, 1, (_, prev) => Math.Max(0, prev) + 1);
+        if (!string.IsNullOrWhiteSpace(serial))
+        {
+            var perShare = _serialViewerCounts.GetOrAdd(serial.Trim(), _ => new ConcurrentDictionary<string, int>(StringComparer.OrdinalIgnoreCase));
+            perShare.AddOrUpdate(shareId, 1, (_, prev) => Math.Max(0, prev) + 1);
+        }
 
         lock (_kickLock)
         {
@@ -118,9 +127,14 @@ public sealed partial class PublicShareTunnelService : BackgroundService
         }
     }
 
-    public void UnregisterViewerConnection(string shareId)
+    public void UnregisterViewerConnection(string shareId, string? serial = null)
     {
         _viewerCounts.AddOrUpdate(shareId, 0, (_, prev) => Math.Max(0, prev - 1));
+        if (!string.IsNullOrWhiteSpace(serial) && _serialViewerCounts.TryGetValue(serial.Trim(), out var perShare))
+        {
+            perShare.AddOrUpdate(shareId, 0, (_, prev) => Math.Max(0, prev - 1));
+        }
+
         lock (_kickLock)
         {
             if (_kickEntries.TryGetValue(shareId, out var entry))
@@ -133,6 +147,38 @@ public sealed partial class PublicShareTunnelService : BackgroundService
                 }
             }
         }
+    }
+
+    public void MarkDeviceCustomerActivity(string shareId, string serial)
+    {
+        if (string.IsNullOrWhiteSpace(serial)) return;
+        if (_shareStates.TryGetValue(shareId, out var st) && (!st.IsActive || !st.AllowControl))
+            return;
+
+        _recentDeviceControlUtc[serial.Trim()] = DateTimeOffset.UtcNow;
+    }
+
+    public bool IsDeviceInActiveCustomerControl(string serial)
+    {
+        if (string.IsNullOrWhiteSpace(serial)) return false;
+        string clean = serial.Trim();
+
+        if (_serialViewerCounts.TryGetValue(clean, out var perShare))
+        {
+            foreach (var kv in perShare)
+            {
+                if (kv.Value > 0 && IsControlAllowed(kv.Key))
+                    return true;
+            }
+        }
+
+        if (_recentDeviceControlUtc.TryGetValue(clean, out var lastUtc) &&
+            (DateTimeOffset.UtcNow - lastUtc) <= TimeSpan.FromSeconds(90))
+        {
+            return true;
+        }
+
+        return false;
     }
 
     public void DisconnectAllViewers(string shareId)

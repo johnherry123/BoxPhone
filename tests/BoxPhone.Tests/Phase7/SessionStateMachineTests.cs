@@ -29,22 +29,24 @@ public sealed class SessionRotationOrderTests
     {
         const string serial = "STATE-ORDER-001";
 
-        var callLog    = new List<string>();
-        var proxy      = Substitute.For<IUpstreamProxy>();
-        var killSwitch = Substitute.For<IKillSwitch>();
-        var inputSink  = Substitute.For<IHardwareInputSink>();
-        var videoSrc   = Substitute.For<IVideoFrameSource>();
+        var callLog       = new List<string>();
+        var rotatedSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var proxy         = Substitute.For<IUpstreamProxy>();
+        var killSwitch    = Substitute.For<IKillSwitch>();
+        var inputSink     = Substitute.For<IHardwareInputSink>();
+        var videoSrc      = Substitute.For<IVideoFrameSource>();
 
         proxy.Type.Returns(ProxyType.ExternalSocks5);
 
         // Record call order ─────────────────────────────────────────────────
         killSwitch.When(k => k.Engage(Arg.Any<string>(), Arg.Any<KillReason>()))
-                  .Do(_ => callLog.Add("KillSwitch.Engage"));
+                  .Do(_ => { lock (callLog) { callLog.Add("KillSwitch.Engage"); } });
 
         proxy.RotateIpAsync(Arg.Any<CancellationToken>())
              .Returns(ci =>
              {
-                 callLog.Add("Proxy.RotateIpAsync");
+                 lock (callLog) { callLog.Add("Proxy.RotateIpAsync"); }
+                 rotatedSignal.TrySetResult();
                  // Return a failed result so the actor does not proceed to Release
                  return ValueTask.FromResult(new IpRotationResult(
                      Success:               false,
@@ -74,13 +76,19 @@ public sealed class SessionRotationOrderTests
 
         actor.Start();
 
-        // Post TriggerIpRotation and wait for mailbox to drain
+        // Post TriggerIpRotation and deterministically wait until actor dispatches Proxy.RotateIpAsync
         await actor.PostAsync(new ActorMessage.TriggerIpRotation());
-        await Task.Delay(600);  // actor processes messages asynchronously
+        await rotatedSignal.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         // ── Ordering assertion ─────────────────────────────────────────────
-        int ksIdx  = callLog.IndexOf("KillSwitch.Engage");
-        int rotIdx = callLog.IndexOf("Proxy.RotateIpAsync");
+        int ksIdx, rotIdx;
+        string joined;
+        lock (callLog)
+        {
+            ksIdx  = callLog.IndexOf("KillSwitch.Engage");
+            rotIdx = callLog.IndexOf("Proxy.RotateIpAsync");
+            joined = string.Join(", ", callLog);
+        }
 
         ksIdx.Should().BeGreaterThanOrEqualTo(0,
             because: "KillSwitch.Engage must have been called during IP rotation");
@@ -89,7 +97,7 @@ public sealed class SessionRotationOrderTests
 
         ksIdx.Should().BeLessThan(rotIdx,
             because: "SAFETY INVARIANT: KillSwitch must be Engaged BEFORE proxy rotation starts " +
-                     $"(actual log: [{string.Join(", ", callLog)}])");
+                     $"(actual log: [{joined}])");
     }
 
     // -----------------------------------------------------------------------
@@ -108,18 +116,23 @@ public sealed class SessionRotationOrderTests
         proxy.Type.Returns(ProxyType.ExternalSocks5);
         killSwitch.State.Returns(KillSwitchState.Active);
 
+        var rotatedSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         // RotateIpAsync returns failure immediately
         proxy.RotateIpAsync(Arg.Any<CancellationToken>())
-             .Returns(ValueTask.FromResult(new IpRotationResult(
-                 Success:               false,
-                 NewIp:                 string.Empty,
-                 OldIp:                 "5.5.5.5",
-                 Asn:                   string.Empty,
-                 Isp:                   string.Empty,
-                 IsMobileOrResidential: false,
-                 LatencyMs:             0,
-                 TimezoneId:            string.Empty,
-                 FailureReason:         "Hilink modem HTTP timeout")));
+             .Returns(_ =>
+             {
+                 rotatedSignal.TrySetResult();
+                 return ValueTask.FromResult(new IpRotationResult(
+                     Success:               false,
+                     NewIp:                 string.Empty,
+                     OldIp:                 "5.5.5.5",
+                     Asn:                   string.Empty,
+                     Isp:                   string.Empty,
+                     IsMobileOrResidential: false,
+                     LatencyMs:             0,
+                     TimezoneId:            string.Empty,
+                     FailureReason:         "Hilink modem HTTP timeout"));
+             });
 
         proxy.GetCurrentPublicIpAsync(Arg.Any<CancellationToken>())
              .Returns(ValueTask.FromResult("5.5.5.5"));
@@ -134,7 +147,8 @@ public sealed class SessionRotationOrderTests
 
         actor.Start();
         await actor.PostAsync(new ActorMessage.TriggerIpRotation());
-        await Task.Delay(600);
+        await rotatedSignal.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.Delay(50);
 
         // SAFETY: Release must NEVER be called when rotation fails
         killSwitch.DidNotReceive().Release(Arg.Any<string>());

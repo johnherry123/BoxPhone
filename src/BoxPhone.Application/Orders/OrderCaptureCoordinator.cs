@@ -16,6 +16,8 @@ using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using BoxPhone.Infrastructure.Persistence;
 using BoxPhone.Infrastructure.Persistence.Entities;
+using BoxPhone.Application.Auth;
+using BoxPhone.Application.Services;
 using BoxPhone.Application.SessionReset;
 
 namespace BoxPhone.Application.Orders;
@@ -33,6 +35,8 @@ public sealed partial class OrderCaptureCoordinator : IHostedService
     private readonly ITelemetryPublisher?       _telemetry;
     private readonly string?                         _webRootPath;
     private readonly ILogger<OrderCaptureCoordinator> _log;
+    private readonly ShopeeAuthSessionManager?        _authSessions;
+    private readonly PublicShareTunnelService?        _shareTunnel;
 
     private readonly SemaphoreSlim _dbWriteGate = new(1, 1);
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _serialGates = new(StringComparer.OrdinalIgnoreCase);
@@ -42,14 +46,18 @@ public sealed partial class OrderCaptureCoordinator : IHostedService
         IServiceScopeFactory             scopeFactory,
         DeviceActorSupervisor            supervisor,
         ILogger<OrderCaptureCoordinator> log,
-        ITelemetryPublisher?       telemetry = null,
-        string?                          webRootPath = null)
+        ITelemetryPublisher?             telemetry    = null,
+        string?                          webRootPath  = null,
+        ShopeeAuthSessionManager?        authSessions = null,
+        PublicShareTunnelService?        shareTunnel  = null)
     {
         _scopeFactory = scopeFactory;
         _supervisor   = supervisor;
         _log          = log;
-        _telemetry = telemetry;
+        _telemetry    = telemetry;
         _webRootPath  = webRootPath;
+        _authSessions = authSessions;
+        _shareTunnel  = shareTunnel;
     }
 
     public static bool IsShopeeOrderSn(string? text)
@@ -263,26 +271,33 @@ public sealed partial class OrderCaptureCoordinator : IHostedService
 
         if (isNew && shouldAutoResetSession && !suppressAutoReset && !string.Equals(serial, "MANUAL", StringComparison.OrdinalIgnoreCase))
         {
-            _ = Task.Run(async () =>
+            if (_authSessions?.IsAuthSessionActive(serial) == true || _shareTunnel?.IsDeviceInActiveCustomerControl(serial) == true)
             {
-                try
+                _log.LogInformation("[OrderCapture] Deferred AutoResetAfterOrderCaptured on {Serial} — interactive auth/customer session active.", serial);
+            }
+            else
+            {
+                _ = Task.Run(async () =>
                 {
-                    using var resetScope = _scopeFactory.CreateScope();
-                    var orchestrator = resetScope.ServiceProvider.GetService<DeviceSessionResetOrchestrator>();
-                    if (orchestrator is not null)
+                    try
                     {
-                        _log.LogInformation("[OrderCapture] AutoResetAfterOrderCaptured triggered for {Serial} after {OrderSn}.", serial, orderSn);
-                        await orchestrator.ExecuteResetAsync(
-                            serial,
-                            new SessionResetRequest(TemplateId: autoResetTemplateId, TriggerSource: "AutoAfterOrder"),
-                            CancellationToken.None);
+                        using var resetScope = _scopeFactory.CreateScope();
+                        var orchestrator = resetScope.ServiceProvider.GetService<DeviceSessionResetOrchestrator>();
+                        if (orchestrator is not null)
+                        {
+                            _log.LogInformation("[OrderCapture] AutoResetAfterOrderCaptured triggered for {Serial} after {OrderSn}.", serial, orderSn);
+                            await orchestrator.ExecuteResetAsync(
+                                serial,
+                                new SessionResetRequest(TemplateId: autoResetTemplateId, TriggerSource: "AutoAfterOrder"),
+                                CancellationToken.None);
+                        }
                     }
-                }
-                catch (Exception ex)
-                {
-                    _log.LogWarning(ex, "[OrderCapture] AutoResetAfterOrderCaptured background error on {Serial}.", serial);
-                }
-            }, CancellationToken.None);
+                    catch (Exception ex)
+                    {
+                        _log.LogWarning(ex, "[OrderCapture] AutoResetAfterOrderCaptured background error on {Serial}.", serial);
+                    }
+                }, CancellationToken.None);
+            }
         }
 
         return new OrderCaptureOutcome(

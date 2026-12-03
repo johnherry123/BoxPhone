@@ -28,6 +28,9 @@ public sealed class VideoRelayService
 {
     private readonly DeviceActorSupervisor         _supervisor;
     private readonly ILogger<VideoRelayService>    _log;
+    private readonly DeviceControlLeaseManager?    _leases;
+    private readonly RemoteControlAuditTracker?    _diagnostics;
+    private readonly ShopeeAuthSessionManager?     _authSessions;
 
     // Sync broadcast groups: masterSerial → set of slave serials (case-insensitive)
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> _broadcastGroups =
@@ -42,10 +45,16 @@ public sealed class VideoRelayService
 
     public VideoRelayService(
         DeviceActorSupervisor      supervisor,
-        ILogger<VideoRelayService> log)
+        ILogger<VideoRelayService> log,
+        DeviceControlLeaseManager? leases       = null,
+        RemoteControlAuditTracker? diagnostics  = null,
+        ShopeeAuthSessionManager?  authSessions = null)
     {
-        _supervisor = supervisor;
-        _log        = log;
+        _supervisor   = supervisor;
+        _log          = log;
+        _leases       = leases;
+        _diagnostics  = diagnostics;
+        _authSessions = authSessions;
     }
 
     // -------------------------------------------------------------------------
@@ -74,7 +83,8 @@ public sealed class VideoRelayService
         string serial,
         CancellationToken ct,
         Func<bool>? canControl = null,
-        bool allowSyncBroadcast = true)
+        bool allowSyncBroadcast = true,
+        string? controllerId = null)
     {
         if (!ctx.WebSockets.IsWebSocketRequest)
         {
@@ -89,10 +99,20 @@ public sealed class VideoRelayService
         }
 
         using WebSocket ws = await ctx.WebSockets.AcceptWebSocketAsync();
-        _log.LogInformation("[Stream] WS connected for {S}.", serial);
+        string controlSessionId = $"ws-{Guid.NewGuid():N}"[..11];
+        string? corrId = _authSessions?.GetSnapshot(serial).CorrelationId;
+        if (string.IsNullOrWhiteSpace(corrId)) corrId = null;
+
+        _diagnostics?.BeginControlSession(
+            serial,
+            controlSessionId,
+            string.IsNullOrWhiteSpace(controllerId) ? "ws" : controllerId,
+            corrId);
+        _log.LogInformation("[Stream:{Ctl}] WS connected for {S}.", controlSessionId, serial);
 
         using var linked   = CancellationTokenSource.CreateLinkedTokenSource(ct);
         using var sendLock = new SemaphoreSlim(1, 1);
+        string endReason = "NormalClosure";
 
         try
         {
@@ -104,7 +124,8 @@ public sealed class VideoRelayService
 
             // 2. Run stream+control concurrently; cancel both when one exits
             var streamTask  = StreamNalUnitsAsync(ws, sendLock, serial, linked.Token);
-            var controlTask = ReceiveControlPacketsAsync(ws, sendLock, serial, canControl, allowSyncBroadcast, linked.Token);
+            var controlTask = ReceiveControlPacketsAsync(
+                ws, sendLock, serial, controlSessionId, canControl, allowSyncBroadcast, controllerId, linked.Token);
 
             await Task.WhenAny(streamTask, controlTask);
             await linked.CancelAsync();
@@ -113,19 +134,24 @@ public sealed class VideoRelayService
             {
                 await Task.WhenAll(streamTask, controlTask);
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException) { endReason = "Cancelled"; }
             catch (Exception ex) when (ex is not WebSocketException && ex is not IOException)
             {
-                _log.LogWarning(ex, "[Stream] Unexpected relay task error for {S}.", serial);
+                endReason = $"RelayError:{ex.GetType().Name}";
+                _diagnostics?.SetConnectionState(serial, "Degraded", ex.Message);
+                _log.LogWarning(ex, "[Stream:{Ctl}] Unexpected relay task error for {S}.", controlSessionId, serial);
             }
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) { endReason = "Cancelled"; }
         catch (Exception ex) when (ex is WebSocketException or IOException)
         {
-            _log.LogInformation("[Stream] WS closed for {S}: {E}", serial, ex.Message);
+            endReason = $"WsClosed:{ex.GetType().Name}";
+            _diagnostics?.SetConnectionState(serial, "Disconnected", ex.Message);
+            _log.LogInformation("[Stream:{Ctl}] WS closed for {S}: {E}", controlSessionId, serial, ex.Message);
         }
         finally
         {
+            _diagnostics?.EndControlSession(serial, controlSessionId, endReason, corrId);
             if (ws.State == WebSocketState.Open)
             {
                 bool locked = false;
@@ -273,67 +299,127 @@ public sealed class VideoRelayService
         WebSocket ws,
         SemaphoreSlim sendLock,
         string serial,
+        string controlSessionId,
         Func<bool>? canControl,
         bool allowSyncBroadcast,
+        string? controllerId,
         CancellationToken ct)
     {
         byte[] buf   = new byte[ControlPacketSize];
         byte[] drain = new byte[256];
+        bool   hasOpenTouch = false;
+        float  lastTouchX = 0f, lastTouchY = 0f;
 
-        while (ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
+        try
         {
-            int bytesRead = 0;
-            bool isBinary = true;
-            bool oversized = false;
-            try
+            while (ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
             {
-                // Read a single complete WebSocket control message enforcing exact 9-byte binary framing
-                ValueWebSocketReceiveResult result;
-                do
+                int bytesRead = 0;
+                bool isBinary = true;
+                bool oversized = false;
+                try
                 {
-                    int remaining = ControlPacketSize - bytesRead;
-                    result = await ws.ReceiveAsync(
-                        remaining > 0 ? buf.AsMemory(bytesRead, remaining) : drain.AsMemory(),
-                        ct);
-
-                    if (result.MessageType == WebSocketMessageType.Close) return;
-                    if (result.MessageType != WebSocketMessageType.Binary) isBinary = false;
-
-                    if (remaining > 0)
-                        bytesRead += result.Count;
-                    else
+                    // Read a single complete WebSocket control message enforcing exact 9-byte binary framing
+                    ValueWebSocketReceiveResult result;
+                    do
                     {
-                        oversized = true;
-                        bytesRead += result.Count;
-                        if (bytesRead > MaxControlDrainBytes) return;
+                        int remaining = ControlPacketSize - bytesRead;
+                        result = await ws.ReceiveAsync(
+                            remaining > 0 ? buf.AsMemory(bytesRead, remaining) : drain.AsMemory(),
+                            ct);
+
+                        if (result.MessageType == WebSocketMessageType.Close) return;
+                        if (result.MessageType != WebSocketMessageType.Binary) isBinary = false;
+
+                        if (remaining > 0)
+                            bytesRead += result.Count;
+                        else
+                        {
+                            oversized = true;
+                            bytesRead += result.Count;
+                            if (bytesRead > MaxControlDrainBytes) return;
+                        }
                     }
+                    while (!result.EndOfMessage);
                 }
-                while (!result.EndOfMessage);
+                catch (OperationCanceledException) { return; }
+                catch (WebSocketException)         { return; }
+
+                if (!isBinary || oversized || bytesRead != ControlPacketSize)
+                    continue;
+
+                byte  opCode = buf[0];
+                if (opCode == 0x05)
+                {
+                    // Safe keyframe replay on viewer request (NEVER call ResetVideoAsync, which alters scrcpy framing!)
+                    await SendKeyframeReplayAsync(ws, sendLock, serial, ct);
+                    continue;
+                }
+
+                // Server-enforced View-Only gate for Customer Share Links + exclusive operator lease check
+                if (canControl is not null && !canControl())
+                {
+                    _diagnostics?.RecordLeaseBlocked(serial, controlSessionId);
+                    continue;
+                }
+                if (_leases is not null && !_leases.CanControl(serial, controllerId))
+                {
+                    _diagnostics?.RecordLeaseBlocked(serial, controlSessionId);
+                    continue;
+                }
+
+                float normX = MemoryMarshal.Read<float>(buf.AsSpan(1, 4));
+                float normY = MemoryMarshal.Read<float>(buf.AsSpan(5, 4));
+                if (!float.IsFinite(normX) || !float.IsFinite(normY))
+                {
+                    _diagnostics?.RecordDuplicateDropped(serial, controlSessionId, "non_finite_coords");
+                    continue;
+                }
+
+                if (opCode == 0x01) // TouchBegin
+                {
+                    if (hasOpenTouch && Math.Abs(normX - lastTouchX) < 0.002f && Math.Abs(normY - lastTouchY) < 0.002f)
+                    {
+                        _diagnostics?.RecordDuplicateDropped(serial, controlSessionId, "duplicate_touch_begin");
+                        continue;
+                    }
+                    hasOpenTouch = true;
+                    lastTouchX = normX;
+                    lastTouchY = normY;
+                }
+                else if (opCode == 0x02) // TouchMove
+                {
+                    hasOpenTouch = true;
+                    lastTouchX = normX;
+                    lastTouchY = normY;
+                }
+                else if (opCode == 0x03) // TouchEnd
+                {
+                    if (!hasOpenTouch)
+                    {
+                        _diagnostics?.RecordDuplicateDropped(serial, controlSessionId, "orphan_touch_end");
+                        continue;
+                    }
+                    hasOpenTouch = false;
+                    lastTouchX = normX;
+                    lastTouchY = normY;
+                }
+
+                await DispatchControlAsync(serial, opCode, normX, normY, allowSyncBroadcast, ct);
             }
-            catch (OperationCanceledException) { return; }
-            catch (WebSocketException)         { return; }
-
-            if (!isBinary || oversized || bytesRead != ControlPacketSize)
-                continue;
-
-            byte  opCode = buf[0];
-            if (opCode == 0x05)
+        }
+        finally
+        {
+            // If browser/network disconnects mid-drag, emit a clean TouchEnd so Android UHID never stays pressed down.
+            if (hasOpenTouch)
             {
-                // Safe keyframe replay on viewer request (NEVER call ResetVideoAsync, which alters scrcpy framing!)
-                await SendKeyframeReplayAsync(ws, sendLock, serial, ct);
-                continue;
+                try
+                {
+                    using var releaseCts = new CancellationTokenSource(500);
+                    await DispatchControlAsync(serial, 0x03, lastTouchX, lastTouchY, allowSyncBroadcast: false, releaseCts.Token);
+                }
+                catch { /* best effort cleanup */ }
             }
-
-            // Server-enforced View-Only gate for Customer Share Links
-            if (canControl is not null && !canControl())
-                continue;
-
-            float normX = MemoryMarshal.Read<float>(buf.AsSpan(1, 4));
-            float normY = MemoryMarshal.Read<float>(buf.AsSpan(5, 4));
-            if (!float.IsFinite(normX) || !float.IsFinite(normY))
-                continue;
-
-            await DispatchControlAsync(serial, opCode, normX, normY, allowSyncBroadcast, ct);
         }
     }
 

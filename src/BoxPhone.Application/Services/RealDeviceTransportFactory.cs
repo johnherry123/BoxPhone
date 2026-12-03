@@ -29,6 +29,7 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
     private readonly IServiceScopeFactory                _scopeFactory;
     private readonly PcUsbNetworkCoordinator             _netCoordinator;
     private readonly IHostEnvironment                    _env;
+    private readonly RemoteControlAuditTracker?          _diagnostics;
     private readonly Lazy<byte[]>                        _serverJar;
     private long                                         _lastAdbAutoStartAttemptTicks     = DateTimeOffset.MinValue.UtcTicks;
     private long                                         _lastOfflineReconnectAttemptTicks = DateTimeOffset.MinValue.UtcTicks;
@@ -47,7 +48,8 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
         IServiceScopeFactory                scopeFactory,
         PcUsbNetworkCoordinator             netCoordinator,
         IHostEnvironment                    env,
-        IConfiguration                      config)
+        IConfiguration                      config,
+        RemoteControlAuditTracker?          diagnostics = null)
     {
         _log            = log;
         _loggerFactory  = loggerFactory;
@@ -56,6 +58,7 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
         _scopeFactory   = scopeFactory;
         _netCoordinator = netCoordinator;
         _env            = env;
+        _diagnostics    = diagnostics;
         _allowUnsafePcDirectNetwork = config.GetValue<bool>("BoxPhone:AllowUnsafePcDirectNetwork", false);
         _requireZeroTunStealth      = config.GetValue<bool>(
             NetworkLinkPolicy.RequireZeroTunConfigKey,
@@ -188,14 +191,22 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
         }
 
         // 2. Query physical device dimensions & metadata via raw ADB socket
-        var (width, height, model, _) = await _adb.GetDeviceInfoAsync(serial, ct);
+        var (width, height, model, androidVersion) = await _adb.GetDeviceInfoAsync(serial, ct);
         string manufacturer = "Android";
+        string shopeeVer    = "unknown";
         try
         {
             string mfg = (await _adb.ShellCommandAsync(serial, "getprop ro.product.manufacturer", ct)).Trim();
             if (!string.IsNullOrWhiteSpace(mfg)) manufacturer = mfg;
+
+            string pkgOut = (await _adb.ShellCommandAsync(serial, "dumpsys package com.shopee.vn 2>/dev/null | grep -m1 versionName || true", ct)).Trim();
+            int eq = pkgOut.IndexOf('=');
+            if (eq >= 0 && eq + 1 < pkgOut.Length)
+                shopeeVer = pkgOut[(eq + 1)..].Trim();
         }
         catch { }
+
+        _diagnostics?.SetDeviceMetadata(serial, androidVersion, shopeeVer, "Connected");
 
         // 3. Upsert device profile in SQLite WAL DB
         await UpsertDeviceInDbAsync(serial, model, manufacturer, width, height, ct);
@@ -418,6 +429,7 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
             actorChannel.Reader,
             onDispose: async () =>
             {
+                _diagnostics?.SetConnectionState(serial, "Disconnected");
                 ScrcpyControlRegistry.Unregister(serial);
                 VideoFrameRegistry.Unregister(serial);
                 DecoderRegistry.Unregister(serial);
