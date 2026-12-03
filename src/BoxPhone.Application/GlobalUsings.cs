@@ -16,6 +16,7 @@ global using Microsoft.Extensions.Hosting;
 global using Microsoft.Extensions.Logging;
 global using BoxPhone.Shared.Abstractions;
 global using BoxPhone.Shared.Models;
+global using BoxPhone.Shared.Security;
 global using BoxPhone.Runtime.Actors;
 global using BoxPhone.Vision;
 global using BoxPhone.Android.Scrcpy;

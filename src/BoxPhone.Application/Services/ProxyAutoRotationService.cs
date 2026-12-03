@@ -1,7 +1,9 @@
 // ===========================================================================
 // BoxPhone.Server.Services — ProxyAutoRotationService
 // ===========================================================================
+using System.Collections.Concurrent;
 using Microsoft.EntityFrameworkCore;
+using BoxPhone.Application.Auth;
 using BoxPhone.Networking.KillSwitch;
 using BoxPhone.Infrastructure.Persistence;
 
@@ -17,20 +19,25 @@ public sealed class ProxyAutoRotationService : BackgroundService
     private readonly PcUsbNetworkCoordinator           _netCoordinator;
     private readonly DeviceActorSupervisor             _supervisor;
     private readonly HardKillSwitch?                   _killSwitch;
+    private readonly ShopeeAuthSessionManager?         _authSessions;
     private readonly ILogger<ProxyAutoRotationService> _log;
+    private readonly ConcurrentDictionary<string, (int FailCount, DateTimeOffset NextRetryUtc)> _healBackoff
+        = new(StringComparer.OrdinalIgnoreCase);
 
     public ProxyAutoRotationService(
         IServiceScopeFactory              scopeFactory,
         PcUsbNetworkCoordinator           netCoordinator,
         DeviceActorSupervisor             supervisor,
         ILogger<ProxyAutoRotationService> log,
-        HardKillSwitch?                   killSwitch = null)
+        HardKillSwitch?                   killSwitch   = null,
+        ShopeeAuthSessionManager?         authSessions = null)
     {
         _scopeFactory   = scopeFactory;
         _netCoordinator = netCoordinator;
         _supervisor     = supervisor;
         _log            = log;
         _killSwitch     = killSwitch;
+        _authSessions   = authSessions;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -50,7 +57,7 @@ public sealed class ProxyAutoRotationService : BackgroundService
         }
     }
 
-    private async Task TickRotationCronAsync(CancellationToken ct)
+    internal async Task TickRotationCronAsync(CancellationToken ct)
     {
         var snapshots = _supervisor.GetAllSnapshots();
         if (snapshots.Count == 0) return;
@@ -90,6 +97,14 @@ public sealed class ProxyAutoRotationService : BackgroundService
                 continue;
             }
 
+            // Never interrupt an active Shopee login / OTP / manual captcha verification session
+            if (_authSessions?.IsAuthSessionActive(dev.Serial) == true)
+            {
+                _log.LogInformation("[ProxyCron] Deferring rotation/probe for {Serial} — Shopee auth/OTP session is active.",
+                    dev.Serial);
+                continue;
+            }
+
             string? rotUrl = profile.RotationUrl ?? profile.ResetLinkUrl;
             bool isDcomHiLink = string.Equals(profile.Type, "DcomHiLink", StringComparison.OrdinalIgnoreCase);
             if (profile.AutoRotateMinutes > 0 && (isDcomHiLink || !string.IsNullOrWhiteSpace(rotUrl)))
@@ -114,13 +129,30 @@ public sealed class ProxyAutoRotationService : BackgroundService
             }
 
             // Self-heal if an online device with an assigned proxy is currently locked by HardKillSwitch
+            // with exponential backoff (20s -> 40s -> 80s -> 160s -> max 300s) to avoid 429 storms.
             if (_killSwitch is not null && _killSwitch.GetState(dev.Serial) == KillSwitchState.Active)
             {
+                var now = DateTimeOffset.UtcNow;
+                if (_healBackoff.TryGetValue(dev.Serial, out var bo) && now < bo.NextRetryUtc)
+                    continue;
+
                 _log.LogInformation("[ProxyCron] Healing locked USB tunnel/proxy for {Serial}...", dev.Serial);
-                await _netCoordinator.ApplyAndVerifyDeviceNetworkAsync(
+                var healRes = await _netCoordinator.ApplyAndVerifyDeviceNetworkAsync(
                     dev.Serial, requestedMode: null, forceRotate: false, ct, isBackgroundPoll: false);
+                if (healRes.Success && _killSwitch.GetState(dev.Serial) != KillSwitchState.Active)
+                {
+                    _healBackoff.TryRemove(dev.Serial, out _);
+                }
+                else
+                {
+                    int nextCount = Math.Min(5, (_healBackoff.TryGetValue(dev.Serial, out var prev) ? prev.FailCount : 0) + 1);
+                    int waitSec = Math.Min(300, 20 * (1 << (nextCount - 1)));
+                    _healBackoff[dev.Serial] = (nextCount, now.AddSeconds(waitSec));
+                }
                 continue;
             }
+
+            _healBackoff.TryRemove(dev.Serial, out _);
 
             // Refresh live outbound IP telemetry silently every ~120s (zero ADB shell calls, resilient to transient timeouts)
             if (DateTimeOffset.UtcNow - dev.LastSeenUtc >= TimeSpan.FromSeconds(120))

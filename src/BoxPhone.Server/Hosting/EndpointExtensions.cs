@@ -18,6 +18,7 @@ public static class EndpointExtensions
         app.MapOrderEndpoints();
         app.MapWorkflowToolEndpoints();
         app.MapSessionResetEndpoints();
+        app.MapAuthSessionEndpoints();
 
         // /ws/stream/{serial} — full H.264 multiplexer with 9-byte control receive
         app.Map("/ws/stream/{serial}", async (HttpContext ctx, string serial,

@@ -59,7 +59,7 @@ public sealed class PcUsbNetworkCoordinator
     private readonly ConcurrentDictionary<string, (string PreRotateIp, DateTimeOffset StartedUtc)> _recentManualRotations
         = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _pcWanLock           = new(1, 1);
-    internal static readonly SemaphoreSlim ProxyAssignmentLock = new(1, 1);
+    public static readonly SemaphoreSlim ProxyAssignmentLock = new(1, 1);
 
     public SemaphoreSlim GetDeviceLock(string serial)
         => _deviceLocks.GetOrAdd(serial, static _ => new SemaphoreSlim(1, 1));

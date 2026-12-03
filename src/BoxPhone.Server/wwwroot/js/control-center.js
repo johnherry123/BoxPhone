@@ -30,6 +30,7 @@ const STATE = {
   templates: [],
   apkPackages: [],
   resetProgress: new Map(), // serial → SessionResetProgressDto
+  authSessions: new Map(),  // serial → ShopeeAuthSessionSnapshot
   viewerBaseUrl: '',
   selectedSerials: new Set(),
   syncEnabled: false,     // false = 1 Máy lẻ, true = Đồng loạt các máy đã tick chọn
@@ -53,6 +54,19 @@ function syncThemeButton() {
   btn.textContent = isDark ? '☀️ Sáng' : '🌙 Tối';
 }
 
+const INFLIGHT_ACTIONS = new Set();
+async function withActionLock(lockKey, buttonEl, fn) {
+  if (INFLIGHT_ACTIONS.has(lockKey)) return;
+  INFLIGHT_ACTIONS.add(lockKey);
+  if (buttonEl) buttonEl.disabled = true;
+  try {
+    return await fn();
+  } finally {
+    INFLIGHT_ACTIONS.delete(lockKey);
+    if (buttonEl) buttonEl.disabled = false;
+  }
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
   initBaseUrls();
   syncThemeButton();
@@ -67,9 +81,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const savedSize = localStorage.getItem('boxphone_wall_size');
   if (savedSize) applyPhoneSize(parseInt(savedSize, 10));
 
-  const saved = sessionStorage.getItem('boxphone_token');
-  const isLocal = ['localhost', '127.0.0.1', '::1'].includes(location.hostname);
-  const candidate = saved || (isLocal ? 'dev-api-key-local' : '');
+  const candidate = sessionStorage.getItem('boxphone_token') || '';
 
   if (candidate) {
     try {
@@ -78,7 +90,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       });
       if (res.ok) {
         STATE.token = candidate;
-        sessionStorage.setItem('boxphone_token', candidate);
         await launchApp();
         return;
       }
@@ -100,21 +111,29 @@ function showLogin() {
 
 document.getElementById('login-form').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const token = document.getElementById('api-token-input').value.trim();
-  const errEl = document.getElementById('login-error');
-  if (!token) return;
-  errEl.hidden = true;
+  const btn = document.getElementById('btn-login');
+  await withActionLock('login-form', btn, async () => {
+    const token = document.getElementById('api-token-input').value.trim();
+    const errEl = document.getElementById('login-error');
+    if (!token) {
+      errEl.textContent = 'Vui lòng nhập khóa kết nối máy chủ.';
+      errEl.hidden = false;
+      return;
+    }
+    errEl.hidden = true;
 
-  try {
-    const res = await fetch(`${STATE.apiBase}/api/devices`, { headers: { 'X-Api-Key': token } });
-    if (!res.ok) throw new Error(`Khóa không hợp lệ (HTTP ${res.status})`);
-    STATE.token = token;
-    sessionStorage.setItem('boxphone_token', token);
-    await launchApp();
-  } catch (err) {
-    errEl.textContent = err.message;
-    errEl.hidden = false;
-  }
+    try {
+      const res = await fetch(`${STATE.apiBase}/api/devices`, { headers: { 'X-Api-Key': token } });
+      if (!res.ok) throw new Error(`Khóa không hợp lệ (HTTP ${res.status})`);
+      STATE.token = token;
+      sessionStorage.setItem('boxphone_token', token);
+      document.getElementById('api-token-input').value = '';
+      await launchApp();
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.hidden = false;
+    }
+  });
 });
 
 document.getElementById('btn-toggle-pw').addEventListener('click', () => {
@@ -346,6 +365,7 @@ async function connectSignalR() {
   conn.on('OnNewOrderCaptured', (orderDto) => handleRealtimeOrderEvent(orderDto, true));
   conn.on('OnOrderUpdated', (orderDto) => handleRealtimeOrderEvent(orderDto, false));
   conn.on('OnSessionResetProgress', (dto) => handleSessionResetProgress(dto));
+  conn.on('OnAuthSessionUpdated', (snap) => handleAuthSessionUpdated(snap));
 
   conn.onreconnecting(() => { pill.className = 'conn-badge conn-offline'; pillLbl.textContent = 'Đang nối lại…'; });
   conn.onreconnected(() => {
@@ -514,45 +534,49 @@ function createPhoneUnit(serial, index, grid) {
   cardProxySel?.addEventListener('change', async (ev) => {
     ev.stopPropagation();
     netPop.hidden = true;
-    await assignExclusiveProxyToDevice(serial, cardProxySel.value);
+    await withActionLock(`assign-proxy:${serial}`, cardProxySel, () => assignExclusiveProxyToDevice(serial, cardProxySel.value));
   });
 
   // 1-Click Rotate IP button right on card strip
   btnRotate.addEventListener('click', async (ev) => {
     ev.stopPropagation();
-    await applyDeviceUsbNetwork(serial, 'rotate-now');
+    await withActionLock(`net:${serial}`, btnRotate, () => applyDeviceUsbNetwork(serial, 'rotate-now'));
   });
 
   // Quick Shopee Account Bind right on phone card
   const accForm = el.querySelector('.card-account-form');
   const accInp = el.querySelector('.card-account-input');
+  const accBtn = accForm?.querySelector('button[type="submit"]');
   accForm?.addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    const username = accInp?.value.trim() || '';
-    try {
-      await apiPost('/api/orders/accounts', { deviceSerial: serial, username });
-      STATE.orderAccounts.set(serial, username);
-      const prof = STATE.profiles.get(serial);
-      if (prof) prof.shopeeUsername = username;
-      renderOrderAccountsList();
-      toast(username
-        ? `Đã gắn TK Shopee "${username}" cho ${getFriendlyName(serial)}`
-        : `Đã xóa TK Shopee trên ${getFriendlyName(serial)}`, 'success');
-    } catch (err) {
-      toast(`Lỗi lưu TK Shopee: ${err.message}`, 'error');
-    }
+    await withActionLock(`acc-bind:${serial}`, accBtn, async () => {
+      const username = accInp?.value.trim() || '';
+      try {
+        await apiPost('/api/orders/accounts', { deviceSerial: serial, username });
+        STATE.orderAccounts.set(serial, username);
+        const prof = STATE.profiles.get(serial);
+        if (prof) prof.shopeeUsername = username;
+        renderOrderAccountsList();
+        toast(username
+          ? `Đã gắn TK Shopee "${username}" cho ${getFriendlyName(serial)}`
+          : `Đã xóa TK Shopee trên ${getFriendlyName(serial)}`, 'success');
+      } catch (err) {
+        toast(`Lỗi lưu TK Shopee: ${err.message}`, 'error');
+      }
+    });
   });
 
   // 1-Click 6-Step Session Reset button right on phone card
-  el.querySelector('.card-reset-session-btn')?.addEventListener('click', async () => {
-    await triggerDeviceSessionReset(serial);
+  const resetBtn = el.querySelector('.card-reset-session-btn');
+  resetBtn?.addEventListener('click', async () => {
+    await withActionLock(`reset-session:${serial}`, resetBtn, () => triggerDeviceSessionReset(serial));
   });
 
   netPop.querySelectorAll('[data-net]').forEach(btn => {
     btn.addEventListener('click', async (ev) => {
       ev.stopPropagation();
       netPop.hidden = true;
-      await applyDeviceUsbNetwork(serial, btn.dataset.net);
+      await withActionLock(`net:${serial}`, btn, () => applyDeviceUsbNetwork(serial, btn.dataset.net));
     });
   });
 
@@ -884,8 +908,8 @@ function wireCommandBar() {
     document.getElementById('usb-net-modal').hidden = false;
   });
 
-  document.getElementById('btn-batch-reset-session')?.addEventListener('click', async () => {
-    await triggerBatchSessionReset();
+  document.getElementById('btn-batch-reset-session')?.addEventListener('click', async (ev) => {
+    await withActionLock('batch-reset-session', ev.currentTarget, () => triggerBatchSessionReset());
   });
 
   document.getElementById('btn-open-template-drawer')?.addEventListener('click', () => openTemplateDrawer());
@@ -1197,6 +1221,14 @@ async function wakeDevice(serial, silent = false) {
   } catch (_) { }
 }
 
+const KEY_QUEUES = new Map();
+function enqueueDeviceKeyHttp(serial, keyCode) {
+  const prev = KEY_QUEUES.get(serial) || Promise.resolve();
+  const next = prev.then(() => apiPost(`/api/devices/${encodeURIComponent(serial)}/key`, { keyCode }));
+  KEY_QUEUES.set(serial, next.catch(() => { }));
+  return next;
+}
+
 function pressKeySingle(serial, keyCode) {
   const player = (STATE.focusSerial === serial && STATE.focusPlayer?.isConnected)
     ? STATE.focusPlayer
@@ -1205,7 +1237,7 @@ function pressKeySingle(serial, keyCode) {
     player.sendControl(buildControlPacket(OP_KEY_PRESS, keyCode, 0));
     return;
   }
-  apiPost(`/api/devices/${encodeURIComponent(serial)}/key`, { keyCode }).catch(() => { });
+  enqueueDeviceKeyHttp(serial, keyCode).catch(() => { });
 }
 
 async function pressKey(serial, keyCode) {
@@ -1302,47 +1334,51 @@ function wireProxyWizard() {
   document.getElementById('btn-all-usb-cable')?.addEventListener('click', () => batchUsbNetwork('pc-proxy'));
   document.getElementById('btn-rotate-selected')?.addEventListener('click', () => batchUsbNetwork('rotate-now'));
 
-  document.getElementById('btn-detect-dcom').addEventListener('click', async () => {
-    try {
-      const res = await apiPost('/api/proxies/auto-detect-dcom');
-      if (res.detected > 0) {
-        toast(`Đã tự động tìm thấy ${res.detected} Dcom 4G trên máy tính!`, 'success');
-        await loadProxies();
-      } else {
-        toast('Chưa thấy USB Dcom 4G nào cắm trên máy tính — Bạn có thể dùng Mạng Máy tính hoặc Proxy Xoay', 'warn', 4000);
+  document.getElementById('btn-detect-dcom').addEventListener('click', async (ev) => {
+    await withActionLock('detect-dcom', ev.currentTarget, async () => {
+      try {
+        const res = await apiPost('/api/proxies/auto-detect-dcom');
+        if (res.detected > 0) {
+          toast(`Đã tự động tìm thấy ${res.detected} Dcom 4G trên máy tính!`, 'success');
+          await loadProxies();
+        } else {
+          toast('Chưa thấy USB Dcom 4G nào cắm trên máy tính — Bạn có thể dùng Mạng Máy tính hoặc Proxy Xoay', 'warn', 4000);
+        }
+      } catch (err) {
+        toast(`Lỗi dò Dcom 4G: ${err.message}`, 'error');
       }
-    } catch (err) {
-      toast(`Lỗi dò Dcom 4G: ${err.message}`, 'error');
-    }
+    });
   });
 
-  document.getElementById('btn-proxy-import').addEventListener('click', async () => {
-    const raw = document.getElementById('proxy-bulk-input').value.trim();
-    const resetUrl = document.getElementById('proxy-reset-url-input').value.trim();
-    const autoMins = parseInt(document.getElementById('proxy-autorotate-select').value, 10) || 0;
-    if (!raw) return;
+  document.getElementById('btn-proxy-import').addEventListener('click', async (ev) => {
+    await withActionLock('proxy-import', ev.currentTarget, async () => {
+      const raw = document.getElementById('proxy-bulk-input').value.trim();
+      const resetUrl = document.getElementById('proxy-reset-url-input').value.trim();
+      const autoMins = parseInt(document.getElementById('proxy-autorotate-select').value, 10) || 0;
+      if (!raw) return;
 
-    try {
-      const targets = getTargetSerials();
-      const res = await apiPost('/api/proxies/smart-setup', {
-        rawList: raw,
-        defaultResetUrl: resetUrl || null,
-        autoRotateMinutes: autoMins,
-        protocol: 'auto',
-        targetSerials: targets,
-      });
-      const warnExtra = res.lockedWithoutProxy > 0
-        ? ` (Còn ${res.lockedWithoutProxy} máy đang khóa mạng vì chưa đủ Proxy riêng — hãy nạp thêm để đủ 1 máy 1 IP!)`
-        : '';
-      toast(`Đã nạp ${res.imported} Proxy riêng và cấp 1-1 cho ${res.assigned} máy!${warnExtra}`, res.lockedWithoutProxy > 0 ? 'warn' : 'success', 5000);
-      document.getElementById('proxy-bulk-input').value = '';
-      document.getElementById('proxy-reset-url-input').value = '';
-      drawer.hidden = true;
-      await Promise.all([loadProxies(), loadDeviceProfiles(), pollPendingAndProfiles()]);
-      renderDeviceTable();
-    } catch (err) {
-      toast(`Lỗi nạp Proxy: ${err.message}`, 'error');
-    }
+      try {
+        const targets = getTargetSerials();
+        const res = await apiPost('/api/proxies/smart-setup', {
+          rawList: raw,
+          defaultResetUrl: resetUrl || null,
+          autoRotateMinutes: autoMins,
+          protocol: 'auto',
+          targetSerials: targets,
+        });
+        const warnExtra = res.lockedWithoutProxy > 0
+          ? ` (Còn ${res.lockedWithoutProxy} máy đang khóa mạng vì chưa đủ Proxy riêng — hãy nạp thêm để đủ 1 máy 1 IP!)`
+          : '';
+        toast(`Đã nạp ${res.imported} Proxy riêng và cấp 1-1 cho ${res.assigned} máy!${warnExtra}`, res.lockedWithoutProxy > 0 ? 'warn' : 'success', 5000);
+        document.getElementById('proxy-bulk-input').value = '';
+        document.getElementById('proxy-reset-url-input').value = '';
+        drawer.hidden = true;
+        await Promise.all([loadProxies(), loadDeviceProfiles(), pollPendingAndProfiles()]);
+        renderDeviceTable();
+      } catch (err) {
+        toast(`Lỗi nạp Proxy: ${err.message}`, 'error');
+      }
+    });
   });
 }
 
@@ -1668,44 +1704,48 @@ function wireShareStudio() {
   document.getElementById('btn-share-drawer-close')?.addEventListener('click', closeDrawer);
   document.getElementById('btn-share-drawer-cancel')?.addEventListener('click', closeDrawer);
 
-  document.getElementById('btn-refresh-tunnel')?.addEventListener('click', async () => {
-    try {
-      await apiPost('/api/shares/refresh-tunnel', {});
-      toast('Đang làm mới đường truyền HTTPS công khai (chờ ~3 giây)…', 'info', 3500);
-      setTimeout(() => loadShares(true), 3500);
-    } catch (err) {
-      toast(`Lỗi làm mới tunnel: ${err.message}`, 'error');
-    }
+  document.getElementById('btn-refresh-tunnel')?.addEventListener('click', async (ev) => {
+    await withActionLock('refresh-tunnel', ev.currentTarget, async () => {
+      try {
+        await apiPost('/api/shares/refresh-tunnel', {});
+        toast('Đang làm mới đường truyền HTTPS công khai (chờ ~3 giây)…', 'info', 3500);
+        setTimeout(() => loadShares(true), 3500);
+      } catch (err) {
+        toast(`Lỗi làm mới tunnel: ${err.message}`, 'error');
+      }
+    });
   });
 
-  document.getElementById('btn-share-create-submit')?.addEventListener('click', async () => {
-    const customerName = document.getElementById('share-customer-input').value.trim();
-    const serials = Array.from(document.querySelectorAll('.share-serial-cb:checked')).map(cb => cb.value);
-    const allowControl = document.getElementById('share-permission-select').value === 'control';
-    const expireHours = parseInt(document.getElementById('share-expire-select').value, 10) || 0;
+  document.getElementById('btn-share-create-submit')?.addEventListener('click', async (ev) => {
+    await withActionLock('share-create', ev.currentTarget, async () => {
+      const customerName = document.getElementById('share-customer-input').value.trim();
+      const serials = Array.from(document.querySelectorAll('.share-serial-cb:checked')).map(cb => cb.value);
+      const allowControl = document.getElementById('share-permission-select').value === 'control';
+      const expireHours = parseInt(document.getElementById('share-expire-select').value, 10) || 0;
 
-    if (serials.length === 0) {
-      toast('Vui lòng tick chọn ít nhất 1 điện thoại để cấp cho khách!', 'warn');
-      return;
-    }
+      if (serials.length === 0) {
+        toast('Vui lòng tick chọn ít nhất 1 điện thoại để cấp cho khách!', 'warn');
+        return;
+      }
 
-    try {
-      const created = await apiPost('/api/shares', {
-        customerName,
-        serials,
-        allowControl,
-        expireHours
-      });
-      closeDrawer();
-      await loadShares(true);
+      try {
+        const created = await apiPost('/api/shares', {
+          customerName,
+          serials,
+          allowControl,
+          expireHours
+        });
+        closeDrawer();
+        await loadShares(true);
 
-      document.querySelector('.nav-item[data-tab="shares"]')?.click();
-      const readyUrl = buildCustomerShareUrl(created);
-      try { await navigator.clipboard.writeText(readyUrl); } catch (_) {}
-      toast(`Đã tạo & tự động Copy Link gửi khách cho "${created.customerName}"!`, 'success', 4200);
-    } catch (err) {
-      toast(`Lỗi tạo Link: ${err.message}`, 'error');
-    }
+        document.querySelector('.nav-item[data-tab="shares"]')?.click();
+        const readyUrl = buildCustomerShareUrl(created);
+        try { await navigator.clipboard.writeText(readyUrl); } catch (_) {}
+        toast(`Đã tạo & tự động Copy Link gửi khách cho "${created.customerName}"!`, 'success', 4200);
+      } catch (err) {
+        toast(`Lỗi tạo Link: ${err.message}`, 'error');
+      }
+    });
   });
 
   document.getElementById('viewer-url-form')?.addEventListener('submit', async (e) => {
@@ -1717,10 +1757,23 @@ function wireShareStudio() {
   });
 }
 
+function handleAuthSessionUpdated(snap) {
+  if (!snap || !snap.deviceSerial) return;
+  STATE.authSessions.set(snap.deviceSerial, snap);
+
+  if (snap.lastError && snap.lastError.requiresManualIntervention) {
+    const code = snap.lastErrorCode || snap.state;
+    toast(`[${getFriendlyName(snap.deviceSerial)}] ${code}: ${snap.lastError.operatorGuidance || snap.lastMessage}`, 'warn', 6500);
+  }
+}
+
 function handleCaptchaEvent(payload) {
-  const { serial, detail, label } = payload;
+  const { serial, detail, label, errorCode } = payload;
   STATE.captchaSerial = serial;
-  document.getElementById('captcha-modal-title').textContent = `Cần giải Captcha: ${getFriendlyName(serial)}`;
+  const heading = errorCode
+    ? `Cảnh báo mã lỗi ${errorCode}: ${getFriendlyName(serial)}`
+    : `Cần xác minh / Captcha: ${getFriendlyName(serial)}`;
+  document.getElementById('captcha-modal-title').textContent = heading;
   document.getElementById('captcha-detail').textContent = detail || label || '';
   const oldCanvas = document.getElementById('captcha-canvas');
   if (STATE.captchaPlayer) { STATE.captchaPlayer.destroy(); STATE.captchaPlayer = null; }
@@ -1739,13 +1792,17 @@ function wireCaptchaModal() {
     STATE.captchaSerial = null;
   };
   document.getElementById('btn-captcha-close').addEventListener('click', close);
-  document.getElementById('btn-captcha-reset').addEventListener('click', async () => {
-    if (STATE.captchaSerial) await apiPost(`/api/devices/${encodeURIComponent(STATE.captchaSerial)}/reset-circuit-breaker`);
-    close();
+  document.getElementById('btn-captcha-reset').addEventListener('click', async (ev) => {
+    await withActionLock('captcha-reset', ev.currentTarget, async () => {
+      if (STATE.captchaSerial) await apiPost(`/api/devices/${encodeURIComponent(STATE.captchaSerial)}/reset-circuit-breaker`);
+      close();
+    });
   });
-  document.getElementById('btn-captcha-rotate-ip').addEventListener('click', async () => {
-    if (STATE.captchaSerial) await applyDeviceUsbNetwork(STATE.captchaSerial, 'rotate-now');
-    close();
+  document.getElementById('btn-captcha-rotate-ip').addEventListener('click', async (ev) => {
+    await withActionLock('captcha-rotate-ip', ev.currentTarget, async () => {
+      if (STATE.captchaSerial) await applyDeviceUsbNetwork(STATE.captchaSerial, 'rotate-now');
+      close();
+    });
   });
 }
 
@@ -1805,47 +1862,53 @@ function wireOrdersStudio() {
   document.getElementById('orders-serial-filter')?.addEventListener('change', () => loadOrders());
   document.getElementById('orders-status-filter')?.addEventListener('change', () => loadOrders());
 
-  document.getElementById('btn-orders-refresh-tracking')?.addEventListener('click', async () => {
-    toast('Đang quét trạng thái vận đơn SPX/GHN/J&T cho các đơn chưa kết thúc…', 'info', 3000);
-    try {
-      const res = await apiPost('/api/orders/refresh-tracking', {});
-      await loadOrders(true);
-      toast(res?.message || 'Đã cập nhật trạng thái vận đơn!', 'success', 3800);
-    } catch (err) {
-      toast(`Lỗi quét vận đơn: ${err.message}`, 'error');
-    }
+  document.getElementById('btn-orders-refresh-tracking')?.addEventListener('click', async (ev) => {
+    await withActionLock('orders-refresh', ev.currentTarget, async () => {
+      toast('Đang quét trạng thái vận đơn SPX/GHN/J&T cho các đơn chưa kết thúc…', 'info', 3000);
+      try {
+        const res = await apiPost('/api/orders/refresh-tracking', {});
+        await loadOrders(true);
+        toast(res?.message || 'Đã cập nhật trạng thái vận đơn!', 'success', 3800);
+      } catch (err) {
+        toast(`Lỗi quét vận đơn: ${err.message}`, 'error');
+      }
+    });
   });
 
-  document.getElementById('btn-orders-export-excel')?.addEventListener('click', async () => {
-    const dateVal = document.getElementById('orders-date-input')?.value || getVietnamTodayIso();
-    try {
-      const res = await fetch(`${STATE.apiBase}/api/orders/export-excel?date=${encodeURIComponent(dateVal)}`, {
-        headers: { 'X-Api-Key': STATE.token }
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `BoxPhone_ShopeeOrders_${dateVal}.xlsx`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 3000);
-      toast(`Đã tải file Excel đối soát ngày ${dateVal}`, 'success');
-    } catch (err) {
-      toast(`Lỗi xuất Excel: ${err.message}`, 'error');
-    }
+  document.getElementById('btn-orders-export-excel')?.addEventListener('click', async (ev) => {
+    await withActionLock('orders-export', ev.currentTarget, async () => {
+      const dateVal = document.getElementById('orders-date-input')?.value || getVietnamTodayIso();
+      try {
+        const res = await fetch(`${STATE.apiBase}/api/orders/export-excel?date=${encodeURIComponent(dateVal)}`, {
+          headers: { 'X-Api-Key': STATE.token }
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `BoxPhone_ShopeeOrders_${dateVal}.xlsx`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 3000);
+        toast(`Đã tải file Excel đối soát ngày ${dateVal}`, 'success');
+      } catch (err) {
+        toast(`Lỗi xuất Excel: ${err.message}`, 'error');
+      }
+    });
   });
 
-  document.getElementById('btn-orders-send-t3')?.addEventListener('click', async () => {
-    const dateVal = document.getElementById('orders-date-input')?.value || getVietnamTodayIso();
-    toast(`Đang tạo Excel & đẩy báo cáo đối soát ngày ${dateVal} sang T3…`, 'info', 3200);
-    try {
-      const res = await apiPost('/api/orders/send-t3', { date: dateVal });
-      await loadOrders(true);
-      toast(res?.message || 'Đã gửi báo cáo đối soát sang T3!', res?.success === false ? 'warn' : 'success', 4800);
-    } catch (err) {
-      toast(`Lỗi gửi đối soát T3: ${err.message}`, 'error');
-    }
+  document.getElementById('btn-orders-send-t3')?.addEventListener('click', async (ev) => {
+    await withActionLock('orders-send-t3', ev.currentTarget, async () => {
+      const dateVal = document.getElementById('orders-date-input')?.value || getVietnamTodayIso();
+      toast(`Đang tạo Excel & đẩy báo cáo đối soát ngày ${dateVal} sang T3…`, 'info', 3200);
+      try {
+        const res = await apiPost('/api/orders/send-t3', { date: dateVal });
+        await loadOrders(true);
+        toast(res?.message || 'Đã gửi báo cáo đối soát sang T3!', res?.success === false ? 'warn' : 'success', 4800);
+      } catch (err) {
+        toast(`Lỗi gửi đối soát T3: ${err.message}`, 'error');
+      }
+    });
   });
 
   document.getElementById('btn-orders-create-t3-link')?.addEventListener('click', () => {
@@ -1853,43 +1916,48 @@ function wireOrdersStudio() {
     setTimeout(() => document.getElementById('t3-partner-name-input')?.focus(), 40);
   });
 
-  document.getElementById('btn-t3-token-submit')?.addEventListener('click', async () => {
-    const partnerName = document.getElementById('t3-partner-name-input')?.value.trim() || '';
-    const expireHours = parseInt(document.getElementById('t3-expire-select')?.value || '72', 10);
-    const lockDate = document.getElementById('t3-lock-date-cb')?.checked;
-    const selectedDate = document.getElementById('orders-date-input')?.value || getVietnamTodayIso();
+  document.getElementById('btn-t3-token-submit')?.addEventListener('click', async (ev) => {
+    await withActionLock('t3-token-create', ev.currentTarget, async () => {
+      const partnerName = document.getElementById('t3-partner-name-input')?.value.trim() || '';
+      const expireHours = parseInt(document.getElementById('t3-expire-select')?.value || '72', 10);
+      const lockDate = document.getElementById('t3-lock-date-cb')?.checked;
+      const selectedDate = document.getElementById('orders-date-input')?.value || getVietnamTodayIso();
 
-    try {
-      const created = await apiPost('/api/orders/t3-token', {
-        partnerName,
-        expireHours,
-        date: lockDate ? selectedDate : null
-      });
-      document.getElementById('t3-token-modal').hidden = true;
-      await loadT3Tokens();
-      try { await navigator.clipboard.writeText(created.reconcileUrl); } catch (_) { }
-      toast(`Đã tạo & Copy Link Đối Soát T3 cho "${created.partnerName}"!`, 'success', 4500);
-      window.open(created.reconcileUrl, '_blank', 'noopener');
-    } catch (err) {
-      toast(`Lỗi tạo Link T3: ${err.message}`, 'error');
-    }
+      try {
+        const created = await apiPost('/api/orders/t3-token', {
+          partnerName,
+          expireHours,
+          date: lockDate ? selectedDate : null
+        });
+        document.getElementById('t3-token-modal').hidden = true;
+        await loadT3Tokens();
+        try { await navigator.clipboard.writeText(created.reconcileUrl); } catch (_) { }
+        toast(`Đã tạo & Copy Link Đối Soát T3 cho "${created.partnerName}"!`, 'success', 4500);
+        window.open(created.reconcileUrl, '_blank', 'noopener');
+      } catch (err) {
+        toast(`Lỗi tạo Link T3: ${err.message}`, 'error');
+      }
+    });
   });
 
   document.getElementById('orders-manual-capture-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const inp = document.getElementById('orders-manual-input');
-    const ser = document.getElementById('orders-manual-serial')?.value || 'MANUAL';
-    const text = inp?.value.trim() || '';
-    if (!text) return;
+    const submitBtn = e.currentTarget?.querySelector('button[type="submit"]');
+    await withActionLock('orders-manual-capture', submitBtn, async () => {
+      const inp = document.getElementById('orders-manual-input');
+      const ser = document.getElementById('orders-manual-serial')?.value || 'MANUAL';
+      const text = inp?.value.trim() || '';
+      if (!text) return;
 
-    try {
-      const res = await apiPost('/api/orders/capture', { deviceSerial: ser, text });
-      inp.value = '';
-      await loadOrders(true);
-      toast(res?.message || 'Đã xử lý mã clipboard!', res?.kind === 'Ignored' ? 'warn' : 'success', 3500);
-    } catch (err) {
-      toast(`Lỗi bắt mã: ${err.message}`, 'error');
-    }
+      try {
+        const res = await apiPost('/api/orders/capture', { deviceSerial: ser, text });
+        inp.value = '';
+        await loadOrders(true);
+        toast(res?.message || 'Đã xử lý mã clipboard!', res?.kind === 'Ignored' ? 'warn' : 'success', 3500);
+      } catch (err) {
+        toast(`Lỗi bắt mã: ${err.message}`, 'error');
+      }
+    });
   });
 }
 
@@ -2452,39 +2520,41 @@ function wireTemplateDrawer() {
   document.getElementById('btn-template-drawer-cancel')?.addEventListener('click', close);
   drawer?.addEventListener('click', (e) => { if (e.target === drawer) close(); });
 
-  document.getElementById('btn-tpl-create-submit')?.addEventListener('click', async () => {
-    const name = document.getElementById('tpl-name-input')?.value.trim() || '';
-    const targetPackagesCsv = document.getElementById('tpl-packages-input')?.value.trim() || 'com.shopee.vn';
-    const locale = document.getElementById('tpl-locale-input')?.value.trim() || 'vi-VN';
-    const forceReinstallApks = Boolean(document.getElementById('tpl-force-reinstall-cb')?.checked);
-    const rotateSsaidAndGaid = Boolean(document.getElementById('tpl-rotate-ids-cb')?.checked);
-    const autoResetAfterOrderCaptured = Boolean(document.getElementById('tpl-auto-reset-cb')?.checked);
-    const isApproved = Boolean(document.getElementById('tpl-approved-cb')?.checked);
+  document.getElementById('btn-tpl-create-submit')?.addEventListener('click', async (ev) => {
+    await withActionLock('tpl-create', ev.currentTarget, async () => {
+      const name = document.getElementById('tpl-name-input')?.value.trim() || '';
+      const targetPackagesCsv = document.getElementById('tpl-packages-input')?.value.trim() || 'com.shopee.vn';
+      const locale = document.getElementById('tpl-locale-input')?.value.trim() || 'vi-VN';
+      const forceReinstallApks = Boolean(document.getElementById('tpl-force-reinstall-cb')?.checked);
+      const rotateSsaidAndGaid = Boolean(document.getElementById('tpl-rotate-ids-cb')?.checked);
+      const autoResetAfterOrderCaptured = Boolean(document.getElementById('tpl-auto-reset-cb')?.checked);
+      const isApproved = Boolean(document.getElementById('tpl-approved-cb')?.checked);
 
-    if (!name) {
-      toast('Vui lòng nhập tên Cấu hình thiết bị!', 'warn');
-      return;
-    }
+      if (!name) {
+        toast('Vui lòng nhập tên Cấu hình thiết bị!', 'warn');
+        return;
+      }
 
-    try {
-      await apiPost('/api/session-reset/templates', {
-        name,
-        targetPackagesCsv,
-        locale,
-        forceReinstallApks,
-        rotateSsaidAndGaid,
-        clearWebViewAndClipboard: true,
-        autoResetAfterOrderCaptured,
-        isApproved
-      });
-      document.getElementById('tpl-name-input').value = '';
-      const reinstallCb = document.getElementById('tpl-force-reinstall-cb');
-      if (reinstallCb) reinstallCb.checked = false;
-      await loadTemplatesAndApkRepo(true);
-      toast(`Đã lưu cấu hình "${name}"`, 'success');
-    } catch (err) {
-      toast(`Lỗi tạo cấu hình: ${err.message}`, 'error');
-    }
+      try {
+        await apiPost('/api/session-reset/templates', {
+          name,
+          targetPackagesCsv,
+          locale,
+          forceReinstallApks,
+          rotateSsaidAndGaid,
+          clearWebViewAndClipboard: true,
+          autoResetAfterOrderCaptured,
+          isApproved
+        });
+        document.getElementById('tpl-name-input').value = '';
+        const reinstallCb = document.getElementById('tpl-force-reinstall-cb');
+        if (reinstallCb) reinstallCb.checked = false;
+        await loadTemplatesAndApkRepo(true);
+        toast(`Đã lưu cấu hình "${name}"`, 'success');
+      } catch (err) {
+        toast(`Lỗi tạo cấu hình: ${err.message}`, 'error');
+      }
+    });
   });
 }
 

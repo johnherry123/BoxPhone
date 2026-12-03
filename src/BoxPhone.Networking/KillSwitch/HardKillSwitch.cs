@@ -36,6 +36,10 @@ public sealed class HardKillSwitch : IKillSwitch
     public KillSwitchState GetState(string deviceSerial)
         => _states.GetValueOrDefault(deviceSerial, KillSwitchState.Active);
 
+    /// <summary>True if a device entry has been registered or explicitly engaged/released.</summary>
+    public bool IsDeviceRegistered(string deviceSerial)
+        => _states.ContainsKey(deviceSerial);
+
     /// <summary>
     /// Ensures the device has an entry in the registry (state = Active by default).
     /// Never overrides an already-Released state on an existing device.

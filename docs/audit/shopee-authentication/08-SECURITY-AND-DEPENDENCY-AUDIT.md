@@ -1,0 +1,27 @@
+# Security & Dependency Audit (Phase 8)
+
+## 1. Lỗ hổng Input Validation, SSRF & DoS đã phát hiện và khắc phục
+
+| Hạng mục | Vị trí phát hiện | Mức độ | Rủi ro | Sửa đổi đã thực hiện |
+|---|---|---|---|---|
+| **SSRF trên T3 Webhook** | [OrderExportAndT3Service.cs](file:///d:/APPLICATION%20CODE/BoxPhone/src/BoxPhone.Application/Orders/OrderExportAndT3Service.cs) | **High** | `WebhookUrl` tùy chỉnh được gửi thẳng bằng `_http.SendAsync` mà không chặn `127.0.0.1`, RFC1918, `169.254.169.254` (cloud metadata) hay `file://` | Áp dụng `SecurityValidation.ValidateOutboundHttpUrlAsync(hookUrl, OutboundUrlPolicy.ExternalWebhook, ct)` kiểm tra scheme, userinfo, IP/hostname nội bộ + DNS resolution check pre-flight |
+| **Telegram Bot Token Path Injection** | [OrderExportAndT3Service.cs](file:///d:/APPLICATION%20CODE/BoxPhone/src/BoxPhone.Application/Orders/OrderExportAndT3Service.cs) | **Medium** | Ghép chuỗi trực tiếp `bot{tgToken}/sendDocument` mà không kiểm định token format | Bổ sung `SecurityValidation.IsValidTelegramBotToken` (`^[0-9]{6,15}:[A-Za-z0-9_-]{20,80}$`) |
+| **SSRF trên Link Reset Proxy** | [ProxyEndpoints.cs](file:///d:/APPLICATION%20CODE/BoxPhone/src/BoxPhone.Server/Api/ProxyEndpoints.cs), `ExternalSocks5Proxy`, `ExternalHttpProxy` | **High** | Chấp nhận bất kỳ chuỗi URL nào (kể cả metadata `169.254.169.254`, `file://`, userinfo) trong `ResetLinkUrl` / `RotationUrl` | Áp dụng `OutboundUrlPolicy.ProxyResetLink` (cho phép loopback/LAN cho HiLink & local bridge, chặn non-HTTP, userinfo, `169.254.x.x`, `fe80::`, `0.0.0.0`, metadata hosts) |
+| **Android Scheme & Open-URL** | [DeviceEndpoints.cs](file:///d:/APPLICATION%20CODE/BoxPhone/src/BoxPhone.Server/Api/DeviceEndpoints.cs) | **High** | Chỉ dùng blocklist `file`/`javascript` nên lọt `intent://`, `content://`, `data:`, `javascript:` (khi không có `://` sẽ bị ghép thành `https://javascript:...` hoặc mở intent nguy hiểm trên máy) | Chuyển sang allowlist `OutboundUrlPolicy.DeviceBrowserUrl` (`http`/`https` hợp lệ, chặn explicit custom scheme trước khi normalize domain trần) |
+| **Serial Injection / Path Traversal** | [DeviceEndpoints.cs](file:///d:/APPLICATION%20CODE/BoxPhone/src/BoxPhone.Server/Api/DeviceEndpoints.cs), [SessionResetEndpoints.cs](file:///d:/APPLICATION%20CODE/BoxPhone/src/BoxPhone.Server/Api/SessionResetEndpoints.cs), [ProxyEndpoints.cs](file:///d:/APPLICATION%20CODE/BoxPhone/src/BoxPhone.Server/Api/ProxyEndpoints.cs) | **High** | Tham số route `{serial}` được đưa trực tiếp vào `remoteApk` / lệnh ADB shell / DB lookup mà không kiểm tra ký tự hợp lệ | Gắn `AddEndpointFilter` kiểm tra `SecurityValidation.IsValidDeviceSerial(serial)` thống nhất trên nhóm `/api/devices`, và kiểm tra tại `ProxyEndpoints /assign` & `SessionResetEndpoints` |
+| **Unbounded APK Upload / OOM** | [DeviceEndpoints.cs](file:///d:/APPLICATION%20CODE/BoxPhone/src/BoxPhone.Server/Api/DeviceEndpoints.cs) (`/install-apk`) | **Medium** | Cấp phát `new MemoryStream((int)file.Length)` không giới hạn kích thước, không kiểm tra phần mở rộng `.apk` hay magic header ZIP | Giới hạn `MaxApkUploadBytes = 250 MB` và xác thực `SecurityValidation.IsValidApkUpload` (đuôi `.apk` + ZIP header `PK\x03\x04`) trước khi cấp phát `MemoryStream` |
+| **Proxy Mutation không khóa mạng cũ** | [ProxyEndpoints.cs](file:///d:/APPLICATION%20CODE/BoxPhone/src/BoxPhone.Server/Api/ProxyEndpoints.cs) (`PUT /api/proxies/{id}`) | **High** | Khi sửa Host/Port/Username/Password của proxy đang gán cho máy, máy vẫn giữ `KillSwitch = Released` và IP cũ | Kích hoạt ngay `HardKillSwitch.Engage(..., KillReason.ManualOverride)` và xóa IP telemetry cũ trên các máy sở hữu proxy khi thông số endpoint/credential đổi |
+
+---
+
+## 2. Kết quả kiểm tra Dependencies (`dotnet list BoxPhone.slnx package --vulnerable --include-transitive`)
+
+Lệnh kiểm tra trực tiếp trên máy ngày `2026-12-03` (kết hợp NuGet online `api.nuget.org` và cache nội bộ):
+
+| Package (Transitive) | Phiên bản đang dùng | Mức độ | Advisory | Dự án bị ảnh hưởng | Khuyến nghị |
+|---|---|---|---|---|---|
+| `SQLitePCLRaw.lib.e_sqlite3` | `2.1.11` | **High** | `GHSA-2m69-gcr7-jv3q` | `BoxPhone.Application`, `BoxPhone.Infrastructure`, `BoxPhone.Server`, `BoxPhone.Tests` | Kéo transitive từ `Microsoft.EntityFrameworkCore.Sqlite 10.0.0`; theo dõi bản vá từ `SQLitePCLRaw` / `Microsoft.Data.Sqlite` và ghim phiên bản vá khi phát hành chính thức. |
+| `System.Security.Cryptography.Pkcs` | `9.0.0` | **High / Moderate** | `GHSA-846f-f764-76mx`, `GHSA-2fmv-rv2c-59x7` | `BoxPhone.Infrastructure` | Kéo transitive qua toolchain EF/SQLite; ghim trực tiếp `<PackageReference Include="System.Security.Cryptography.Pkcs" Version="9.0.x / 10.0.x" />` bản đã vá khi chuẩn bị build release mạng nội bộ. |
+| `System.Security.Cryptography.Xml` | `9.0.0` | **High** (11 advisories) | `GHSA-37gx-xxp4-5rgx`, `GHSA-w3x6-4m5h-cxqf`, `GHSA-cvvh-rhrc-wg4q`, `GHSA-g8r8-53c2-pm3f`, `GHSA-23rf-6693-g89p`, `GHSA-8q5v-6pqq-x66h`, `GHSA-mmjf-rqrv-855v`, `GHSA-6588-8gv4-xfgh`, `GHSA-r955-8q5j-3h83`, `GHSA-7hqp-7c5m-4vq6`, `GHSA-c399-9853-6jmj` | `BoxPhone.Infrastructure` | Không xử lý XML signature từ bên ngoài trong codebase; ghim package override bản `9.0.x / 10.0.x` mới nhất ở bước release pipeline. |
+
+*(Lưu ý: Không có CVE nào được báo trên `BoxPhone.Shared`, `BoxPhone.Android`, `BoxPhone.Networking`, `BoxPhone.Runtime`, `BoxPhone.Vision`, `BoxPhone.DevHarness`, `BoxPhone.NetworkHarness`, `BoxPhone.RuntimeHarness`.)*

@@ -45,6 +45,9 @@ public sealed class TelemetryHub : Hub
 
         /// <summary>Payload: SessionResetProgressDto pushed at Steps 1/6 .. 6/6 of DeviceSessionResetOrchestrator.</summary>
         public const string OnSessionResetProgress = TelemetryEvents.OnSessionResetProgress;
+
+        /// <summary>Payload: ShopeeAuthSessionSnapshot pushed when OTP/auth session state changes.</summary>
+        public const string OnAuthSessionUpdated = TelemetryEvents.OnAuthSessionUpdated;
     }
 }
 

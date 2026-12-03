@@ -11,7 +11,17 @@ public static class DeviceEndpoints
 {
     public static void MapDeviceEndpoints(this IEndpointRouteBuilder app)
     {
-        var grp = app.MapGroup("/api/devices").RequireAuthorization();
+        var grp = app.MapGroup("/api/devices")
+            .RequireAuthorization()
+            .AddEndpointFilter(async (efiContext, next) =>
+            {
+                if (efiContext.HttpContext.Request.RouteValues.TryGetValue("serial", out var raw) &&
+                    !SecurityValidation.IsValidDeviceSerial(raw?.ToString()))
+                {
+                    return Results.BadRequest(new { error = "Serial thiết bị không hợp lệ." });
+                }
+                return await next(efiContext);
+            });
 
         // GET /api/devices — Lấy snapshot tất cả thiết bị
         grp.MapGet("/", (DeviceActorSupervisor supervisor) =>
@@ -194,8 +204,11 @@ public static class DeviceEndpoints
             string serial,
             DeviceActorSupervisor supervisor,
             PcUsbNetworkCoordinator coordinator,
+            ShopeeAuthSessionManager authSessions,
             CancellationToken ct) =>
         {
+            if (authSessions.IsAuthSessionActive(serial))
+                return Results.Conflict(new { error = "Thiết bị đang trong phiên đăng nhập OTP/xác minh — hãy hủy phiên auth trước khi xoay IP." });
             if (!supervisor.TryGet(serial, out _)) return Results.NotFound();
             var rotRes = await coordinator.ApplyAndVerifyDeviceNetworkAsync(
                 serial, requestedMode: "pc-proxy", forceRotate: true, ct);
@@ -211,8 +224,10 @@ public static class DeviceEndpoints
 
         // POST /api/devices/{serial}/workflow/start
         grp.MapPost("/{serial}/workflow/start",
-            async (string serial, [FromBody] StartWorkflowRequest req, DeviceActorSupervisor supervisor) =>
+            async (string serial, [FromBody] StartWorkflowRequest req, DeviceActorSupervisor supervisor, ShopeeAuthSessionManager authSessions) =>
             {
+                if (authSessions.IsAutomationBlocked(serial))
+                    return Results.Conflict(new { error = "Thiết bị đang khóa tự động hóa do phiên OTP hoặc lỗi F00/F01/CAPTCHA cần kiểm tra thủ công." });
                 bool ok = await supervisor.SendAsync(serial,
                     new ActorMessage.StartWorkflow(req.WorkflowId, req.WorkflowJson));
                 return ok ? Results.Accepted() : Results.NotFound();
@@ -233,6 +248,8 @@ public static class DeviceEndpoints
         {
             if (string.IsNullOrEmpty(req.Text))
                 return Results.BadRequest(new { error = "Text is required" });
+            if (req.Text.Length > 4096)
+                return Results.BadRequest(new { error = "Text vượt quá giới hạn 4096 ký tự." });
 
             if (!ScrcpyControlRegistry.TryGet(serial, out var control) || control is null)
                 return Results.NotFound(new { error = "Control channel not active for device" });
@@ -287,6 +304,7 @@ public static class DeviceEndpoints
             CancellationToken ct) =>
         {
             killSwitch.Engage(serial, KillReason.ManualOverride);
+            killSwitch.Engage(serial, KillReason.ManualOverride);
             var dev = await db.Devices.FindAsync([serial], ct);
             if (dev is not null)
             {
@@ -311,6 +329,7 @@ public static class DeviceEndpoints
             string serial,
             [FromBody] NetworkModeRequest req,
             PcUsbNetworkCoordinator coordinator,
+            ShopeeAuthSessionManager authSessions,
             CancellationToken ct) =>
         {
             string rawMode = (req.Mode ?? "pc-proxy").Trim().ToLowerInvariant();
@@ -319,6 +338,9 @@ public static class DeviceEndpoints
 
             if (rawMode == "rotate-now")
             {
+                if (authSessions.IsAuthSessionActive(serial))
+                    return Results.Conflict(new { error = "Thiết bị đang trong phiên OTP/xác minh — tạm khóa xoay IP để tránh đóng app Shopee giữa chừng." });
+
                 var rotRes = await coordinator.ApplyAndVerifyDeviceNetworkAsync(
                     serial, requestedMode: "pc-proxy", forceRotate: true, ct);
                 return Results.Ok(rotRes);
@@ -355,7 +377,7 @@ public static class DeviceEndpoints
             return Results.Ok(new { serial, state = killSwitch.GetState(serial).ToString() });
         });
 
-        // POST /api/devices/{serial}/open-url — Mở đường dẫn web hoặc deep-link trên điện thoại
+        // POST /api/devices/{serial}/open-url — Mở đường dẫn web HTTP/HTTPS an toàn trên điện thoại
         grp.MapPost("/{serial}/open-url", async (
             string serial,
             [FromBody] OpenUrlRequest req,
@@ -364,25 +386,35 @@ public static class DeviceEndpoints
             if (string.IsNullOrWhiteSpace(req.Url))
                 return Results.BadRequest(new { error = "URL không hợp lệ" });
 
+            string rawUrl = req.Url.Trim();
+            // Reject explicit non-HTTP schemes (javascript:, intent:, file:, content:) before normalizing bare domains
+            if (!rawUrl.Contains("://", StringComparison.Ordinal))
+            {
+                int colonIdx = rawUrl.IndexOf(':');
+                int slashIdx = rawUrl.IndexOf('/');
+                if (colonIdx > 0 && (slashIdx < 0 || colonIdx < slashIdx))
+                {
+                    string maybeScheme = rawUrl[..colonIdx];
+                    if (maybeScheme.All(char.IsLetterOrDigit))
+                        return Results.BadRequest(new { error = "Chỉ hỗ trợ đường dẫn http:// hoặc https://." });
+                }
+                rawUrl = "https://" + rawUrl;
+            }
+
+            if (!SecurityValidation.ValidateOutboundHttpUrl(rawUrl, OutboundUrlPolicy.DeviceBrowserUrl, out var parsedUri, out string? urlErr) ||
+                parsedUri is null)
+            {
+                return Results.BadRequest(new { error = urlErr ?? "URL hoặc scheme không được phép." });
+            }
+
             var adb = ScrcpyControlRegistry.SharedAdb;
             if (adb is null) return Results.Problem("ADB chưa sẵn sàng");
 
-            string url = req.Url.Trim();
-            if (!url.Contains("://", StringComparison.Ordinal))
-                url = "https://" + url;
-
-            if (!Uri.TryCreate(url, UriKind.Absolute, out var parsedUri) ||
-                string.Equals(parsedUri.Scheme, "file", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(parsedUri.Scheme, "javascript", StringComparison.OrdinalIgnoreCase) ||
-                url.Any(char.IsControl))
-            {
-                return Results.BadRequest(new { error = "URL hoặc scheme không được phép." });
-            }
-
+            string normalizedUrl = parsedUri.AbsoluteUri;
             // Inside sh single quotes, `&` is literal; only `'` must be escaped via '\'' so multi-param query strings work cleanly.
-            string shSingleQuoted = "'" + url.Replace("'", "'\"'\"'", StringComparison.Ordinal) + "'";
+            string shSingleQuoted = "'" + normalizedUrl.Replace("'", "'\"'\"'", StringComparison.Ordinal) + "'";
             await adb.ShellCommandAsync(serial, $"am start -a android.intent.action.VIEW -d {shSingleQuoted}", ct);
-            return Results.Ok(new { serial, url });
+            return Results.Ok(new { serial, url = normalizedUrl });
         });
 
         // POST /api/devices/{serial}/quick-action — Mở nhanh Cài đặt / WiFi / Shopee / TikTok / Dọn ứng dụng
@@ -409,15 +441,24 @@ public static class DeviceEndpoints
             HttpRequest httpReq,
             CancellationToken ct) =>
         {
-            var adb = ScrcpyControlRegistry.SharedAdb;
-            if (adb is null) return Results.Problem("ADB chưa sẵn sàng");
             if (!httpReq.HasFormContentType)
                 return Results.BadRequest(new { error = "Cần multipart/form-data chứa file APK" });
 
             var form = await httpReq.ReadFormAsync(ct);
             var file = form.Files.FirstOrDefault();
-            if (file is null || file.Length == 0)
-                return Results.BadRequest(new { error = "File APK rỗng" });
+            if (file is null || file.Length <= 4 || file.Length > SecurityValidation.MaxApkUploadBytes)
+                return Results.BadRequest(new { error = $"File APK không hợp lệ hoặc vượt quá giới hạn {SecurityValidation.MaxApkUploadBytes / (1024 * 1024)}MB." });
+
+            byte[] header = new byte[4];
+            await using (var peekStream = file.OpenReadStream())
+            {
+                int read = await peekStream.ReadAsync(header, ct);
+                if (!SecurityValidation.IsValidApkUpload(file.FileName, header.AsSpan(0, read), file.Length, out string? apkErr))
+                    return Results.BadRequest(new { error = apkErr });
+            }
+
+            var adb = ScrcpyControlRegistry.SharedAdb;
+            if (adb is null) return Results.Problem("ADB chưa sẵn sàng");
 
             using var ms = new MemoryStream((int)file.Length);
             await file.CopyToAsync(ms, ct);
@@ -433,12 +474,16 @@ public static class DeviceEndpoints
                 : Results.BadRequest(new { serial, installed = false, error = installOut });
         }).DisableAntiforgery();
 
-        // POST /api/devices/broadcast/rotate-ip — Xoay IP tất cả thiết bị
+        // POST /api/devices/broadcast/rotate-ip — Xoay IP tất cả thiết bị (trừ máy đang OTP)
         grp.MapPost("/broadcast/rotate-ip", (
             DeviceActorSupervisor supervisor,
-            PcUsbNetworkCoordinator coordinator) =>
+            PcUsbNetworkCoordinator coordinator,
+            ShopeeAuthSessionManager authSessions) =>
         {
-            var serials = supervisor.GetAllSnapshots().Select(s => s.Serial).ToArray();
+            var serials = supervisor.GetAllSnapshots()
+                .Select(s => s.Serial)
+                .Where(s => !authSessions.IsAuthSessionActive(s))
+                .ToArray();
             foreach (string s in serials)
             {
                 string copy = s;

@@ -119,9 +119,8 @@ public sealed class DcomHiLinkProxy : IUpstreamProxy, IAsyncDisposable
             using var hiLinkHttp = CreateHiLinkClient(cookieJar);
 
             // ── 1. Lấy CSRF token + SesInfo cookie ───────────────────────────
-            (string sesInfo, string tokInfo) = await GetSessionTokenAsync(hiLinkHttp, cookieJar, ct);
-            _log.LogDebug("[Dcom:{Nic}] Got TokInfo={Tok}, SesInfo={Ses}",
-                           _opts.LocalNicIp, tokInfo, sesInfo);
+            (string _, string tokInfo) = await GetSessionTokenAsync(hiLinkHttp, cookieJar, ct);
+            _log.LogDebug("[Dcom:{Nic}] Acquired HiLink session token and CSRF context.", _opts.LocalNicIp);
 
             // ── 2. Disconnect (dataswitch = 0) ────────────────────────────────
             await SetDataSwitchAsync(hiLinkHttp, tokInfo, enable: false, ct);

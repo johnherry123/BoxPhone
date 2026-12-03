@@ -137,11 +137,12 @@ public sealed class DynamicDeviceUpstreamProxy : IUpstreamProxy
                     else
                     {
                         bool preferHttp = string.Equals(p.Type, "ExternalHttp", StringComparison.OrdinalIgnoreCase);
+                        string plainPassword = ProxySecretProtector.Unprotect(p.Password);
                         var opts = new ExternalSocks5Options(
                             p.Host,
                             p.Port,
                             p.Username ?? string.Empty,
-                            p.Password ?? string.Empty,
+                            plainPassword,
                             p.RotationUrl ?? p.ResetLinkUrl ?? string.Empty,
                             RotationWaitMs: 3_000,
                             MaxRotationRetries: 4,

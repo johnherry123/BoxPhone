@@ -30,8 +30,9 @@ public sealed class ScrcpyControlSocket : IDisposable
     private readonly string        _serial;
 
     // Sequential write guard — control messages must not interleave
-    private readonly SemaphoreSlim _writeLock    = new(1, 1);
-    private readonly SemaphoreSlim _uhidInitLock = new(1, 1);
+    private readonly SemaphoreSlim _writeLock        = new(1, 1);
+    private readonly SemaphoreSlim _uhidInitLock     = new(1, 1);
+    private readonly SemaphoreSlim _textSequenceLock = new(1, 1);
     private readonly Lock          _touchStateLock = new();
     private volatile bool _disposed;
 
@@ -467,57 +468,69 @@ public sealed class ScrcpyControlSocket : IDisposable
     public async ValueTask SendTextSmartAsync(string text, CancellationToken ct = default)
     {
         if (string.IsNullOrEmpty(text)) return;
+        ObjectDisposedException.ThrowIf(_disposed, this);
 
-        bool isPureAscii = true;
-        foreach (char c in text)
+        await _textSequenceLock.WaitAsync(ct);
+        try
         {
-            if (c < 0x20 || c > 0x7E) { isPureAscii = false; break; }
-        }
-
-        if (isPureAscii)
-        {
-            await EnsureUhidKeyboardCreatedAsync(ct);
-
-            // Inject each ASCII character via /dev/uhid built-in hardware keyboard (UhidKeyboardId=2)
-            // with variable Gaussian hold/inter-key cadence and natural word-boundary pauses.
-            for (int idx = 0; idx < text.Length; idx++)
+            bool isPureAscii = true;
+            foreach (char c in text)
             {
-                char c = text[idx];
-                if (_uhidKeyboardCreated && TryMapAsciiToHidUsage(c, out byte modifier, out byte usage))
-                {
-                    await SendUhidKeyboardReportAsync(modifier, usage, ct);
-                    try
-                    {
-                        await Task.Delay(SampleGaussianInt(mean: 29, stdDev: 7, min: 16, max: 52), ct);
-                    }
-                    finally
-                    {
-                        using var releaseCts = new CancellationTokenSource(1_000);
-                        try { await SendUhidKeyboardReportAsync(0, 0, releaseCts.Token); } catch { }
-                    }
-                }
-                else
-                {
-                    byte[] utf8 = Encoding.UTF8.GetBytes(text.Substring(idx, 1));
-                    byte[] msg  = new byte[1 + 4 + utf8.Length];
-                    msg[0] = 1; // SC_CONTROL_MSG_TYPE_INJECT_TEXT fallback
-                    WriteInt32Be(msg, 1, utf8.Length);
-                    utf8.CopyTo(msg, 5);
-                    await SendRawAsync(msg, ct);
-                }
+                if (c < 0x20 || c > 0x7E) { isPureAscii = false; break; }
+            }
 
-                if (idx + 1 < text.Length)
+            if (isPureAscii)
+            {
+                await EnsureUhidKeyboardCreatedAsync(ct);
+
+                // Inject each ASCII character via /dev/uhid built-in hardware keyboard (UhidKeyboardId=2)
+                // with variable Gaussian hold/inter-key cadence and natural word-boundary pauses.
+                for (int idx = 0; idx < text.Length; idx++)
                 {
-                    int gapMs = SampleGaussianInt(mean: 88, stdDev: 24, min: 44, max: 180);
-                    if (c == ' ')
-                        gapMs += SampleGaussianInt(mean: 42, stdDev: 14, min: 15, max: 85);
-                    await Task.Delay(gapMs, ct);
+                    char c = text[idx];
+                    if (_uhidKeyboardCreated && TryMapAsciiToHidUsage(c, out byte modifier, out byte usage))
+                    {
+                        await SendUhidKeyboardReportAsync(modifier, usage, ct);
+                        try
+                        {
+                            await Task.Delay(SampleGaussianInt(mean: 29, stdDev: 7, min: 16, max: 52), ct);
+                        }
+                        finally
+                        {
+                            using var releaseCts = new CancellationTokenSource(1_000);
+                            try { await SendUhidKeyboardReportAsync(0, 0, releaseCts.Token); } catch { }
+                        }
+                    }
+                    else
+                    {
+                        byte[] utf8 = Encoding.UTF8.GetBytes(text.Substring(idx, 1));
+                        byte[] msg  = new byte[1 + 4 + utf8.Length];
+                        msg[0] = 1; // SC_CONTROL_MSG_TYPE_INJECT_TEXT fallback
+                        WriteInt32Be(msg, 1, utf8.Length);
+                        utf8.CopyTo(msg, 5);
+                        await SendRawAsync(msg, ct);
+                    }
+
+                    if (idx + 1 < text.Length)
+                    {
+                        int gapMs = SampleGaussianInt(mean: 88, stdDev: 24, min: 44, max: 180);
+                        if (c == ' ')
+                            gapMs += SampleGaussianInt(mean: 42, stdDev: 14, min: 15, max: 85);
+                        await Task.Delay(gapMs, ct);
+                    }
                 }
             }
+            else
+            {
+                await SetClipboardAsync(text, paste: true, ct);
+            }
         }
-        else
+        finally
         {
-            await SetClipboardAsync(text, paste: true, ct);
+            if (!_disposed)
+            {
+                try { _textSequenceLock.Release(); } catch (ObjectDisposedException) { }
+            }
         }
     }
 
@@ -743,6 +756,7 @@ public sealed class ScrcpyControlSocket : IDisposable
         _disposed = true;
         _writeLock.Dispose();
         _uhidInitLock.Dispose();
+        _textSequenceLock.Dispose();
         try { _stream.Dispose(); } catch { }
         try { _socket?.Dispose(); } catch { }
     }

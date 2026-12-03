@@ -1,0 +1,16 @@
+# Requirement Traceability Matrix (Phase 10)
+
+| Yêu cầu trong Master Task | Trạng thái | Bằng chứng mã nguồn / Tài liệu | Test case kiểm chứng |
+|---|---|---|---|
+| **Phase 1: Audit kiến trúc toàn repo (Backend, Frontend, Proxy, DB, Workers, Env)** | Đạt | `01-PROJECT-ARCHITECTURE-MAP.md` | `ArchitectureTests.*` |
+| **Phase 2.1: Validate đầu vào login, SĐT/thị trường, chống gửi trùng / re-render** | Đạt | `ShopeeAuthInputValidator`, `ShopeeAuthSessionManager.StartSessionAsync`, `withActionLock` (`control-center.js`) | `Auth001`, `Auth002`, `Auth003`, `FrontendAssets_HaveNoHardcodedDevSecrets_AndContainDoubleSubmitAndQueueGuards` |
+| **Phase 2.2: Gửi/nhận OTP — cooldown, giới hạn số lần, chống tự ý resend / retry** | Đạt | `ShopeeAuthSessionManager.BeginOtpRequestAsync` / `MarkOtpSentAsync`, proxy pinning + `ProxyAutoRotationService` defer | `Auth003`, `Auth006` |
+| **Phase 2.3: Xác minh OTP — hết hạn, sai mã, timeout chưa rõ kết quả, chống chèn phím** | Đạt | `ShopeeAuthSessionManager.BeginOtpVerificationAsync` / `RecordProviderOutcomeAsync`, `ScrcpyControlSocket._textSequenceLock` | `Auth004`, `Auth005`, `ScrcpyControlSocket_SendTextSmartAsync_SerializesConcurrentOtpWrites` |
+| **Phase 2.4: Sau đăng nhập — đồng bộ state, post-login gate, chặn workflow khi chưa hợp lệ** | Đạt | `CompleteAuthenticationAsync`, `CheckPostLoginReady`, `DeviceEndpoints /workflow/start` + `OnAuthSessionUpdated` | `Auth001`, `Auth008`, `Auth009` |
+| **Phase 3: Audit F00, F01, F02, D01, M01, M02, 400/401/403/408/429/5xx, CAPTCHA** | Đạt | `03-F00-F01-ERROR-TAXONOMY.md`, `ShopeeAuthErrorClassifier`, Vision + `DeviceActor` + `TelemetryBroadcastService` | `Auth005`, `Auth007` |
+| **Phase 4: Tuân thủ cơ chế bảo mật Shopee (không bypass CAPTCHA/ẩn bot/API lậu)** | Đạt | `04-SHOPEE-COMPLIANCE-REVIEW.md`, giữ nguyên nguyên tắc dừng tự động khi gặp CAPTCHA/`F00`/`F01` | Code review + `Auth005` |
+| **Phase 5: Concurrency, race conditions & locks** | Đạt | `05-CONCURRENCY-STATE-ANALYSIS.md`, `ProxyAssignmentLock` sync, `DeviceActor.DisposeAsync` fix | `DeviceActorSupervisorTests.BroadcastAsync_SendsToAllActors`, `ScrcpyControlSocket_SendTextSmartAsync_SerializesConcurrentOtpWrites` |
+| **Phase 6: Network, Timeout, Retry & Rate Limit** | Đạt | `06-NETWORK-TIMEOUT-RETRY-AUDIT.md`, `Retry-After` / fail-fast 401/403/429, backoff 20s..300s, `ApplicationStopping` cancellation | `ExternalProxies_RedactResetUrlLogs_AndStopRetryingOn401Or429` |
+| **Phase 7: Bảo mật Session, Password Proxy DPAPI, Redact Logs, Gỡ secret JS** | Đạt | `07-SESSION-COOKIE-TOKEN-SECURITY.md`, `ProxySecretProtector`, `ToSafeProxyDto`, `RedactUrlSecrets`, gỡ `'dev-api-key-local'` | `ProxySecretProtector_*`, `ProxyAndDeviceEndpoints_EncryptPasswords_MaskResponses_AndRejectInjectionInputs` |
+| **Phase 8: Bảo mật SSRF, Validation Serial/URL/APK & Scan Dependencies** | Đạt | `08-SECURITY-AND-DEPENDENCY-AUDIT.md`, `SecurityValidation`, `DeviceEndpoints` route filter | `SecurityValidation_*`, `OrderExportAndT3Service_BlocksSsrfWebhookAndBadTelegramToken_WithoutSendingHttp` |
+| **Phase 9: Sửa trực tiếp mã nguồn, bổ sung test, build & test pass toàn bộ** | Đạt | `09-FIXES-IMPLEMENTED-AND-TESTS.md` | **463/463 `BoxPhone.Tests` pass**, **Release build 0 errors / 0 warnings** |

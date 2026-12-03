@@ -331,32 +331,40 @@ public class OrderExcelAndT3Service
         // 1. Telegram Bot API sendDocument
         if (!string.IsNullOrWhiteSpace(tgToken) && !string.IsNullOrWhiteSpace(tgChatId))
         {
-            try
+            if (!SecurityValidation.IsValidTelegramBotToken(tgToken))
             {
-                using var form = new MultipartFormDataContent();
-                form.Add(new StringContent(tgChatId), "chat_id");
-                form.Add(new StringContent(
-                    $"📊 [BoxPhone Đối Soát T3] Ngày {dateKey}\n" +
-                    $"• Tổng đơn: {total}\n" +
-                    $"• Hoàn thành: {completed}\n" +
-                    $"• Đang vận chuyển: {transit}\n" +
-                    $"• Đã hủy/Lỗi: {cancelled}"), "caption");
-
-                var fileContent = new ByteArrayContent(xlsxBytes);
-                fileContent.Headers.ContentType = new MediaTypeHeaderValue(
-                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-                form.Add(fileContent, "document", $"BoxPhone_Orders_{dateKey}.xlsx");
-
-                string tgUrl = $"https://api.telegram.org/bot{tgToken}/sendDocument";
-                using var tgResp = await _http.PostAsync(tgUrl, form, ct);
-                telegramSent = tgResp.IsSuccessStatusCode;
-                if (!telegramSent)
-                    errors.Add($"Telegram HTTP {(int)tgResp.StatusCode}");
+                _log.LogError("[T3Sync] Refusing Telegram push due to invalid TelegramBotToken format.");
+                errors.Add("Telegram: Token Bot không đúng định dạng.");
             }
-            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            else
             {
-                _log.LogWarning(ex, "[T3Sync] Telegram sendDocument warning.");
-                errors.Add($"Telegram: {ex.Message}");
+                try
+                {
+                    using var form = new MultipartFormDataContent();
+                    form.Add(new StringContent(tgChatId), "chat_id");
+                    form.Add(new StringContent(
+                        $"📊 [BoxPhone Đối Soát T3] Ngày {dateKey}\n" +
+                        $"• Tổng đơn: {total}\n" +
+                        $"• Hoàn thành: {completed}\n" +
+                        $"• Đang vận chuyển: {transit}\n" +
+                        $"• Đã hủy/Lỗi: {cancelled}"), "caption");
+
+                    var fileContent = new ByteArrayContent(xlsxBytes);
+                    fileContent.Headers.ContentType = new MediaTypeHeaderValue(
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+                    form.Add(fileContent, "document", $"BoxPhone_Orders_{dateKey}.xlsx");
+
+                    string tgUrl = $"https://api.telegram.org/bot{tgToken.Trim()}/sendDocument";
+                    using var tgResp = await _http.PostAsync(tgUrl, form, ct);
+                    telegramSent = tgResp.IsSuccessStatusCode;
+                    if (!telegramSent)
+                        errors.Add($"Telegram HTTP {(int)tgResp.StatusCode}");
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                {
+                    _log.LogWarning(ex, "[T3Sync] Telegram sendDocument warning.");
+                    errors.Add($"Telegram: {ex.Message}");
+                }
             }
         }
 
@@ -370,23 +378,34 @@ public class OrderExcelAndT3Service
             }
             else
             {
-                try
+                var (urlOk, safeHookUri, urlErr) = await SecurityValidation.ValidateOutboundHttpUrlAsync(
+                    hookUrl, OutboundUrlPolicy.ExternalWebhook, ct);
+                if (!urlOk || safeHookUri is null)
                 {
-                    using var req = new HttpRequestMessage(HttpMethod.Post, hookUrl);
-                    req.Headers.TryAddWithoutValidation("X-BoxPhone-Signature-256", $"sha256={signatureHex}");
-                    req.Headers.TryAddWithoutValidation("X-BoxPhone-Report-Date", dateKey);
-                    req.Content = new ByteArrayContent(jsonBytes);
-                    req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-
-                    using var hookResp = await _http.SendAsync(req, ct);
-                    webhookSent = hookResp.IsSuccessStatusCode;
-                    if (!webhookSent)
-                        errors.Add($"Webhook HTTP {(int)hookResp.StatusCode}");
+                    _log.LogError("[T3Sync] Rejected unsafe T3 WebhookUrl ({Url}): {Err}",
+                        SecurityValidation.RedactUrlSecrets(hookUrl), urlErr);
+                    errors.Add($"Webhook: URL không hợp lệ hoặc bị chặn SSRF ({urlErr}).");
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                else
                 {
-                    _log.LogWarning(ex, "[T3Sync] Partner webhook warning.");
-                    errors.Add($"Webhook: {ex.Message}");
+                    try
+                    {
+                        using var req = new HttpRequestMessage(HttpMethod.Post, safeHookUri);
+                        req.Headers.TryAddWithoutValidation("X-BoxPhone-Signature-256", $"sha256={signatureHex}");
+                        req.Headers.TryAddWithoutValidation("X-BoxPhone-Report-Date", dateKey);
+                        req.Content = new ByteArrayContent(jsonBytes);
+                        req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+
+                        using var hookResp = await _http.SendAsync(req, ct);
+                        webhookSent = hookResp.IsSuccessStatusCode;
+                        if (!webhookSent)
+                            errors.Add($"Webhook HTTP {(int)hookResp.StatusCode}");
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                    {
+                        _log.LogWarning(ex, "[T3Sync] Partner webhook warning.");
+                        errors.Add($"Webhook: {ex.Message}");
+                    }
                 }
             }
         }

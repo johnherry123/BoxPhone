@@ -27,6 +27,7 @@ using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using BoxPhone.Networking.KillSwitch;
 using BoxPhone.Networking.Upstream;
+using BoxPhone.Application.Auth;
 using BoxPhone.Application.Orders;
 using BoxPhone.Infrastructure.Persistence;
 using BoxPhone.Infrastructure.Persistence.Entities;
@@ -53,7 +54,8 @@ public sealed partial class DeviceSessionResetOrchestrator
     private readonly PcUsbNetworkCoordinator                 _netCoordinator;
     private readonly IUpstreamProxyFactory                   _proxyFactory;
     private readonly ISessionResetHardwareOperations         _hw;
-    private readonly ITelemetryPublisher?              _telemetry;
+    private readonly ITelemetryPublisher?                    _telemetry;
+    private readonly ShopeeAuthSessionManager?               _authSessions;
     private readonly ILogger<DeviceSessionResetOrchestrator> _log;
     private readonly int                                     _appLaunchVerifyDelayMs;
     private readonly Func<CancellationToken, Task<string>>?  _pcWanIpOverride;
@@ -68,8 +70,9 @@ public sealed partial class DeviceSessionResetOrchestrator
         DeviceActorSupervisor                   supervisor,
         PcUsbNetworkCoordinator                 netCoordinator,
         ILogger<DeviceSessionResetOrchestrator> log,
-        ITelemetryPublisher?              telemetry    = null,
-        IConfiguration?                         config = null)
+        ITelemetryPublisher?                    telemetry    = null,
+        IConfiguration?                         config       = null,
+        ShopeeAuthSessionManager?               authSessions = null)
     {
         _scopeFactory           = scopeFactory;
         _killSwitch             = killSwitch;
@@ -77,7 +80,8 @@ public sealed partial class DeviceSessionResetOrchestrator
         _netCoordinator         = netCoordinator;
         _proxyFactory           = netCoordinator.ProxyFactory;
         _hw                     = new AdbSessionResetHardwareOperations(netCoordinator, config);
-        _telemetry = telemetry;
+        _telemetry              = telemetry;
+        _authSessions           = authSessions;
         _log                    = log;
         _appLaunchVerifyDelayMs = 4_000;
     }
@@ -93,7 +97,8 @@ public sealed partial class DeviceSessionResetOrchestrator
         int                                     appLaunchVerifyDelayMs = 4_000,
         Func<CancellationToken, Task<string>>?  pcWanIpOverride        = null,
         Action<int, KillSwitchState>?           stepInvariantObserver  = null,
-        ITelemetryPublisher?              telemetry                    = null)
+        ITelemetryPublisher?                    telemetry              = null,
+        ShopeeAuthSessionManager?               authSessions           = null)
     {
         _scopeFactory           = scopeFactory;
         _killSwitch             = killSwitch;
@@ -105,7 +110,8 @@ public sealed partial class DeviceSessionResetOrchestrator
         _appLaunchVerifyDelayMs = Math.Max(0, appLaunchVerifyDelayMs);
         _pcWanIpOverride        = pcWanIpOverride;
         _stepInvariantObserver  = stepInvariantObserver;
-        _telemetry = telemetry;
+        _telemetry              = telemetry;
+        _authSessions           = authSessions;
     }
 
     public SessionResetProgressDto? GetLatestProgress(string serial)
@@ -216,6 +222,8 @@ public sealed partial class DeviceSessionResetOrchestrator
             currentStep = 1;
             _killSwitch.EnsureDeviceRegistered(serial);
             _killSwitch.Engage(serial, KillReason.IpRotationInProgress);
+            if (_authSessions is not null)
+                await _authSessions.NotifyDeviceSessionResetAsync(serial, ct);
 
             if (!string.IsNullOrWhiteSpace(request.FinalOrderSnOrText))
             {

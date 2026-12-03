@@ -21,6 +21,13 @@ public static class CoreServiceExtensions
         builder.Services.AddSingleton<IpAuditorService>();
         builder.Services.AddSingleton<IIpAuditor>(sp => sp.GetRequiredService<IpAuditorService>());
         builder.Services.AddSingleton<PcUsbNetworkCoordinator>();
+        builder.Services.AddSingleton<ITelemetryPublisher, SignalRTelemetryPublisher>();
+        builder.Services.AddSingleton<ShopeeAuthSessionManager>();
+
+        string yoloModelPath = builder.Configuration["BoxPhone:YoloModelPath"] ?? "models/yolov8n_ui.onnx";
+        builder.Services.AddSingleton<IVisionEngine>(sp => new YoloOnnxVisionEngine(
+            sp.GetRequiredService<ILogger<YoloOnnxVisionEngine>>(),
+            yoloModelPath));
 
         // Use real USB ADB + scrcpy hardware factories in live server runs;
         // keep Null factories when running under xUnit WebApplicationFactory tests.
@@ -36,6 +43,7 @@ public static class CoreServiceExtensions
             builder.Services.AddHostedService<ProxyAutoRotationService>();
             builder.Services.AddHostedService<ReverseTunnelWatchdog>();
             builder.Services.AddHostedService<DeviceClockSyncService>();
+            builder.Services.AddHostedService<VisionMonitoringService>();
             builder.Services.AddSingleton<IHumanizerEngine>(sp => sp.GetRequiredService<HumanizerEngine>());
             builder.Services.AddSingleton<IWorkflowTransportBridge, ScrcpyWorkflowTransportBridge>();
             builder.Services.AddSingleton<IWorkflowDeviceOps, StealthWorkflowDeviceOps>();
@@ -64,7 +72,6 @@ public static class CoreServiceExtensions
         builder.Services.AddSingleton<OrderExcelAndT3Service>();
         builder.Services.AddSingleton<OrderExportAndT3Service>();
         builder.Services.AddSingleton<DeviceSessionResetOrchestrator>();
-        builder.Services.AddSingleton<ITelemetryPublisher, SignalRTelemetryPublisher>();
         builder.Services.AddSingleton<OrderCaptureCoordinator>(sp => new OrderCaptureCoordinator(
             sp.GetRequiredService<IServiceScopeFactory>(),
             sp.GetRequiredService<DeviceActorSupervisor>(),

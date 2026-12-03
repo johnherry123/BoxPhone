@@ -71,14 +71,38 @@ public sealed class ExternalHttpProxy : IUpstreamProxy, IAsyncDisposable
 
         if (!string.IsNullOrWhiteSpace(_opts.ResetLinkUrl))
         {
-            _log.LogInformation("[ExtHttp] Calling proxy reset link: {Url}", _opts.ResetLinkUrl);
+            if (!SecurityValidation.ValidateOutboundHttpUrl(_opts.ResetLinkUrl, OutboundUrlPolicy.ProxyResetLink, out _, out string? urlError))
+            {
+                _log.LogWarning("[ExtHttp] Rejected unsafe reset link: {Err}", urlError);
+                return new IpRotationResult(false, oldIp, oldIp, string.Empty, string.Empty, false, 0, string.Empty,
+                    $"Unsafe reset link URL: {urlError}");
+            }
+
+            _log.LogInformation("[ExtHttp] Calling proxy reset link: {Url}", SecurityValidation.RedactUrlSecrets(_opts.ResetLinkUrl));
             try
             {
                 using var resp = await SharedRotationHttp.GetAsync(_opts.ResetLinkUrl, ct);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    int statusCode = (int)resp.StatusCode;
+                    string errBody = (await resp.Content.ReadAsStringAsync(ct)).Trim();
+                    string safeNote = errBody.Length > 180 ? errBody[..180] : errBody;
+                    _log.LogWarning("[ExtHttp] Reset link returned HTTP {Code}: {Body}", statusCode, safeNote);
+
+                    if (statusCode is 401 or 403 or 407 or 429)
+                    {
+                        return new IpRotationResult(
+                            false, oldIp, oldIp, string.Empty, string.Empty, false, 0, string.Empty,
+                            $"Proxy reset API rejected request (HTTP {statusCode}).");
+                    }
+                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                _log.LogWarning(ex, "[ExtHttp] Reset link warning (continuing to IP check).");
+                _log.LogWarning(ex, "[ExtHttp] Reset link request failed.");
+                return new IpRotationResult(
+                    false, oldIp, oldIp, string.Empty, string.Empty, false, 0, string.Empty,
+                    $"Reset link error: {ex.Message}");
             }
 
             // Smart fast poll (2s intervals up to 12s) so 3s rotating proxies finish fast

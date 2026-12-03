@@ -144,7 +144,16 @@ public sealed class ExternalSocks5Proxy : IUpstreamProxy, IAsyncDisposable
                 ok, staticIp, oldIp, string.Empty, string.Empty, true, 0, string.Empty,
                 ok ? null : "Cannot reach upstream SOCKS5 proxy");
         }
-        _log.LogInformation("[ExtSocks5] Rotating IP via reset link: {Url}", _opts.ResetLinkUrl);
+        if (!SecurityValidation.ValidateOutboundHttpUrl(_opts.ResetLinkUrl, OutboundUrlPolicy.ProxyResetLink, out _, out string? urlError))
+        {
+            _log.LogWarning("[ExtSocks5] Rejected unsafe reset link: {Err}", urlError);
+            return new IpRotationResult(
+                false, _currentIp, oldIp, string.Empty, string.Empty, false, 0, string.Empty,
+                $"Unsafe reset link URL: {urlError}");
+        }
+
+        string safeResetUrl = SecurityValidation.RedactUrlSecrets(_opts.ResetLinkUrl);
+        _log.LogInformation("[ExtSocks5] Rotating IP via reset link: {Url}", safeResetUrl);
 
         string lastProviderNote = string.Empty;
 
@@ -161,17 +170,32 @@ public sealed class ExternalSocks5Proxy : IUpstreamProxy, IAsyncDisposable
 
                 if (!resp.IsSuccessStatusCode)
                 {
+                    int statusCode = (int)resp.StatusCode;
                     _log.LogWarning(
                         "[ExtSocks5] Reset link HTTP {Code} on attempt {A}: {Body}",
-                        (int)resp.StatusCode, attempt, lastProviderNote);
+                        statusCode, attempt, lastProviderNote);
 
-                    // Nếu API xoay IP trả về HTTP 400 kèm số giây cooldown ("Bạn cần đợi sau XX giây"),
-                    // không lãng phí 11s poll IP cũ mà chờ đúng thời gian cooldown rồi gọi lại ngay.
-                    if (attempt < _opts.MaxRotationRetries &&
-                        TryExtractCooldownWaitMs(lastProviderNote) is int directCooldownMs)
+                    if (statusCode is 401 or 403 or 407)
+                    {
+                        return new IpRotationResult(
+                            false, _currentIp, oldIp,
+                            string.Empty, string.Empty, false, 0, string.Empty,
+                            $"Reset link rejected authentication (HTTP {statusCode}).");
+                    }
+
+                    int? retryAfterMs = TryExtractRetryAfterMs(resp) ?? TryExtractCooldownWaitMs(lastProviderNote);
+                    if (attempt < _opts.MaxRotationRetries && retryAfterMs is int directCooldownMs)
                     {
                         await Task.Delay(directCooldownMs, ct);
                         continue;
+                    }
+
+                    if (statusCode == 429)
+                    {
+                        return new IpRotationResult(
+                            false, _currentIp, oldIp,
+                            string.Empty, string.Empty, false, 0, string.Empty,
+                            $"Reset link rate-limited (HTTP 429): {lastProviderNote}");
                     }
                 }
 
@@ -252,6 +276,21 @@ public sealed class ExternalSocks5Proxy : IUpstreamProxy, IAsyncDisposable
             false, _currentIp, oldIp,
             string.Empty, string.Empty, false, 0, string.Empty,
             $"IP unchanged after {_opts.MaxRotationRetries} rotation attempt(s){detail}");
+    }
+
+    private static int? TryExtractRetryAfterMs(HttpResponseMessage resp)
+    {
+        var ra = resp.Headers.RetryAfter;
+        if (ra is null) return null;
+
+        TimeSpan? delta = ra.Delta;
+        if (delta is null && ra.Date is DateTimeOffset whenUtc)
+            delta = whenUtc - DateTimeOffset.UtcNow;
+
+        if (delta is not TimeSpan d || d <= TimeSpan.Zero || d > TimeSpan.FromSeconds(65))
+            return null;
+
+        return (int)Math.Ceiling(d.TotalMilliseconds) + 500;
     }
 
     private static int? TryExtractCooldownWaitMs(string providerBody)

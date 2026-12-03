@@ -24,14 +24,17 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
     private readonly DeviceLifecycleStateMachine     _fsm;
     private readonly DeviceCircuitBreaker            _circuitBreaker;
 
-    // Optional: IpAuditorService — null means skip audit step (backward-compat with tests)
+    // Optional: IpAuditorService & IVisionEngine — null skips step (backward-compat with tests)
     private readonly IIpAuditor?                     _auditor;
+    private readonly IVisionEngine?                  _visionEngine;
 
     private readonly Lock                              _stateLock = new();
     private readonly Channel<ActorMessage>           _mailbox;
     private readonly BehaviorSubject<DeviceLifecycleState> _stateSubject;
     private CancellationTokenSource?                 _cts;
     private Task?                                    _loopTask;
+    private Task?                                    _visionTask;
+    private long                                     _lastVisionCheckTicks;
 
     // Snapshot mutable state
     private string         _currentProxyIp     = string.Empty;
@@ -56,6 +59,7 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
 
     public string               Serial       => Descriptor.Serial;
     public DeviceLifecycleState State        => _fsm.State;
+    public bool                 IsCircuitBreakerOpen => _circuitBreaker.State == CircuitBreakerState.Open;
     public IObservable<DeviceLifecycleState> StateChanges => _stateSubject;
 
     public DeviceDescriptor Descriptor { get; }
@@ -70,13 +74,12 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
         IVideoFrameSource     videoSource,
         IUpstreamProxy        proxy,
         IKillSwitch           killSwitch)
-        : this(log, descriptor, inputSink, videoSource, proxy, killSwitch, auditor: null)
+        : this(log, descriptor, inputSink, videoSource, proxy, killSwitch, auditor: null, visionEngine: null)
     {
     }
 
     /// <summary>
-    /// Full constructor — 7 params including optional IIpAuditor.
-    /// Used by DeviceFleetManager in production.
+    /// Extended constructor — 7 params including optional IIpAuditor.
     /// </summary>
     public DeviceActor(
         ILogger<DeviceActor>  log,
@@ -86,16 +89,33 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
         IUpstreamProxy        proxy,
         IKillSwitch           killSwitch,
         IIpAuditor?           auditor)
+        : this(log, descriptor, inputSink, videoSource, proxy, killSwitch, auditor, visionEngine: null)
     {
-        _log         = log;
-        Descriptor   = descriptor;
-        _inputSink   = inputSink;
-        _videoSource = videoSource;
-        _proxy       = proxy;
-        _killSwitch  = killSwitch;
-        _auditor     = auditor;
-        _humanizer   = new HumanizerEngine();
-        _fsm         = new DeviceLifecycleStateMachine(descriptor.Serial, log);
+    }
+
+    /// <summary>
+    /// Full constructor — includes optional IIpAuditor and IVisionEngine.
+    /// </summary>
+    public DeviceActor(
+        ILogger<DeviceActor>  log,
+        DeviceDescriptor      descriptor,
+        IHardwareInputSink    inputSink,
+        IVideoFrameSource     videoSource,
+        IUpstreamProxy        proxy,
+        IKillSwitch           killSwitch,
+        IIpAuditor?           auditor,
+        IVisionEngine?        visionEngine)
+    {
+        _log          = log;
+        Descriptor    = descriptor;
+        _inputSink    = inputSink;
+        _videoSource  = videoSource;
+        _proxy        = proxy;
+        _killSwitch   = killSwitch;
+        _auditor      = auditor;
+        _visionEngine = visionEngine;
+        _humanizer    = new HumanizerEngine();
+        _fsm          = new DeviceLifecycleStateMachine(descriptor.Serial, log);
         _circuitBreaker = new DeviceCircuitBreaker(descriptor.Serial, log);
 
         _mailbox = Channel.CreateUnbounded<ActorMessage>(new UnboundedChannelOptions
@@ -147,8 +167,11 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
 
     public void Start(CancellationToken externalCt = default)
     {
-        _cts      = CancellationTokenSource.CreateLinkedTokenSource(externalCt);
-        _loopTask = Task.Run(() => MessageLoopAsync(_cts.Token), _cts.Token);
+        _cts = CancellationTokenSource.CreateLinkedTokenSource(externalCt);
+        CancellationToken ct = _cts.Token;
+        _loopTask = Task.Run(() => MessageLoopAsync(ct), ct);
+        if (_visionEngine is not null && _videoSource.NalUnits is not null)
+            _visionTask = Task.Run(() => VisionLoopAsync(ct), ct);
         _log.LogInformation("[{S}] DeviceActor started.", Serial);
     }
 
@@ -375,7 +398,10 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
             case ActorMessage.ResetCircuitBreaker:
                 _circuitBreaker.Reset();
                 lock (_stateLock)
-                    _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.OperatorReset);
+                {
+                    if (_fsm.CanFire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.OperatorReset))
+                        _fsm.Fire(DeviceLifecycleStateMachine.DeviceLifecycleTrigger.OperatorReset);
+                }
                 break;
 
             case ActorMessage.StartWorkflow wf:
@@ -672,6 +698,81 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
     }
 
     // -----------------------------------------------------------------------
+    // Vision AI / Captcha & Shopee Error Code (F00 / F01 / etc.) inspection
+    // -----------------------------------------------------------------------
+
+    /// <summary>
+    /// Evaluates a decoded/thumbnail frame against <see cref="IVisionEngine"/> and trips the
+    /// per-device circuit breaker + alert pipeline if a CAPTCHA or error code (F00/F01/etc.) appears.
+    /// </summary>
+    public async ValueTask<AppErrorCode> EvaluateFrameWithVisionAsync(H264NalUnit frame, CancellationToken ct = default)
+    {
+        if (_visionEngine is null) return AppErrorCode.None;
+
+        try
+        {
+            AppErrorCode detectedCode = _visionEngine.DetectErrorCode(frame);
+            if (detectedCode is not AppErrorCode.None and not AppErrorCode.Unknown)
+            {
+                if (_circuitBreaker.State != CircuitBreakerState.Open)
+                {
+                    string reason = $"Vision detected Shopee/app error code {detectedCode}";
+                    _circuitBreaker.Trip(reason);
+                    await FireAlertAsync(AlertType.ErrorCodeFound, detectedCode.ToString(), null, ct);
+                }
+                return detectedCode;
+            }
+
+            if (_visionEngine.IsCaptchaFrame(frame) || detectedCode == AppErrorCode.Unknown)
+            {
+                if (_circuitBreaker.State != CircuitBreakerState.Open)
+                {
+                    string reason = detectedCode == AppErrorCode.Unknown
+                        ? "Vision detected CAPTCHA / verification challenge"
+                        : "Vision detected CAPTCHA frame";
+                    _circuitBreaker.Trip(reason);
+                    await FireAlertAsync(AlertType.CaptchaDetected, reason, null, ct);
+                }
+                return detectedCode == AppErrorCode.None ? AppErrorCode.Unknown : detectedCode;
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            _log.LogDebug(ex, "[{S}] Vision frame inspection error.", Serial);
+        }
+
+        return AppErrorCode.None;
+    }
+
+    private async Task VisionLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            var reader = _videoSource.NalUnits;
+            if (reader is null) return;
+
+            await foreach (var nal in reader.ReadAllAsync(ct))
+            {
+                long nowTicks = Environment.TickCount64;
+                long prevTicks = Interlocked.Read(ref _lastVisionCheckTicks);
+                if (!nal.IsKeyFrame && nowTicks - prevTicks < 1_000)
+                    continue;
+                if (nowTicks - prevTicks < 500)
+                    continue;
+
+                Interlocked.Exchange(ref _lastVisionCheckTicks, nowTicks);
+                await EvaluateFrameWithVisionAsync(nal, ct);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            _log.LogDebug(ex, "[{S}] Vision loop exited.", Serial);
+        }
+    }
+
+    // -----------------------------------------------------------------------
     // Alert helper
     // -----------------------------------------------------------------------
 
@@ -726,15 +827,20 @@ public sealed class DeviceActor : IDeviceActor, IAsyncDisposable
         _mailbox.Writer.TryComplete();
         CancelRunner();
         if (_cts is not null)
-        {
             await _cts.CancelAsync();
-            _cts.Dispose();
-        }
+
         if (_loopTask is not null)
         {
             try { await _loopTask.ConfigureAwait(false); }
             catch (OperationCanceledException) { /* expected if cancelled before loop scheduled */ }
         }
+        if (_visionTask is not null)
+        {
+            try { await _visionTask.ConfigureAwait(false); }
+            catch (OperationCanceledException) { /* expected on shutdown */ }
+        }
+
+        _cts?.Dispose();
         _stateSubject.Dispose();
     }
 }

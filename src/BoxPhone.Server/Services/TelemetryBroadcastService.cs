@@ -17,8 +17,9 @@ namespace BoxPhone.Server.Services;
 
 public sealed class TelemetryBroadcastService : BackgroundService
 {
-    private readonly DeviceActorSupervisor        _supervisor;
-    private readonly IHubContext<TelemetryHub>    _hub;
+    private readonly DeviceActorSupervisor            _supervisor;
+    private readonly IHubContext<TelemetryHub>        _hub;
+    private readonly ShopeeAuthSessionManager?        _authSessions;
     private readonly ILogger<TelemetryBroadcastService> _log;
 
     // Track which DeviceActor instance is currently subscribed per serial so USB replugs re-subscribe cleanly.
@@ -27,13 +28,15 @@ public sealed class TelemetryBroadcastService : BackgroundService
     private CancellationToken _stoppingToken;
 
     public TelemetryBroadcastService(
-        DeviceActorSupervisor        supervisor,
-        IHubContext<TelemetryHub>    hub,
-        ILogger<TelemetryBroadcastService> log)
+        DeviceActorSupervisor            supervisor,
+        IHubContext<TelemetryHub>        hub,
+        ILogger<TelemetryBroadcastService> log,
+        ShopeeAuthSessionManager?        authSessions = null)
     {
-        _supervisor = supervisor;
-        _hub        = hub;
-        _log        = log;
+        _supervisor   = supervisor;
+        _hub          = hub;
+        _log          = log;
+        _authSessions = authSessions;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -108,8 +111,10 @@ public sealed class TelemetryBroadcastService : BackgroundService
     {
         try
         {
-            if (alert.Type == AlertType.CaptchaDetected ||
-                alert.Type == AlertType.ManualInterventionRequired)
+            if (alert.Type is AlertType.CaptchaDetected
+                or AlertType.ManualInterventionRequired
+                or AlertType.ErrorCodeFound
+                or AlertType.CircuitBreakerTripped)
             {
                 string? snapshotBase64 = alert.FrameSnapshot is { Length: > 0 } snap
                     ? Convert.ToBase64String(snap)
@@ -119,6 +124,7 @@ public sealed class TelemetryBroadcastService : BackgroundService
                 {
                     serial         = alert.DeviceSerial,
                     label          = alert.Type.ToString(),
+                    errorCode      = alert.Type == AlertType.ErrorCodeFound ? alert.Detail : null,
                     detail         = alert.Detail,
                     snapshotBase64 = snapshotBase64,
                     timestampUtc   = alert.TimestampUtc
@@ -129,8 +135,14 @@ public sealed class TelemetryBroadcastService : BackgroundService
                     payload,
                     _stoppingToken);
 
-                _log.LogWarning("[Telemetry] CaptchaAlert broadcasted for {S}: {D}",
-                    alert.DeviceSerial, alert.Detail);
+                if (_authSessions is not null && alert.Type is AlertType.ErrorCodeFound or AlertType.CaptchaDetected)
+                {
+                    string code = alert.Type == AlertType.ErrorCodeFound ? alert.Detail : "CAPTCHA_REQUIRED";
+                    await _authSessions.TryRecordVisionDetectionAsync(alert.DeviceSerial, code, alert.Detail, _stoppingToken);
+                }
+
+                _log.LogWarning("[Telemetry] Security/CaptchaAlert ({Type}) broadcasted for {S}: {D}",
+                    alert.Type, alert.DeviceSerial, alert.Detail);
             }
         }
         catch (Exception ex)

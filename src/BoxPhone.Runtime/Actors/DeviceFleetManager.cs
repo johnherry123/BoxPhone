@@ -43,6 +43,7 @@ public sealed class DeviceFleetManager : IHostedService, IAsyncDisposable
     private CancellationTokenSource? _cts;
     private Task?                    _watchTask;
     private readonly BoxPhone.Runtime.Workflow.IWorkflowRunner? _workflowRunner;
+    private readonly IVisionEngine?                             _visionEngine;
 
     public DeviceFleetManager(
         ILogger<DeviceFleetManager>  log,
@@ -52,9 +53,11 @@ public sealed class DeviceFleetManager : IHostedService, IAsyncDisposable
         IKillSwitch                  killSwitch,
         IIpAuditor                   auditor,
         DeviceActorSupervisor        supervisor,
-        BoxPhone.Runtime.Workflow.IWorkflowRunner? workflowRunner = null)
+        BoxPhone.Runtime.Workflow.IWorkflowRunner? workflowRunner = null,
+        IVisionEngine?                             visionEngine   = null)
     {
         _workflowRunner   = workflowRunner;
+        _visionEngine     = visionEngine;
         _log              = log;
         _loggerFactory    = loggerFactory;
         _transportFactory = transportFactory;
@@ -181,7 +184,8 @@ public sealed class DeviceFleetManager : IHostedService, IAsyncDisposable
                     transport,  // IVideoFrameSource
                     proxy,
                     _killSwitch,
-                    _auditor);
+                    _auditor,
+                    _visionEngine);
 
                 if (_actors.TryAdd(serial, actor))
                 {

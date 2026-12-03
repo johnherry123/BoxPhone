@@ -328,17 +328,22 @@
       }).join('');
 
       tbody.querySelectorAll('button[data-act]').forEach(btn => {
-        btn.addEventListener('click', () => submitFeedback(btn.dataset.sn, btn.dataset.act));
+        btn.addEventListener('click', () => submitFeedback(btn.dataset.sn, btn.dataset.act, btn));
       });
     }
 
-    async function submitFeedback(orderSn, decision) {
+    const inflightFeedback = new Set();
+    async function submitFeedback(orderSn, decision, btnEl) {
+      const lockKey = `${orderSn}:${decision}`;
+      if (inflightFeedback.has(lockKey)) return;
       let note = '';
       if (decision === 'Disputed') {
         const ask = prompt(`Nhập ghi chú báo lệch cho đơn ${orderSn}:`, 'Chưa thấy cập nhật / lệch trạng thái');
         if (ask === null) return;
         note = ask;
       }
+      inflightFeedback.add(lockKey);
+      if (btnEl) btnEl.disabled = true;
       try {
         const res = await fetch(`/api/t3/reconcile/${encodeURIComponent(orderSn)}/feedback?token=${encodeURIComponent(compositeToken)}`, {
           method: 'POST',
@@ -349,6 +354,9 @@
         await loadReconcile();
       } catch (err) {
         alert(`Lỗi gửi phản hồi đối soát: ${err.message}`);
+      } finally {
+        inflightFeedback.delete(lockKey);
+        if (btnEl) btnEl.disabled = false;
       }
     }
 

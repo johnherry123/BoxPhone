@@ -26,4 +26,7 @@ public static class TelemetryEvents
 
     /// <summary>Payload: SessionResetProgressDto pushed at steps 1/6 .. 6/6.</summary>
     public const string OnSessionResetProgress = "OnSessionResetProgress";
+
+    /// <summary>Payload: ShopeeAuthSessionSnapshot pushed on OTP/auth session state transitions.</summary>
+    public const string OnAuthSessionUpdated = "OnAuthSessionUpdated";
 }

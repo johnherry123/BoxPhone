@@ -18,3 +18,4 @@ global using System.Xml.Linq;
 global using Microsoft.Extensions.Logging;
 global using BoxPhone.Shared.Abstractions;
 global using BoxPhone.Shared.Models;
+global using BoxPhone.Shared.Security;

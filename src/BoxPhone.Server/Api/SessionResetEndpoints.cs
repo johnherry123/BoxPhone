@@ -165,9 +165,13 @@ public static class SessionResetEndpoints
         app.MapPost("/api/devices/{serial}/reset-session", async (
             string serial,
             [FromBody] SessionResetRequest? req,
-            DeviceSessionResetOrchestrator orchestrator) =>
+            DeviceSessionResetOrchestrator orchestrator,
+            IHostApplicationLifetime lifetime) =>
         {
-            var outcome = await orchestrator.ExecuteResetAsync(serial, req, CancellationToken.None);
+            if (!SecurityValidation.IsValidDeviceSerial(serial))
+                return Results.BadRequest(new { error = "Serial thiết bị không hợp lệ." });
+
+            var outcome = await orchestrator.ExecuteResetAsync(serial, req, lifetime.ApplicationStopping);
             return Results.Ok(outcome);
         }).RequireAuthorization();
 
@@ -178,6 +182,9 @@ public static class SessionResetEndpoints
             BoxPhoneDbContext db,
             CancellationToken ct) =>
         {
+            if (!SecurityValidation.IsValidDeviceSerial(serial))
+                return Results.BadRequest(new { error = "Serial thiết bị không hợp lệ." });
+
             var dev = await db.Devices.FindAsync([serial.Trim()], ct);
             if (dev is null) return Results.NotFound();
 

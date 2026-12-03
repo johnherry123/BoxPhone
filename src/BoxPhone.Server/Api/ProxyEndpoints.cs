@@ -70,34 +70,13 @@ public static class ProxyEndpoints
         prx.MapGet("/{id}", async (string id, BoxPhoneDbContext db) =>
         {
             var p = await db.ProxyProfiles.FindAsync(id);
-            return p is null
-                ? Results.NotFound()
-                : Results.Ok(new
-                {
-                    p.Id,
-                    p.Name,
-                    p.Type,
-                    p.Host,
-                    p.Port,
-                    p.Username,
-                    hasPassword = !string.IsNullOrEmpty(p.Password),
-                    p.ResetLinkUrl,
-                    p.RotationUrl,
-                    p.ModemGatewayIp,
-                    p.LocalNicIp,
-                    p.AutoRotateMinutes,
-                    p.LastPublicIp,
-                    p.LastIsp,
-                    p.LastTimezone,
-                    p.IsHealthy,
-                    p.LastRotatedUtc,
-                    p.CreatedUtc
-                });
+            return p is null ? Results.NotFound() : Results.Ok(ToSafeProxyDto(p));
         });
 
         prx.MapPost("/", async (
             [FromBody] CreateProxyRequest req,
-            BoxPhoneDbContext db) =>
+            BoxPhoneDbContext db,
+            CancellationToken ct) =>
         {
             if (!IsAllowedProxyType(req.Type))
             {
@@ -109,54 +88,113 @@ public static class ProxyEndpoints
             if (req.Port is < 1 or > 65535 || string.IsNullOrWhiteSpace(req.Host))
                 return Results.BadRequest(new { error = "Host hoặc Port proxy không hợp lệ (1..65535)." });
 
+            if (!string.IsNullOrWhiteSpace(req.ResetLinkUrl) &&
+                !SecurityValidation.ValidateOutboundHttpUrl(req.ResetLinkUrl, OutboundUrlPolicy.ProxyResetLink, out _, out string? resetErr))
+            {
+                return Results.BadRequest(new { error = $"ResetLinkUrl không hợp lệ: {resetErr}" });
+            }
+
+            if (!string.IsNullOrWhiteSpace(req.RotationUrl) &&
+                !SecurityValidation.ValidateOutboundHttpUrl(req.RotationUrl, OutboundUrlPolicy.ProxyResetLink, out _, out string? rotErr))
+            {
+                return Results.BadRequest(new { error = $"RotationUrl không hợp lệ: {rotErr}" });
+            }
+
             var entity = new ProxyProfileEntity
             {
                 Id            = Guid.NewGuid().ToString(),
                 Name          = req.Name,
                 Type          = req.Type,
-                Host          = req.Host,
+                Host          = req.Host.Trim(),
                 Port          = req.Port,
                 Username      = req.Username,
-                Password      = req.Password,
-                ResetLinkUrl  = req.ResetLinkUrl,
-                RotationUrl   = req.RotationUrl,
+                Password      = ProxySecretProtector.Protect(req.Password),
+                ResetLinkUrl  = req.ResetLinkUrl?.Trim(),
+                RotationUrl   = req.RotationUrl?.Trim(),
                 ModemGatewayIp= req.ModemGatewayIp,
                 LocalNicIp    = req.LocalNicIp,
                 CreatedUtc    = DateTimeOffset.UtcNow
             };
             db.ProxyProfiles.Add(entity);
-            await db.SaveChangesAsync();
-            return Results.Created($"/api/proxies/{entity.Id}", entity);
+            await db.SaveChangesAsync(ct);
+            return Results.Created($"/api/proxies/{entity.Id}", ToSafeProxyDto(entity));
         });
 
         prx.MapPut("/{id}", async (
             string id,
             [FromBody] UpdateProxyRequest req,
-            BoxPhoneDbContext db) =>
+            BoxPhoneDbContext db,
+            BoxPhone.Networking.KillSwitch.HardKillSwitch killSwitch,
+            DeviceActorSupervisor supervisor,
+            CancellationToken ct) =>
         {
-            var entity = await db.ProxyProfiles.FindAsync(id);
-            if (entity is null) return Results.NotFound();
+            if (req.Port is int pVal && pVal is < 1 or > 65535)
+                return Results.BadRequest(new { error = "Port proxy không hợp lệ (1..65535)." });
 
-            if (req.Port is int pVal)
+            if (!string.IsNullOrWhiteSpace(req.ResetLinkUrl) &&
+                !SecurityValidation.ValidateOutboundHttpUrl(req.ResetLinkUrl, OutboundUrlPolicy.ProxyResetLink, out _, out string? resetErr))
             {
-                if (pVal is < 1 or > 65535)
-                    return Results.BadRequest(new { error = "Port proxy không hợp lệ (1..65535)." });
-                entity.Port = pVal;
+                return Results.BadRequest(new { error = $"ResetLinkUrl không hợp lệ: {resetErr}" });
             }
-            entity.Name           = req.Name           ?? entity.Name;
-            entity.Host           = req.Host           ?? entity.Host;
-            entity.Username       = req.Username       ?? entity.Username;
-            if (req.Password is not null && req.Password != "••••••••")
-                entity.Password = req.Password;
-            entity.ResetLinkUrl      = req.ResetLinkUrl      ?? entity.ResetLinkUrl;
-            entity.RotationUrl       = req.RotationUrl       ?? entity.RotationUrl;
-            entity.ModemGatewayIp    = req.ModemGatewayIp    ?? entity.ModemGatewayIp;
-            entity.LocalNicIp        = req.LocalNicIp        ?? entity.LocalNicIp;
-            if (req.AutoRotateMinutes.HasValue)
-                entity.AutoRotateMinutes = Math.Max(0, req.AutoRotateMinutes.Value);
 
-            await db.SaveChangesAsync();
-            return Results.Ok(entity);
+            if (!string.IsNullOrWhiteSpace(req.RotationUrl) &&
+                !SecurityValidation.ValidateOutboundHttpUrl(req.RotationUrl, OutboundUrlPolicy.ProxyResetLink, out _, out string? rotErr))
+            {
+                return Results.BadRequest(new { error = $"RotationUrl không hợp lệ: {rotErr}" });
+            }
+
+            await PcUsbNetworkCoordinator.ProxyAssignmentLock.WaitAsync(ct);
+            ProxyProfileEntity? entity;
+            try
+            {
+                entity = await db.ProxyProfiles.FindAsync([id], ct);
+                if (entity is null) return Results.NotFound();
+
+                bool endpointOrCredChanged =
+                    (req.Port is int nextPort && nextPort != entity.Port) ||
+                    (req.Host is not null && !string.Equals(req.Host.Trim(), entity.Host, StringComparison.OrdinalIgnoreCase)) ||
+                    (req.Username is not null && !string.Equals(req.Username, entity.Username, StringComparison.Ordinal)) ||
+                    (req.Password is not null && req.Password != "••••••••");
+
+                if (req.Port is int validPort)
+                    entity.Port = validPort;
+
+                entity.Name           = req.Name           ?? entity.Name;
+                entity.Host           = req.Host?.Trim()   ?? entity.Host;
+                entity.Username       = req.Username       ?? entity.Username;
+                if (req.Password is not null && req.Password != "••••••••")
+                    entity.Password = ProxySecretProtector.Protect(req.Password);
+                entity.ResetLinkUrl   = req.ResetLinkUrl?.Trim() ?? entity.ResetLinkUrl;
+                entity.RotationUrl    = req.RotationUrl?.Trim()  ?? entity.RotationUrl;
+                entity.ModemGatewayIp = req.ModemGatewayIp ?? entity.ModemGatewayIp;
+                entity.LocalNicIp     = req.LocalNicIp     ?? entity.LocalNicIp;
+                if (req.AutoRotateMinutes.HasValue)
+                    entity.AutoRotateMinutes = Math.Max(0, req.AutoRotateMinutes.Value);
+
+                if (endpointOrCredChanged)
+                {
+                    var owners = await db.Devices
+                        .Where(d => d.AssignedProxyId == id || d.ProxyProfileId == id)
+                        .ToListAsync(ct);
+                    foreach (var owner in owners)
+                    {
+                        killSwitch.Engage(owner.Serial, KillReason.ManualOverride);
+                        owner.LastKnownIp       = null;
+                        owner.LastKnownIsp      = null;
+                        owner.LastKnownTimezone = null;
+                        if (supervisor.TryGet(owner.Serial, out var act) && act is DeviceActor ca)
+                            ca.UpdateNetworkTelemetry(string.Empty, 0);
+                    }
+                }
+
+                await db.SaveChangesAsync(ct);
+            }
+            finally
+            {
+                PcUsbNetworkCoordinator.ProxyAssignmentLock.Release();
+            }
+
+            return Results.Ok(ToSafeProxyDto(entity));
         });
 
         prx.MapDelete("/{id}", async (
@@ -166,29 +204,37 @@ public static class ProxyEndpoints
             BoxPhone.Runtime.Actors.DeviceActorSupervisor supervisor,
             CancellationToken ct) =>
         {
-            var entity = await db.ProxyProfiles.FindAsync([id], ct);
-            if (entity is null) return Results.NotFound();
-
-            // Immediately engage HardKillSwitch on any device that was using this proxy so 0 bytes leak!
-            var affectedDevices = await db.Devices
-                .Where(d => d.AssignedProxyId == id || d.ProxyProfileId == id)
-                .ToListAsync(ct);
-
-            foreach (var dev in affectedDevices)
+            await PcUsbNetworkCoordinator.ProxyAssignmentLock.WaitAsync(ct);
+            try
             {
-                killSwitch.Engage(dev.Serial, KillReason.ProxyDisconnected);
-                dev.AssignedProxyId   = null;
-                dev.ProxyProfileId    = null;
-                dev.LastKnownIp       = null;
-                dev.LastKnownIsp      = null;
-                dev.LastKnownTimezone = null;
-                if (supervisor.TryGet(dev.Serial, out var act) && act is BoxPhone.Runtime.Actors.DeviceActor ca)
-                    ca.UpdateNetworkTelemetry(string.Empty, 0);
-            }
+                var entity = await db.ProxyProfiles.FindAsync([id], ct);
+                if (entity is null) return Results.NotFound();
 
-            db.ProxyProfiles.Remove(entity);
-            await db.SaveChangesAsync(ct);
-            return Results.NoContent();
+                // Immediately engage HardKillSwitch on any device that was using this proxy so 0 bytes leak!
+                var affectedDevices = await db.Devices
+                    .Where(d => d.AssignedProxyId == id || d.ProxyProfileId == id)
+                    .ToListAsync(ct);
+
+                foreach (var dev in affectedDevices)
+                {
+                    killSwitch.Engage(dev.Serial, KillReason.ProxyDisconnected);
+                    dev.AssignedProxyId   = null;
+                    dev.ProxyProfileId    = null;
+                    dev.LastKnownIp       = null;
+                    dev.LastKnownIsp      = null;
+                    dev.LastKnownTimezone = null;
+                    if (supervisor.TryGet(dev.Serial, out var act) && act is BoxPhone.Runtime.Actors.DeviceActor ca)
+                        ca.UpdateNetworkTelemetry(string.Empty, 0);
+                }
+
+                db.ProxyProfiles.Remove(entity);
+                await db.SaveChangesAsync(ct);
+                return Results.NoContent();
+            }
+            finally
+            {
+                PcUsbNetworkCoordinator.ProxyAssignmentLock.Release();
+            }
         });
 
         // POST /api/proxies/{id}/assign/{serial} — Strict 1:1 exclusive proxy assignment to a single device
@@ -201,33 +247,45 @@ public static class ProxyEndpoints
             BoxPhone.Application.Services.PcUsbNetworkCoordinator coordinator,
             CancellationToken ct) =>
         {
-            var proxy  = await db.ProxyProfiles.FindAsync([id], ct);
-            var device = await db.Devices.FindAsync([serial], ct);
-            if (proxy is null)  return Results.NotFound(new { error = "Proxy not found" });
-            if (device is null) return Results.NotFound(new { error = "Device not found" });
+            if (!SecurityValidation.IsValidDeviceSerial(serial))
+                return Results.BadRequest(new { error = "Serial thiết bị không hợp lệ." });
 
-            // Enforce strict 1:1 — if another phone previously held this proxy, detach & lock that phone immediately!
-            var previousOwners = await db.Devices
-                .Where(d => d.Serial != serial && (d.AssignedProxyId == id || d.ProxyProfileId == id))
-                .ToListAsync(ct);
-
-            foreach (var oldDev in previousOwners)
+            await PcUsbNetworkCoordinator.ProxyAssignmentLock.WaitAsync(ct);
+            try
             {
-                killSwitch.Engage(oldDev.Serial, KillReason.ManualOverride);
-                oldDev.AssignedProxyId   = null;
-                oldDev.ProxyProfileId    = null;
-                oldDev.LastKnownIp       = null;
-                oldDev.LastKnownIsp      = null;
-                oldDev.LastKnownTimezone = null;
-                if (supervisor.TryGet(oldDev.Serial, out var oldAct) && oldAct is BoxPhone.Runtime.Actors.DeviceActor caOld)
-                    caOld.UpdateNetworkTelemetry(string.Empty, 0);
+                var proxy  = await db.ProxyProfiles.FindAsync([id], ct);
+                var device = await db.Devices.FindAsync([serial], ct);
+                if (proxy is null)  return Results.NotFound(new { error = "Proxy not found" });
+                if (device is null) return Results.NotFound(new { error = "Device not found" });
+
+                // Enforce strict 1:1 — if another phone previously held this proxy, detach & lock that phone immediately!
+                var previousOwners = await db.Devices
+                    .Where(d => d.Serial != serial && (d.AssignedProxyId == id || d.ProxyProfileId == id))
+                    .ToListAsync(ct);
+
+                foreach (var oldDev in previousOwners)
+                {
+                    killSwitch.Engage(oldDev.Serial, KillReason.ManualOverride);
+                    oldDev.AssignedProxyId   = null;
+                    oldDev.ProxyProfileId    = null;
+                    oldDev.LastKnownIp       = null;
+                    oldDev.LastKnownIsp      = null;
+                    oldDev.LastKnownTimezone = null;
+                    if (supervisor.TryGet(oldDev.Serial, out var oldAct) && oldAct is BoxPhone.Runtime.Actors.DeviceActor caOld)
+                        caOld.UpdateNetworkTelemetry(string.Empty, 0);
+                }
+
+                device.AssignedProxyId = id;
+                device.ProxyProfileId  = id;
+                device.NetworkMode     = "pc-proxy";
+                await db.SaveChangesAsync(ct);
+            }
+            finally
+            {
+                PcUsbNetworkCoordinator.ProxyAssignmentLock.Release();
             }
 
-            device.AssignedProxyId = id;
-            device.ProxyProfileId  = id;
-            device.NetworkMode     = "pc-proxy";
-            await db.SaveChangesAsync(ct);
-
+            // ApplyAndVerifyDeviceNetworkAsync acquires ProxyAssignmentLock internally, so invoke after releasing above.
             var verifyRes = await coordinator.ApplyAndVerifyDeviceNetworkAsync(serial, "pc-proxy", false, ct);
             return Results.Ok(verifyRes);
         });
@@ -239,6 +297,12 @@ public static class ProxyEndpoints
             BoxPhone.Application.Services.PcUsbNetworkCoordinator coordinator,
             CancellationToken ct) =>
         {
+            if (!string.IsNullOrWhiteSpace(req.DefaultResetUrl) &&
+                !SecurityValidation.ValidateOutboundHttpUrl(req.DefaultResetUrl, OutboundUrlPolicy.ProxyResetLink, out _, out string? defUrlErr))
+            {
+                return Results.BadRequest(new { error = $"DefaultResetUrl không hợp lệ: {defUrlErr}" });
+            }
+
             var lines = (req.RawList ?? string.Empty)
                 .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
@@ -250,100 +314,117 @@ public static class ProxyEndpoints
             int imported = 0;
             var newlyCreatedIds = new List<string>();
             var rejectedLines   = new List<string>();
-
-            await using var tx = await db.Database.BeginTransactionAsync(ct);
-
-            var existingKeys = (await db.ProxyProfiles.AsNoTracking()
-                .Select(p => new { p.Type, p.Host, p.Port, p.Username })
-                .ToListAsync(ct))
-                .Select(p => $"{p.Type}|{p.Host}|{p.Port}|{p.Username ?? string.Empty}".ToLowerInvariant())
-                .ToHashSet(StringComparer.Ordinal);
-
-            long orderTick = 0;
-            foreach (string rawLine in lines)
-            {
-                if (!FlexibleProxyParserHelper.TryParse(rawLine, out var parsed))
-                {
-                    if (!rawLine.TrimStart().StartsWith('#'))
-                        rejectedLines.Add(rawLine);
-                    continue;
-                }
-
-                string? resetUrl = !string.IsNullOrWhiteSpace(parsed.RotationUrl)
-                    ? parsed.RotationUrl
-                    : (!string.IsNullOrWhiteSpace(req.DefaultResetUrl) ? req.DefaultResetUrl.Trim() : null);
-
-                string pType = parsed.ExplicitHttp ? "ExternalHttp" : defaultType;
-                string dedupKey = $"{pType}|{parsed.Host}|{parsed.Port}|{parsed.User ?? string.Empty}".ToLowerInvariant();
-                if (!existingKeys.Add(dedupKey))
-                    continue;
-
-                var entity = new ProxyProfileEntity
-                {
-                    Id                = Guid.NewGuid().ToString(),
-                    Name              = $"{parsed.Host}:{parsed.Port}",
-                    Type              = pType,
-                    Host              = parsed.Host,
-                    Port              = parsed.Port,
-                    Username          = parsed.User,
-                    Password          = parsed.Pass,
-                    RotationUrl       = resetUrl,
-                    ResetLinkUrl      = resetUrl,
-                    AutoRotateMinutes = autoMins,
-                    IsHealthy         = true,
-                    CreatedUtc        = DateTimeOffset.UtcNow.AddTicks(orderTick++)
-                };
-                db.ProxyProfiles.Add(entity);
-                newlyCreatedIds.Add(entity.Id);
-                imported++;
-            }
-            await db.SaveChangesAsync(ct);
-
-            // Strict 1-to-1 exclusive assignment: 1 proxy line → AT MOST 1 phone! NEVER reuse an assigned proxy!
-            var allProxies = (await db.ProxyProfiles.ToListAsync(ct))
-                .OrderBy(p => p.CreatedUtc)
-                .ToList();
-            var proxyById = allProxies.ToDictionary(p => p.Id, StringComparer.Ordinal);
-            var devices = await db.Devices.OrderBy(d => d.Serial).ToListAsync(ct);
-
-            var targetSet = req.TargetSerials is { Count: > 0 }
-                ? new HashSet<string>(req.TargetSerials, StringComparer.OrdinalIgnoreCase)
-                : null;
-
-            var candidateDevices = targetSet is not null
-                ? devices.Where(d => targetSet.Contains(d.Serial)).ToList()
-                : devices.Where(d => string.IsNullOrWhiteSpace(d.AssignedProxyId)).ToList();
-
-            // Free proxies = proxies NOT held by any non-candidate device (preferring newly imported proxies in exact order)
-            var candidateSerialSet = candidateDevices.Select(d => d.Serial).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var usedIds = new HashSet<string>(
-                devices.Where(d => !candidateSerialSet.Contains(d.Serial) && !string.IsNullOrWhiteSpace(d.AssignedProxyId))
-                       .Select(d => d.AssignedProxyId!),
-                StringComparer.Ordinal);
-
-            var orderedPool = newlyCreatedIds
-                .Select(id => proxyById.TryGetValue(id, out var p) ? p : null)
-                .Where(p => p is not null)
-                .Cast<ProxyProfileEntity>()
-                .Concat(allProxies.Where(p => !newlyCreatedIds.Contains(p.Id)))
-                .ToList();
-
+            List<ProxyProfileEntity> allProxies;
+            List<DeviceEntity> devices;
             int assigned = 0;
             var assignedSerials = new List<string>();
-            foreach (var dev in candidateDevices)
-            {
-                var free = orderedPool.FirstOrDefault(p => !usedIds.Contains(p.Id));
-                if (free is null) break;
 
-                dev.AssignedProxyId = free.Id;
-                dev.ProxyProfileId  = free.Id;
-                dev.NetworkMode     = "pc-proxy";
-                usedIds.Add(free.Id);
-                assigned++;
-                assignedSerials.Add(dev.Serial);
+            await PcUsbNetworkCoordinator.ProxyAssignmentLock.WaitAsync(ct);
+            try
+            {
+                await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+                var existingKeys = (await db.ProxyProfiles.AsNoTracking()
+                    .Select(p => new { p.Type, p.Host, p.Port, p.Username })
+                    .ToListAsync(ct))
+                    .Select(p => $"{p.Type}|{p.Host}|{p.Port}|{p.Username ?? string.Empty}".ToLowerInvariant())
+                    .ToHashSet(StringComparer.Ordinal);
+
+                long orderTick = 0;
+                foreach (string rawLine in lines)
+                {
+                    if (!FlexibleProxyParserHelper.TryParse(rawLine, out var parsed))
+                    {
+                        if (!rawLine.TrimStart().StartsWith('#'))
+                            rejectedLines.Add(rawLine);
+                        continue;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(parsed.RotationUrl) &&
+                        !SecurityValidation.ValidateOutboundHttpUrl(parsed.RotationUrl, OutboundUrlPolicy.ProxyResetLink, out _, out _))
+                    {
+                        rejectedLines.Add(rawLine);
+                        continue;
+                    }
+
+                    string? resetUrl = !string.IsNullOrWhiteSpace(parsed.RotationUrl)
+                        ? parsed.RotationUrl
+                        : (!string.IsNullOrWhiteSpace(req.DefaultResetUrl) ? req.DefaultResetUrl.Trim() : null);
+
+                    string pType = parsed.ExplicitHttp ? "ExternalHttp" : defaultType;
+                    string dedupKey = $"{pType}|{parsed.Host}|{parsed.Port}|{parsed.User ?? string.Empty}".ToLowerInvariant();
+                    if (!existingKeys.Add(dedupKey))
+                        continue;
+
+                    var entity = new ProxyProfileEntity
+                    {
+                        Id                = Guid.NewGuid().ToString(),
+                        Name              = $"{parsed.Host}:{parsed.Port}",
+                        Type              = pType,
+                        Host              = parsed.Host,
+                        Port              = parsed.Port,
+                        Username          = parsed.User,
+                        Password          = ProxySecretProtector.Protect(parsed.Pass),
+                        RotationUrl       = resetUrl,
+                        ResetLinkUrl      = resetUrl,
+                        AutoRotateMinutes = autoMins,
+                        IsHealthy         = true,
+                        CreatedUtc        = DateTimeOffset.UtcNow.AddTicks(orderTick++)
+                    };
+                    db.ProxyProfiles.Add(entity);
+                    newlyCreatedIds.Add(entity.Id);
+                    imported++;
+                }
+                await db.SaveChangesAsync(ct);
+
+                // Strict 1-to-1 exclusive assignment: 1 proxy line → AT MOST 1 phone! NEVER reuse an assigned proxy!
+                allProxies = (await db.ProxyProfiles.ToListAsync(ct))
+                    .OrderBy(p => p.CreatedUtc)
+                    .ToList();
+                var proxyById = allProxies.ToDictionary(p => p.Id, StringComparer.Ordinal);
+                devices = await db.Devices.OrderBy(d => d.Serial).ToListAsync(ct);
+
+                var targetSet = req.TargetSerials is { Count: > 0 }
+                    ? new HashSet<string>(req.TargetSerials, StringComparer.OrdinalIgnoreCase)
+                    : null;
+
+                var candidateDevices = targetSet is not null
+                    ? devices.Where(d => targetSet.Contains(d.Serial)).ToList()
+                    : devices.Where(d => string.IsNullOrWhiteSpace(d.AssignedProxyId)).ToList();
+
+                // Free proxies = proxies NOT held by any non-candidate device (preferring newly imported proxies in exact order)
+                var candidateSerialSet = candidateDevices.Select(d => d.Serial).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var usedIds = new HashSet<string>(
+                    devices.Where(d => !candidateSerialSet.Contains(d.Serial) && !string.IsNullOrWhiteSpace(d.AssignedProxyId))
+                           .Select(d => d.AssignedProxyId!),
+                    StringComparer.Ordinal);
+
+                var orderedPool = newlyCreatedIds
+                    .Select(id => proxyById.TryGetValue(id, out var p) ? p : null)
+                    .Where(p => p is not null)
+                    .Cast<ProxyProfileEntity>()
+                    .Concat(allProxies.Where(p => !newlyCreatedIds.Contains(p.Id)))
+                    .ToList();
+
+                foreach (var dev in candidateDevices)
+                {
+                    var free = orderedPool.FirstOrDefault(p => !usedIds.Contains(p.Id));
+                    if (free is null) break;
+
+                    dev.AssignedProxyId = free.Id;
+                    dev.ProxyProfileId  = free.Id;
+                    dev.NetworkMode     = "pc-proxy";
+                    usedIds.Add(free.Id);
+                    assigned++;
+                    assignedSerials.Add(dev.Serial);
+                }
+                await db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
             }
-            await db.SaveChangesAsync(ct);
-            await tx.CommitAsync(ct);
+            finally
+            {
+                PcUsbNetworkCoordinator.ProxyAssignmentLock.Release();
+            }
 
             foreach (string s in assignedSerials)
             {
@@ -461,6 +542,28 @@ public static class ProxyEndpoints
             return Results.NoContent();
         });
     }
+
+    private static object ToSafeProxyDto(ProxyProfileEntity p) => new
+    {
+        p.Id,
+        p.Name,
+        p.Type,
+        p.Host,
+        p.Port,
+        p.Username,
+        hasPassword = !string.IsNullOrEmpty(p.Password),
+        p.ResetLinkUrl,
+        p.RotationUrl,
+        p.ModemGatewayIp,
+        p.LocalNicIp,
+        p.AutoRotateMinutes,
+        p.LastPublicIp,
+        p.LastIsp,
+        p.LastTimezone,
+        p.IsHealthy,
+        p.LastRotatedUtc,
+        p.CreatedUtc
+    };
 
     private static bool IsAllowedProxyType(string? type)
         => string.Equals(type, "ExternalSocks5", StringComparison.OrdinalIgnoreCase)

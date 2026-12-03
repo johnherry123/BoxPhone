@@ -79,6 +79,7 @@ public sealed class DeviceLifecycleStateMachine
            .Permit(DeviceLifecycleTrigger.WorkflowStarted,       DeviceLifecycleState.RunningWorkflow)
            .Permit(DeviceLifecycleTrigger.IpRotationTriggered,   DeviceLifecycleState.WaitingForIpRotation)
            .Permit(DeviceLifecycleTrigger.SessionResetStarted,   DeviceLifecycleState.ResettingSession)
+           .Permit(DeviceLifecycleTrigger.CaptchaDetected,       DeviceLifecycleState.CaptchaDetected)
            .Permit(DeviceLifecycleTrigger.ShutdownRequested,      DeviceLifecycleState.ShuttingDown)
            .Permit(DeviceLifecycleTrigger.FaultDetected,          DeviceLifecycleState.Faulted);
 
@@ -87,6 +88,7 @@ public sealed class DeviceLifecycleStateMachine
            .Permit(DeviceLifecycleTrigger.IpRotationTriggered,   DeviceLifecycleState.WaitingForIpRotation)
            .Permit(DeviceLifecycleTrigger.SessionResetStarted,   DeviceLifecycleState.ResettingSession)
            .PermitReentry(DeviceLifecycleTrigger.SessionResetCompleted)
+           .Permit(DeviceLifecycleTrigger.CaptchaDetected,       DeviceLifecycleState.CaptchaDetected)
            .Permit(DeviceLifecycleTrigger.ShutdownRequested,      DeviceLifecycleState.ShuttingDown)
            .Permit(DeviceLifecycleTrigger.FaultDetected,          DeviceLifecycleState.Faulted);
 
@@ -113,6 +115,7 @@ public sealed class DeviceLifecycleStateMachine
            .Permit(DeviceLifecycleTrigger.ShutdownRequested,      DeviceLifecycleState.ShuttingDown);
 
         _sm.Configure(DeviceLifecycleState.CaptchaDetected)
+           .Ignore(DeviceLifecycleTrigger.CaptchaDetected)
            .Permit(DeviceLifecycleTrigger.OperatorReset,         DeviceLifecycleState.Idle)
            .Permit(DeviceLifecycleTrigger.IpRotationTriggered,   DeviceLifecycleState.WaitingForIpRotation)
            .Permit(DeviceLifecycleTrigger.SessionResetStarted,   DeviceLifecycleState.ResettingSession)
