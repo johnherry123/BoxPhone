@@ -24,7 +24,9 @@ const STATE = {
   snapshots: new Map(),
   proxies: [],
   shares: [],
+  shareSecrets: new Map(), // shareId → secretKey (kept only in memory on Admin session)
   orders: [],
+  ordersPagination: { page: 1, pageSize: 50, totalCount: 0, totalPages: 1 },
   orderAccounts: new Map(), // serial → username
   t3Tokens: [],
   templates: [],
@@ -1452,7 +1454,7 @@ function renderProxyTable() {
     b.addEventListener('click', async () => {
       if (!confirm('Xóa Proxy này và khóa HardKillSwitch các máy đang dùng nó?')) return;
       try {
-        await apiFetch('DELETE', `/api/proxies/${encodeURIComponent(b.dataset.id)}`);
+        await apiFetch('DELETE', `/api/proxies/${encodeURIComponent(b.dataset.id)}?confirm=true`);
         await loadProxies();
         toast('Đã xóa Proxy', 'warn');
       } catch (err) {
@@ -1550,9 +1552,19 @@ async function loadShares(silent = false) {
   } catch (_) {}
 }
 
-function buildCustomerShareUrl(share) {
+function buildCustomerShareUrl(share, secretOverride = null) {
   const base = (STATE.publicShareBaseUrl || `${STATE.apiBase}`).replace(/\/+$/, '');
-  return `${base}/s/${encodeURIComponent(share.id)}?k=${encodeURIComponent(share.secretKey)}`;
+  const secret = secretOverride || share.secretKey || STATE.shareSecrets.get(share.id) || '';
+  if (!secret) return `${base}/s/${encodeURIComponent(share.id)}?k=••••••••`;
+  return `${base}/s/${encodeURIComponent(share.id)}?k=${encodeURIComponent(secret)}`;
+}
+
+async function resolveShareSecret(share) {
+  const cached = share.secretKey || STATE.shareSecrets.get(share.id);
+  if (cached) return cached;
+  const res = await apiGet(`/api/shares/${encodeURIComponent(share.id)}/secret`);
+  if (res?.secretKey) STATE.shareSecrets.set(share.id, res.secretKey);
+  return res?.secretKey || '';
 }
 
 function openShareDrawer(preselectedSerials = null) {
@@ -1668,21 +1680,31 @@ function renderSharesTable() {
       if (!STATE.publicShareBaseUrl) {
         await loadShares(true);
       }
-      const url = buildCustomerShareUrl(item);
-      await navigator.clipboard.writeText(url);
-      if (url.includes('localhost') || url.includes('127.0.0.1')) {
-        toast('Cổng HTTPS từ xa đang khởi tạo (chờ ~3 giây rồi bấm Copy lại để lấy Link https:// cho khách ở xa)!', 'warn', 4500);
-      } else {
-        toast(`Đã Copy Link HTTPS từ xa: ${url}`, 'success', 4200);
+      try {
+        const secret = await resolveShareSecret(item);
+        const url = buildCustomerShareUrl(item, secret);
+        await navigator.clipboard.writeText(url);
+        if (url.includes('localhost') || url.includes('127.0.0.1')) {
+          toast('Cổng HTTPS từ xa đang khởi tạo (chờ ~3 giây rồi bấm Copy lại để lấy Link https:// cho khách ở xa)!', 'warn', 4500);
+        } else {
+          toast(`Đã Copy Link HTTPS từ xa: ${url}`, 'success', 4200);
+        }
+      } catch (err) {
+        toast(`Không lấy được secret chia sẻ: ${err.message}`, 'error');
       }
     }));
 
   tbody.querySelectorAll('.btn-preview-share').forEach(btn =>
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       const item = STATE.shares.find(x => x.id === btn.dataset.id);
       if (!item) return;
-      const url = buildCustomerShareUrl(item);
-      window.open(url, '_blank', 'noopener');
+      try {
+        const secret = await resolveShareSecret(item);
+        const url = buildCustomerShareUrl(item, secret);
+        window.open(url, '_blank', 'noopener');
+      } catch (err) {
+        toast(`Không mở được xem thử: ${err.message}`, 'error');
+      }
     }));
 
   tbody.querySelectorAll('.btn-toggle-active').forEach(btn =>
@@ -1703,7 +1725,7 @@ function renderSharesTable() {
       const item = STATE.shares.find(x => x.id === btn.dataset.id);
       if (!item || !confirm(`Thu hồi vĩnh viễn Link chia sẻ của "${item.customerName}"?`)) return;
       try {
-        await apiFetch('DELETE', `/api/shares/${encodeURIComponent(item.id)}`);
+        await apiFetch('DELETE', `/api/shares/${encodeURIComponent(item.id)}?confirm=true`);
         await loadShares(true);
         toast(`Đã thu hồi vĩnh viễn Link của "${item.customerName}"`, 'warn');
       } catch (err) {
@@ -1750,6 +1772,9 @@ function wireShareStudio() {
           allowControl,
           expireHours
         });
+        if (created?.id && created?.secretKey) {
+          STATE.shareSecrets.set(created.id, created.secretKey);
+        }
         closeDrawer();
         await loadShares(true);
 
@@ -1873,9 +1898,31 @@ function wireOrdersStudio() {
   const dateInp = document.getElementById('orders-date-input');
   if (dateInp && !dateInp.value) dateInp.value = getVietnamTodayIso();
 
-  dateInp?.addEventListener('change', () => loadOrders());
-  document.getElementById('orders-serial-filter')?.addEventListener('change', () => loadOrders());
-  document.getElementById('orders-status-filter')?.addEventListener('change', () => loadOrders());
+  dateInp?.addEventListener('change', () => { STATE.ordersPagination.page = 1; loadOrders(); });
+  document.getElementById('orders-serial-filter')?.addEventListener('change', () => { STATE.ordersPagination.page = 1; loadOrders(); });
+  document.getElementById('orders-status-filter')?.addEventListener('change', () => { STATE.ordersPagination.page = 1; loadOrders(); });
+  document.getElementById('orders-account-filter')?.addEventListener('input', () => {
+    STATE.ordersPagination.page = 1;
+    clearTimeout(_ordersDebounceTimer);
+    _ordersDebounceTimer = setTimeout(() => loadOrders(), 260);
+  });
+  document.getElementById('orders-search-filter')?.addEventListener('input', () => {
+    STATE.ordersPagination.page = 1;
+    clearTimeout(_ordersDebounceTimer);
+    _ordersDebounceTimer = setTimeout(() => loadOrders(), 260);
+  });
+  document.getElementById('btn-orders-prev-page')?.addEventListener('click', () => {
+    if (STATE.ordersPagination.page > 1) {
+      STATE.ordersPagination.page -= 1;
+      loadOrders();
+    }
+  });
+  document.getElementById('btn-orders-next-page')?.addEventListener('click', () => {
+    if (STATE.ordersPagination.page < STATE.ordersPagination.totalPages) {
+      STATE.ordersPagination.page += 1;
+      loadOrders();
+    }
+  });
 
   document.getElementById('btn-orders-refresh-tracking')?.addEventListener('click', async (ev) => {
     await withActionLock('orders-refresh', ev.currentTarget, async () => {
@@ -1892,9 +1939,21 @@ function wireOrdersStudio() {
 
   document.getElementById('btn-orders-export-excel')?.addEventListener('click', async (ev) => {
     await withActionLock('orders-export', ev.currentTarget, async () => {
-      const dateVal = document.getElementById('orders-date-input')?.value || getVietnamTodayIso();
+      const dateVal    = document.getElementById('orders-date-input')?.value || getVietnamTodayIso();
+      const serialVal  = document.getElementById('orders-serial-filter')?.value || '';
+      const accountVal = document.getElementById('orders-account-filter')?.value.trim() || '';
+      const statusVal  = document.getElementById('orders-status-filter')?.value || '';
+      const searchVal  = document.getElementById('orders-search-filter')?.value.trim() || '';
+      const scopeVal   = document.getElementById('orders-export-scope')?.value || 'filtered';
+      const qs = new URLSearchParams({ date: dateVal, scope: scopeVal });
+      if (scopeVal !== 'daily') {
+        if (serialVal) qs.set('serial', serialVal);
+        if (accountVal) qs.set('account', accountVal);
+        if (statusVal) qs.set('status', statusVal);
+        if (searchVal) qs.set('search', searchVal);
+      }
       try {
-        const res = await fetch(`${STATE.apiBase}/api/orders/export-excel?date=${encodeURIComponent(dateVal)}`, {
+        const res = await fetch(`${STATE.apiBase}/api/orders/export-excel?${qs.toString()}`, {
           headers: { 'X-Api-Key': STATE.token }
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1902,10 +1961,10 @@ function wireOrdersStudio() {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `BoxPhone_ShopeeOrders_${dateVal}.xlsx`;
+        a.download = `BoxPhone_ShopeeOrders_${dateVal}${scopeVal === 'daily' ? '' : '_Filtered'}.xlsx`;
         a.click();
         setTimeout(() => URL.revokeObjectURL(url), 3000);
-        toast(`Đã tải file Excel đối soát ngày ${dateVal}`, 'success');
+        toast(`Đã tải file Excel đối soát (${scopeVal === 'daily' ? 'Toàn ngày' : 'Theo bộ lọc'}) ngày ${dateVal}`, 'success');
       } catch (err) {
         toast(`Lỗi xuất Excel: ${err.message}`, 'error');
       }
@@ -1994,13 +2053,21 @@ async function loadOrders(silent = false) {
     const dateInp = document.getElementById('orders-date-input');
     if (dateInp && !dateInp.value) dateInp.value = getVietnamTodayIso();
 
-    const dateVal = dateInp?.value || getVietnamTodayIso();
-    const serialVal = document.getElementById('orders-serial-filter')?.value || '';
-    const statusVal = document.getElementById('orders-status-filter')?.value || '';
+    const dateVal    = dateInp?.value || getVietnamTodayIso();
+    const serialVal  = document.getElementById('orders-serial-filter')?.value || '';
+    const accountVal = document.getElementById('orders-account-filter')?.value.trim() || '';
+    const statusVal  = document.getElementById('orders-status-filter')?.value || '';
+    const searchVal  = document.getElementById('orders-search-filter')?.value.trim() || '';
 
-    const qs = new URLSearchParams({ date: dateVal });
+    const qs = new URLSearchParams({
+      date: dateVal,
+      page: String(STATE.ordersPagination.page || 1),
+      pageSize: String(STATE.ordersPagination.pageSize || 50)
+    });
     if (serialVal) qs.set('serial', serialVal);
+    if (accountVal) qs.set('account', accountVal);
     if (statusVal) qs.set('status', statusVal);
+    if (searchVal) qs.set('search', searchVal);
 
     const [data] = await Promise.all([
       apiGet(`/api/orders?${qs.toString()}`),
@@ -2010,6 +2077,14 @@ async function loadOrders(silent = false) {
     if (seq !== _ordersLoadSeq) return; // Discard stale out-of-order response
 
     STATE.orders = Array.isArray(data?.items) ? data.items : [];
+    const pg = data?.pagination || { page: 1, pageSize: 50, totalCount: STATE.orders.length, totalPages: 1 };
+    STATE.ordersPagination = pg;
+    const pgInfoEl = document.getElementById('orders-page-info');
+    if (pgInfoEl) pgInfoEl.textContent = `Trang ${pg.page}/${pg.totalPages} · ${pg.totalCount} đơn`;
+    const prevBtn = document.getElementById('btn-orders-prev-page');
+    const nextBtn = document.getElementById('btn-orders-next-page');
+    if (prevBtn) prevBtn.disabled = pg.page <= 1;
+    if (nextBtn) nextBtn.disabled = pg.page >= pg.totalPages;
     STATE.orderAccounts.clear();
     for (const acc of (data?.accounts || [])) {
       if (acc.assignedDeviceSerial) STATE.orderAccounts.set(acc.assignedDeviceSerial, acc.username || '');
@@ -2124,7 +2199,7 @@ async function loadT3Tokens() {
       b.addEventListener('click', async () => {
         if (!confirm('Thu hồi Link đối soát T3 này?')) return;
         try {
-          await apiFetch('DELETE', `/api/orders/t3-tokens/${encodeURIComponent(b.dataset.id)}`);
+          await apiFetch('DELETE', `/api/orders/t3-tokens/${encodeURIComponent(b.dataset.id)}?confirm=true`);
           await loadT3Tokens();
           toast('Đã thu hồi Link đối soát T3', 'warn');
         } catch (err) {
@@ -2249,7 +2324,7 @@ function renderOrdersTable() {
       const sn = btn.dataset.sn;
       if (!confirm(`Xóa đơn hàng ${sn}?`)) return;
       try {
-        await apiFetch('DELETE', `/api/orders/${encodeURIComponent(sn)}`);
+        await apiFetch('DELETE', `/api/orders/${encodeURIComponent(sn)}?confirm=true`);
         await loadOrders(true);
         toast(`Đã xóa đơn ${sn}`, 'warn');
       } catch (err) {
@@ -2354,11 +2429,14 @@ async function triggerDeviceSessionReset(serial) {
   }
 
   const modeHint = approvedTpl.forceReinstallApks ? 'Gỡ & Cài lại APK' : 'Làm sạch nhanh giữ APK';
+  if (!confirm(`Xác nhận bảo trì / xóa dữ liệu phiên (${modeHint}) trên ${name}? Thao tác này sẽ đóng ứng dụng mục tiêu và xóa dữ liệu phiên cục bộ.`)) return;
   toast(`🚀 Bắt đầu Chuyển Phiên (${modeHint}) trên ${name}…`, 'info', 3500);
   try {
     const res = await apiPost(`/api/devices/${encodeURIComponent(serial)}/reset-session`, {
       templateId: approvedTpl.id,
-      triggerSource: 'Manual'
+      triggerSource: 'Manual',
+      resetPurpose: 'PrivacyWipe',
+      confirmed: true
     });
     await Promise.all([loadDeviceProfiles(), loadProxies(), loadOrders(true)]);
     const card = STATE.cards.get(serial);
@@ -2386,11 +2464,14 @@ async function triggerBatchSessionReset() {
   }
 
   const modeHint = approvedTpl.forceReinstallApks ? 'Gỡ & Cài lại APK' : 'Làm sạch nhanh giữ APK';
+  if (!confirm(`Xác nhận đặt lại phiên hàng loạt (${modeHint}) cho ${targets.length} thiết bị?`)) return;
   toast(`🚀 Đang chạy Chuyển Phiên (${modeHint}) đồng loạt trên ${targets.length} máy…`, 'info', 4500);
   try {
     const res = await apiPost('/api/devices/batch-reset-session', {
       serials: targets,
-      templateId: approvedTpl.id
+      templateId: approvedTpl.id,
+      resetPurpose: 'PrivacyWipe',
+      confirmed: true
     });
     await Promise.all([loadDeviceProfiles(), loadProxies(), loadOrders(true)]);
     toast(`Hoàn tất Chuyển Phiên: ${res?.succeeded || 0}/${res?.total || targets.length} máy READY FOR NEXT SESSION!`,
@@ -2460,7 +2541,7 @@ function renderTemplatesDrawer() {
           <div style="display:flex;gap:5px;flex-wrap:wrap">${modeBadge}${appBadge}${autoBadge}</div>
         </div>
         <div style="font-size:12px;color:var(--text-sec);margin-top:5px">
-          Ứng dụng: <code>${escHtml(t.targetPackagesCsv)}</code> · Ngôn ngữ: <code>${escHtml(t.locale)}</code> · Đổi định danh: ${t.rotateSsaidAndGaid ? 'Có' : 'Không'}
+          Ứng dụng: <code>${escHtml(t.targetPackagesCsv)}</code> · Ngôn ngữ: <code>${escHtml(t.locale)}</code> · Chế độ: Bảo trì / Xóa phiên hợp lệ
         </div>
         <div class="row-gap" style="margin-top:9px;justify-content:flex-end;flex-wrap:wrap">
           <button type="button" class="btn-outline btn-xs btn-tpl-toggle-reinstall" data-id="${escHtml(t.id)}">
@@ -2518,7 +2599,7 @@ function renderTemplatesDrawer() {
     btn.addEventListener('click', async () => {
       if (!confirm('Xóa cấu hình này?')) return;
       try {
-        await apiFetch('DELETE', `/api/session-reset/templates/${encodeURIComponent(btn.dataset.id)}`);
+        await apiFetch('DELETE', `/api/session-reset/templates/${encodeURIComponent(btn.dataset.id)}?confirm=true`);
         await loadTemplatesAndApkRepo(true);
         toast('Đã xóa cấu hình', 'warn');
       } catch (err) {
@@ -2541,7 +2622,6 @@ function wireTemplateDrawer() {
       const targetPackagesCsv = document.getElementById('tpl-packages-input')?.value.trim() || 'com.shopee.vn';
       const locale = document.getElementById('tpl-locale-input')?.value.trim() || 'vi-VN';
       const forceReinstallApks = Boolean(document.getElementById('tpl-force-reinstall-cb')?.checked);
-      const rotateSsaidAndGaid = Boolean(document.getElementById('tpl-rotate-ids-cb')?.checked);
       const autoResetAfterOrderCaptured = Boolean(document.getElementById('tpl-auto-reset-cb')?.checked);
       const isApproved = Boolean(document.getElementById('tpl-approved-cb')?.checked);
 
@@ -2556,7 +2636,7 @@ function wireTemplateDrawer() {
           targetPackagesCsv,
           locale,
           forceReinstallApks,
-          rotateSsaidAndGaid,
+          rotateSsaidAndGaid: false,
           clearWebViewAndClipboard: true,
           autoResetAfterOrderCaptured,
           isApproved

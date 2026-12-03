@@ -21,11 +21,20 @@ public static class PipelineExtensions
             ctx.Response.Headers["Referrer-Policy"]        = "no-referrer";
 
             string path = ctx.Request.Path.Value ?? string.Empty;
-            if (path.StartsWith("/order-proofs/", StringComparison.OrdinalIgnoreCase))
+            if (path.StartsWith("/order-proofs/", StringComparison.OrdinalIgnoreCase)
+                || path.StartsWith("/backups/", StringComparison.OrdinalIgnoreCase)
+                || path.EndsWith(".db", StringComparison.OrdinalIgnoreCase)
+                || path.EndsWith(".db-wal", StringComparison.OrdinalIgnoreCase)
+                || path.EndsWith(".db-shm", StringComparison.OrdinalIgnoreCase)
+                || path.EndsWith(".sqlite", StringComparison.OrdinalIgnoreCase)
+                || path.EndsWith(".sqlite3", StringComparison.OrdinalIgnoreCase)
+                || path.EndsWith(".sqlite-wal", StringComparison.OrdinalIgnoreCase)
+                || path.EndsWith(".sqlite-shm", StringComparison.OrdinalIgnoreCase)
+                || path.EndsWith(".bak", StringComparison.OrdinalIgnoreCase))
             {
                 ctx.Response.StatusCode = 403;
                 ctx.Response.ContentType = "text/plain; charset=utf-8";
-                await ctx.Response.WriteAsync("Order proof images require authenticated API access.");
+                await ctx.Response.WriteAsync("Direct file access to protected BoxPhone assets or databases is forbidden.");
                 return;
             }
 

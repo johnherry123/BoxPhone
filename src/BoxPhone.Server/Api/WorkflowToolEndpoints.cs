@@ -10,6 +10,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using BoxPhone.Runtime.Workflow;
 using BoxPhone.Infrastructure.Persistence;
+using BoxPhone.Server.Auth;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -51,7 +52,7 @@ public static class WorkflowToolEndpoints
 
     public static void MapWorkflowToolEndpoints(this IEndpointRouteBuilder app)
     {
-        var grp = app.MapGroup("/api/workflow-tools").RequireAuthorization();
+        var grp = app.MapGroup("/api/workflow-tools").RequireAuthorization(BoxPhonePolicies.OperatorOrAdmin);
 
         grp.MapGet("/ops", () => Results.Ok(WorkflowOps.All));
 
@@ -97,7 +98,15 @@ public static class WorkflowToolEndpoints
 
             var serials = req.Serials is { Count: > 0 }
                 ? req.Serials.Select(s => s.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
-                : supervisor.GetAllSnapshots().Select(s => s.Serial).ToList();
+                : DeviceAccessAuthorizer.FilterByScope(httpCtx.User, supervisor.GetAllSnapshots(), s => s.Serial)
+                    .Select(s => s.Serial)
+                    .ToList();
+
+            if (req.Serials is { Count: > 0 } && serials.Any(s => !DeviceAccessAuthorizer.CanAccessDevice(httpCtx.User, s)))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+
+            if (serials.Count == 0 && !DeviceAccessAuthorizer.HasUnrestrictedDeviceScope(httpCtx.User))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
 
             string ownerId = httpCtx.Request.Headers["X-Operator-Id"].FirstOrDefault()
                           ?? httpCtx.User?.Identity?.Name
@@ -157,14 +166,19 @@ public static class WorkflowToolEndpoints
             });
         });
 
-        grp.MapPost("/stop-all", async ([FromBody] StopWorkflowsRequest? req, DeviceActorSupervisor supervisor, CancellationToken ct) =>
+        grp.MapPost("/stop-all", async (HttpContext httpCtx, [FromBody] StopWorkflowsRequest? req, DeviceActorSupervisor supervisor, CancellationToken ct) =>
         {
             if (req?.Serials is { Count: > 0 } && req.Serials.Any(s => !SecurityValidation.IsValidDeviceSerial(s)))
                 return Results.BadRequest(new { error = "Danh sách chứa mã thiết bị (serial) không hợp lệ." });
 
             var serials = req?.Serials is { Count: > 0 }
                 ? req.Serials.Select(s => s.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
-                : supervisor.GetAllSnapshots().Select(s => s.Serial).ToList();
+                : DeviceAccessAuthorizer.FilterByScope(httpCtx.User, supervisor.GetAllSnapshots(), s => s.Serial)
+                    .Select(s => s.Serial)
+                    .ToList();
+
+            if (req?.Serials is { Count: > 0 } && serials.Any(s => !DeviceAccessAuthorizer.CanAccessDevice(httpCtx.User, s)))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
 
             foreach (string serial in serials)
                 await supervisor.SendAsync(serial, new ActorMessage.StopWorkflow(), ct);

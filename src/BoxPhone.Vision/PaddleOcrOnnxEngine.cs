@@ -28,7 +28,7 @@ public sealed class PaddleOcrOnnxEngine : IAsyncDisposable
     private const int RecInputHeight = 48;
     private const int RecMaxWidth    = 320;
 
-    public bool IsStubMode => _stubMode;
+    public bool IsStubMode => _stubMode || _session is null || !File.Exists(_modelPath);
 
     public PaddleOcrOnnxEngine(
         ILogger<PaddleOcrOnnxEngine> log,

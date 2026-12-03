@@ -211,6 +211,7 @@ public sealed partial class OrderCaptureCoordinator : IHostedService
                 liveIp = dev?.LastKnownIp ?? string.Empty;
 
             string accountUsername = acc?.Username ?? string.Empty;
+            string customerName    = acc?.CustomerName ?? string.Empty;
 
             var existing = await db.ShopeeOrders.FindAsync([orderSn], ct);
             if (existing is null)
@@ -221,13 +222,17 @@ public sealed partial class OrderCaptureCoordinator : IHostedService
                     OrderSn           = orderSn,
                     DeviceSerial      = serial,
                     AccountUsername   = accountUsername,
+                    CustomerName      = customerName,
                     ExitProxyIp       = liveIp,
                     OrderDateKey      = VietnamTimeHelper.ToDateKey(now),
                     Status            = ShopeeOrderStatus.InTransit,
                     RawStatusText     = "Đang xác nhận / Chuẩn bị hàng",
                     IsFinalState      = false,
                     SyncedToT3        = false,
-                    T3ReconcileStatus = "Pending",
+                    T3ReconcileStatus = T3Statuses.Pending,
+                    T3InternalState   = T3Statuses.Pending,
+                    T3DeliveryState   = T3Statuses.NotConfigured,
+                    T3AcknowledgmentState = T3Statuses.Pending,
                     ProofImagePath    = proofPath,
                     CreatedUtc        = now,
                     LastCheckedUtc    = now
@@ -241,6 +246,8 @@ public sealed partial class OrderCaptureCoordinator : IHostedService
                     entity.DeviceSerial = serial;
                 if (string.IsNullOrWhiteSpace(entity.AccountUsername) && !string.IsNullOrWhiteSpace(accountUsername))
                     entity.AccountUsername = accountUsername;
+                if (string.IsNullOrWhiteSpace(entity.CustomerName) && !string.IsNullOrWhiteSpace(customerName))
+                    entity.CustomerName = customerName;
                 if (string.IsNullOrWhiteSpace(entity.ExitProxyIp) && !string.IsNullOrWhiteSpace(liveIp))
                     entity.ExitProxyIp = liveIp;
                 if (string.IsNullOrWhiteSpace(entity.ProofImagePath) && !string.IsNullOrWhiteSpace(proofPath))

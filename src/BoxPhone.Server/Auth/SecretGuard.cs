@@ -26,7 +26,8 @@ public static class SecretGuard
         string? jwtKey,
         string? apiKey,
         string? t3WebhookSecret = null,
-        string? t3WebhookUrl = null)
+        string? t3WebhookUrl = null,
+        string? operatorApiKey = null)
     {
         if (string.IsNullOrWhiteSpace(jwtKey) || jwtKey.Length < 32)
             return "Jwt:Key must be at least 32 characters.";
@@ -37,6 +38,14 @@ public static class SecretGuard
             return "Auth:ApiKey must be at least 16 characters (default 'admin' is not allowed).";
         if (IsPlaceholderOrRevoked(apiKey))
             return "Auth:ApiKey is a placeholder or a revoked (previously leaked) value.";
+
+        if (!string.IsNullOrWhiteSpace(operatorApiKey))
+        {
+            if (operatorApiKey.Length < 16 || IsPlaceholderOrRevoked(operatorApiKey))
+                return "Auth:OperatorApiKey must be a strong non-placeholder key (>= 16 chars) when configured.";
+            if (string.Equals(operatorApiKey, apiKey, StringComparison.Ordinal))
+                return "Auth:OperatorApiKey must differ from Auth:ApiKey.";
+        }
 
         if (!string.IsNullOrWhiteSpace(t3WebhookUrl))
         {
@@ -51,9 +60,10 @@ public static class SecretGuard
         string? jwtKey,
         string? apiKey,
         string? t3WebhookSecret = null,
-        string? t3WebhookUrl = null)
+        string? t3WebhookUrl = null,
+        string? operatorApiKey = null)
     {
-        string? problem = Validate(jwtKey, apiKey, t3WebhookSecret, t3WebhookUrl);
+        string? problem = Validate(jwtKey, apiKey, t3WebhookSecret, t3WebhookUrl, operatorApiKey);
         if (problem is not null)
             throw new InvalidOperationException(
                 $"Refusing to start with unsafe secrets: {problem} " +

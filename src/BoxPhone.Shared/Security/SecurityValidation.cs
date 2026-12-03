@@ -284,23 +284,55 @@ public static class ProxySecretProtector
 {
     public const string DpapiPrefix = "dpapi:v1:";
     private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("BoxPhone.ProxyCredential.v1");
+    private static readonly AsyncLocal<bool?> SecureStorageAvailabilityOverride = new();
+
+    public static bool IsSecureStorageAvailable
+        => SecureStorageAvailabilityOverride.Value ?? OperatingSystem.IsWindows();
 
     public static bool IsProtected(string? value)
         => !string.IsNullOrEmpty(value) && value.StartsWith(DpapiPrefix, StringComparison.Ordinal);
+
+    public static bool RequiresProtection(string? value)
+        => !string.IsNullOrEmpty(value) && !IsProtected(value);
+
+    public static string ComputeSha256Hex(string secret)
+    {
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(secret));
+        return Convert.ToHexStringLower(hash);
+    }
+
+    internal static IDisposable OverrideSecureStorageAvailabilityForTests(bool available)
+    {
+        bool? previous = SecureStorageAvailabilityOverride.Value;
+        SecureStorageAvailabilityOverride.Value = available;
+        return new AvailabilityResetScope(previous);
+    }
+
+    private sealed class AvailabilityResetScope(bool? previous) : IDisposable
+    {
+        public void Dispose() => SecureStorageAvailabilityOverride.Value = previous;
+    }
 
     public static string? Protect(string? plaintext)
     {
         if (string.IsNullOrEmpty(plaintext)) return plaintext;
         if (IsProtected(plaintext)) return plaintext;
 
-        if (!OperatingSystem.IsWindows())
-            return plaintext;
+        if (!IsSecureStorageAvailable)
+        {
+            throw new InvalidOperationException(
+                "Secure credential storage (Windows DPAPI) is unavailable; refusing to persist plaintext secret.");
+        }
 
         byte[] raw = Encoding.UTF8.GetBytes(plaintext);
         try
         {
             byte[] cipher = DpapiNative.Protect(raw, Entropy);
             return DpapiPrefix + Convert.ToBase64String(cipher);
+        }
+        catch (Exception ex) when (ex is not InvalidOperationException)
+        {
+            throw new InvalidOperationException("Failed to protect credential using DPAPI.", ex);
         }
         finally
         {
@@ -311,10 +343,13 @@ public static class ProxySecretProtector
     public static string Unprotect(string? stored)
     {
         if (string.IsNullOrEmpty(stored)) return string.Empty;
-        if (!IsProtected(stored)) return stored; // Backward compatible with legacy plaintext DB rows
+        if (!IsProtected(stored)) return stored; // Caller compatibility before migration; DB startup enforces migration.
 
-        if (!OperatingSystem.IsWindows())
-            return string.Empty;
+        if (!IsSecureStorageAvailable)
+        {
+            throw new InvalidOperationException(
+                "Secure credential storage (Windows DPAPI) is unavailable; protected secret cannot be decrypted.");
+        }
 
         byte[] cipher = Convert.FromBase64String(stored[DpapiPrefix.Length..]);
         byte[] raw = DpapiNative.Unprotect(cipher, Entropy);

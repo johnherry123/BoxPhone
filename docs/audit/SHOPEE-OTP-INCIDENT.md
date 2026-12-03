@@ -182,3 +182,13 @@ When Shopee rejects a remote/proxied environment with `F00`/`F01` or additional 
   2. Policy sign-off to default `RotateSsaidAndGaid = false` where strict Shopee ToS compliance is required (`RISK-001`).
   3. Install checksum-verified `tools/scrcpy-server.jar` and external FFmpeg `7.1.x` DLLs / ONNX models if background Vision `F00` detection is relied upon (`GET /health/ready` surfaces stub status).
   4. Physical USB phone + live Shopee account verification was intentionally withheld under audit policy constraints and requires authorized operator acceptance on staging devices.
+
+---
+
+## 10. Round 2 Re-Verification Addendum (`4c54049` -> Round 2 Remediation)
+
+- **Scope Verified:** Re-audited `ShopeeAuthSessionManager`, `AuthSessionEndpoints`, `DeviceEndpoints`, `ShareEndpoints`, `DeviceSessionResetOrchestrator`, `VisionDependencyProbe`, and `TelemetryBroadcastService`.
+- **Policy & Identity Spoofing Fix (`BP-015` / resolving prior `RISK-001`):** `RotateSsaidAndGaid` now defaults to `false` everywhere, `POST/PUT /api/session-reset/templates` rejects enabling `RotateSsaidAndGaid = true` (`400 BadRequest`), `DeviceSessionResetOrchestrator` fails closed if a persisted template attempts identity rotation, and allowed reset purposes are strictly scoped to `Maintenance`, `PrivacyWipe`, and `AuthorizedHandover` with mandatory destructive confirmations.
+- **Per-Device Auth Session Isolation (`BP-013`):** Scoped operators are restricted server-side on `/api/devices/{serial}/auth-session*`, `/api/devices/auth-sessions`, `/ws/stream/{serial}`, `DeviceHub`, and `TelemetryHub` broadcasts (`403 Forbidden` out of scope); customer share links and T3 portal tokens cannot invoke auth-session APIs or escalate privileges.
+- **Readiness & Stub Transparency (`BP-018` / `BP-021`):** Fixed `YoloOnnxVisionEngine.IsStubMode` and `PaddleOcrOnnxEngine.IsStubMode` so missing/uninitialized ONNX weights always surface `DEGRADED` in `/health/ready` and `/api/system/dependencies` rather than reporting `yoloStubMode = false` before initialization.
+- **Honest External Boundary:** Full Round 2 verification (`490/490` tests passed, `20/20` architecture tests passed; see [`ROUND-2-AUDIT.md`](ROUND-2-AUDIT.md)) confirms BoxPhone application controls only. Physical USB Android tests (`0` phones attached) and live Shopee authentication endpoints were not executed; external Shopee `F00`/`F01` risk decisions remain outside application guarantees.

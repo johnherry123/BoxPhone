@@ -17,4 +17,6 @@ public sealed record UpdateDeviceSessionPolicyRequest(
 
 public sealed record BatchSessionResetRequest(
     IReadOnlyList<string> Serials,
-    string?               TemplateId = null);
+    string?               TemplateId   = null,
+    string?               ResetPurpose = null,
+    bool?                 Confirmed    = null);

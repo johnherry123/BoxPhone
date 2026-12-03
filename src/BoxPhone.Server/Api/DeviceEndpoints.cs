@@ -4,6 +4,7 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using BoxPhone.Android.Commands;
+using BoxPhone.Server.Auth;
 
 namespace BoxPhone.Server.Api;
 
@@ -12,28 +13,33 @@ public static class DeviceEndpoints
     public static void MapDeviceEndpoints(this IEndpointRouteBuilder app)
     {
         var grp = app.MapGroup("/api/devices")
-            .RequireAuthorization()
+            .RequireAuthorization(BoxPhonePolicies.OperatorOrAdmin)
             .AddEndpointFilter(async (efiContext, next) =>
             {
-                if (efiContext.HttpContext.Request.RouteValues.TryGetValue("serial", out var raw) &&
-                    !SecurityValidation.IsValidDeviceSerial(raw?.ToString()))
+                if (efiContext.HttpContext.Request.RouteValues.TryGetValue("serial", out var raw))
                 {
-                    return Results.BadRequest(new { error = "Serial thiết bị không hợp lệ." });
+                    string? serialStr = raw?.ToString();
+                    if (!SecurityValidation.IsValidDeviceSerial(serialStr))
+                        return Results.BadRequest(new { error = "Serial thiết bị không hợp lệ." });
+                    if (!DeviceAccessAuthorizer.CanAccessDevice(efiContext.HttpContext.User, serialStr))
+                        return Results.StatusCode(StatusCodes.Status403Forbidden);
                 }
                 return await next(efiContext);
             });
 
-        // GET /api/devices — Lấy snapshot tất cả thiết bị
-        grp.MapGet("/", (DeviceActorSupervisor supervisor) =>
-            Results.Ok(supervisor.GetAllSnapshots()));
+        // GET /api/devices — Lấy snapshot các thiết bị theo quyền operator/admin
+        grp.MapGet("/", (HttpContext ctx, DeviceActorSupervisor supervisor) =>
+            Results.Ok(DeviceAccessAuthorizer.FilterByScope(ctx.User, supervisor.GetAllSnapshots(), s => s.Serial).ToList()));
 
         // GET /api/devices/profiles — Lấy tên gợi nhớ, model & cấu hình mạng lưu trong DB
         grp.MapGet("/profiles", async (
+            HttpContext ctx,
             BoxPhone.Infrastructure.Persistence.BoxPhoneDbContext db,
             BoxPhone.Networking.KillSwitch.HardKillSwitch killSwitch,
             CancellationToken ct) =>
         {
-            var list = await db.Devices.AsNoTracking().ToListAsync(ct);
+            var rawList = await db.Devices.AsNoTracking().ToListAsync(ct);
+            var list = DeviceAccessAuthorizer.FilterByScope(ctx.User, rawList, d => d.Serial).ToList();
             var accounts = await db.ShopeeAccounts.AsNoTracking().ToListAsync(ct);
             var accMap = accounts
                 .Where(a => !string.IsNullOrWhiteSpace(a.AssignedDeviceSerial))
@@ -67,7 +73,8 @@ public static class DeviceEndpoints
         });
 
         // GET /api/devices/pending — Danh sách thiết bị mới cắm cáp nhưng đang chờ bấm "Cho phép Gỡ lỗi USB" (unauthorized / offline)
-        grp.MapGet("/pending", () => Results.Ok(ScrcpyControlRegistry.GetPendingUsb()));
+        grp.MapGet("/pending", () => Results.Ok(ScrcpyControlRegistry.GetPendingUsb()))
+            .RequireAuthorization(BoxPhonePolicies.AdminOnly);
 
         // POST /api/devices/scan — Quét ngay lập tức thiết bị mới qua cáp USB (hoặc kết nối thêm ADB IP nếu có)
         grp.MapPost("/scan", async (
@@ -115,7 +122,7 @@ public static class DeviceEndpoints
                 connected = supervisor.GetAllSnapshots(),
                 pending   = ScrcpyControlRegistry.GetPendingUsb()
             });
-        });
+        }).RequireAuthorization(BoxPhonePolicies.AdminOnly);
 
         // PUT /api/devices/{serial}/rename — Đổi tên gợi nhớ cho điện thoại (VD: "Shopee_01")
         grp.MapPut("/{serial}/rename", async (
@@ -400,7 +407,7 @@ public static class DeviceEndpoints
                 ca.UpdateNetworkTelemetry(string.Empty, 0);
 
             return Results.Ok(new { serial, unassigned = true });
-        });
+        }).RequireAuthorization(BoxPhonePolicies.AdminOnly);
 
         // POST /api/devices/{serial}/network-mode — Zero-App, Zero-Leak Proxy Control
         // mode:
@@ -557,7 +564,7 @@ public static class DeviceEndpoints
             return ok
                 ? Results.Ok(new { serial, installed = true, detail = installOut })
                 : Results.BadRequest(new { serial, installed = false, error = installOut });
-        }).DisableAntiforgery();
+        }).DisableAntiforgery().RequireAuthorization(BoxPhonePolicies.AdminOnly);
 
         // POST /api/devices/broadcast/rotate-ip — Xoay IP tất cả thiết bị (trừ máy đang OTP)
         grp.MapPost("/broadcast/rotate-ip", (
@@ -579,7 +586,7 @@ public static class DeviceEndpoints
                 });
             }
             return Results.Accepted();
-        });
+        }).RequireAuthorization(BoxPhonePolicies.AdminOnly);
 
         // GET/DELETE /api/devices/{serial}/diagnostics — Structured privacy-safe control & incident diagnostics
         grp.MapGet("/{serial}/diagnostics", (
@@ -604,7 +611,7 @@ public static class DeviceEndpoints
         {
             bool cleared = diagnostics.PurgeDeviceDiagnostics(serial);
             return Results.Ok(new { serial, purged = cleared });
-        });
+        }).RequireAuthorization(BoxPhonePolicies.AdminOnly);
     }
 
     private static string ResolveControlOwnerId(HttpContext ctx, string? explicitOwner = null)

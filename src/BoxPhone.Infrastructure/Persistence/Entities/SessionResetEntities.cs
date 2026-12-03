@@ -16,7 +16,7 @@ public sealed class ApprovedProfileTemplateEntity
     public string          TargetPackagesCsv           { get; set; } = "com.shopee.vn";
     public string          Locale                      { get; set; } = "vi-VN";
     public string          DefaultTimezone             { get; set; } = "Asia/Ho_Chi_Minh";
-    public bool            RotateSsaidAndGaid          { get; set; } = true;
+    public bool            RotateSsaidAndGaid          { get; set; } = false;
     public bool            ClearWebViewAndClipboard    { get; set; } = true;
     /// <summary>
     /// When <c>false</c> (recommended Smart Fast-Wipe production mode), Step 3 wipes all app data,

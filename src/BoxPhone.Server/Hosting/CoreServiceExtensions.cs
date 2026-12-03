@@ -68,6 +68,7 @@ public static class CoreServiceExtensions
         builder.Services.AddSingleton<AlertDispatcher>();
         builder.Services.AddSingleton<PublicShareTunnelService>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<PublicShareTunnelService>());
+        builder.Services.AddSingleton<SystemReadinessEvaluator>();
 
         // Shopee Order Capture, Carrier Tracking, T3 Reconciliation & 6-Step Session Reset
         builder.Services.AddSingleton<CarrierTrackingClient>();

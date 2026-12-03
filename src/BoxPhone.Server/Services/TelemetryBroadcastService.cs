@@ -55,12 +55,20 @@ public sealed class TelemetryBroadcastService : BackgroundService
                     // 1. Subscribe to any newly registered actors' OnAlert events
                     EnsureAlertSubscriptions();
 
-                    // 2. Collect fleet snapshots and push to all telemetry clients
+                    // 2. Collect fleet snapshots: full fleet to admins, per-device snapshots to scoped operator groups
                     var snapshots = _supervisor.GetAllSnapshots();
-                    await _hub.Clients.All.SendAsync(
+                    await _hub.Clients.Group(TelemetryHub.FleetAllGroup).SendAsync(
                         TelemetryHub.ServerMethods.OnFleetStatus,
                         snapshots,
                         stoppingToken);
+
+                    foreach (var snap in snapshots)
+                    {
+                        await _hub.Clients.Group(TelemetryHub.ScopeGroup(snap.Serial)).SendAsync(
+                            TelemetryHub.ServerMethods.OnFleetStatus,
+                            new[] { snap },
+                            stoppingToken);
+                    }
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
                 catch (Exception ex)
@@ -130,7 +138,7 @@ public sealed class TelemetryBroadcastService : BackgroundService
                     timestampUtc   = alert.TimestampUtc
                 };
 
-                await _hub.Clients.All.SendAsync(
+                await _hub.Clients.Groups([TelemetryHub.FleetAllGroup, TelemetryHub.ScopeGroup(alert.DeviceSerial)]).SendAsync(
                     TelemetryHub.ServerMethods.OnCaptchaDetected,
                     payload,
                     _stoppingToken);

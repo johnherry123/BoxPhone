@@ -1,0 +1,21 @@
+# Exclude runtime databases, backups, local logs, test dumps, and secret config files from git source archives
+*.db export-ignore
+*.db-shm export-ignore
+*.db-wal export-ignore
+*.sqlite export-ignore
+*.sqlite3 export-ignore
+*.sqlite-shm export-ignore
+*.sqlite-wal export-ignore
+*.bak export-ignore
+backups/ export-ignore
+logs/ export-ignore
+TestResults/ export-ignore
+.env export-ignore
+.env.* export-ignore
+*.pfx export-ignore
+*.pem export-ignore
+*.key export-ignore
+src/BoxPhone.Server/appsettings.Production.json export-ignore
+src/BoxPhone.Server/appsettings.*.local.json export-ignore
+src/BoxPhone.Server/viewer-config.json export-ignore
+src/BoxPhone.Server/boxphone_tunnel_ed25519* export-ignore

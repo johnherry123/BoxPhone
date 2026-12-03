@@ -19,6 +19,7 @@ public sealed class ExternalSocks5Proxy : IUpstreamProxy, IAsyncDisposable
     // Shared static SocketsHttpHandler cho Rotation API (tránh cấp phát lại HttpClient mỗi chu kỳ)
     private static readonly SocketsHttpHandler SharedRotationHandler = new()
     {
+        UseProxy                 = false,
         PooledConnectionLifetime = TimeSpan.FromMinutes(5),
         MaxConnectionsPerServer  = 64
     };

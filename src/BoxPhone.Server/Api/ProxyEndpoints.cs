@@ -16,6 +16,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using BoxPhone.Infrastructure.Persistence;
 using BoxPhone.Infrastructure.Persistence.Entities;
+using BoxPhone.Server.Auth;
 
 namespace BoxPhone.Server.Api;
 
@@ -25,7 +26,7 @@ public static class ProxyEndpoints
     {
         // ---- Proxy CRUD ------------------------------------------------
 
-        var prx = app.MapGroup("/api/proxies").RequireAuthorization();
+        var prx = app.MapGroup("/api/proxies").RequireAuthorization(BoxPhonePolicies.AdminOnly);
 
         prx.MapGet("/", async (BoxPhoneDbContext db, CancellationToken ct) =>
         {
@@ -198,12 +199,16 @@ public static class ProxyEndpoints
         });
 
         prx.MapDelete("/{id}", async (
+            HttpContext ctx,
             string id,
             BoxPhoneDbContext db,
             BoxPhone.Networking.KillSwitch.HardKillSwitch killSwitch,
             BoxPhone.Runtime.Actors.DeviceActorSupervisor supervisor,
             CancellationToken ct) =>
         {
+            if (!DestructiveActionGuard.IsConfirmed(ctx))
+                return DestructiveActionGuard.ConfirmationRequired($"Xóa cấu hình Proxy {id}");
+
             await PcUsbNetworkCoordinator.ProxyAssignmentLock.WaitAsync(ct);
             try
             {
@@ -493,7 +498,7 @@ public static class ProxyEndpoints
 
         // ---- Workflow CRUD -----------------------------------------------
 
-        var wf = app.MapGroup("/api/workflows").RequireAuthorization();
+        var wf = app.MapGroup("/api/workflows").RequireAuthorization(BoxPhonePolicies.OperatorOrAdmin);
 
         wf.MapGet("/", async (BoxPhoneDbContext db) =>
             Results.Ok(await db.Workflows.OrderBy(w => w.Name).ToListAsync()));
@@ -531,16 +536,19 @@ public static class ProxyEndpoints
             db.Workflows.Add(entity);
             await db.SaveChangesAsync();
             return Results.Created($"/api/workflows/{entity.Id}", entity);
-        });
+        }).RequireAuthorization(BoxPhonePolicies.AdminOnly);
 
-        wf.MapDelete("/{id}", async (string id, BoxPhoneDbContext db) =>
+        wf.MapDelete("/{id}", async (HttpContext ctx, string id, BoxPhoneDbContext db) =>
         {
+            if (!DestructiveActionGuard.IsConfirmed(ctx))
+                return DestructiveActionGuard.ConfirmationRequired($"Xóa kịch bản Workflow {id}");
+
             var entity = await db.Workflows.FindAsync(id);
             if (entity is null) return Results.NotFound();
             db.Workflows.Remove(entity);
             await db.SaveChangesAsync();
             return Results.NoContent();
-        });
+        }).RequireAuthorization(BoxPhonePolicies.AdminOnly);
     }
 
     private static object ToSafeProxyDto(ProxyProfileEntity p) => new

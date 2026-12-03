@@ -1,6 +1,7 @@
 // ===========================================================================
 // BoxPhone.Server - JWT + ApiKey authentication registration
 // ===========================================================================
+using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
 using BoxPhone.Server.Auth;
@@ -18,7 +19,8 @@ public static class AuthServiceExtensions
                 jwtKey,
                 builder.Configuration["Auth:ApiKey"],
                 builder.Configuration["T3Integration:WebhookSecret"],
-                builder.Configuration["T3Integration:WebhookUrl"]);
+                builder.Configuration["T3Integration:WebhookUrl"],
+                builder.Configuration["Auth:OperatorApiKey"]);
         }
         string? validIssuer   = builder.Configuration["Jwt:ValidIssuer"];
         string? validAudience = builder.Configuration["Jwt:ValidAudience"];
@@ -37,7 +39,9 @@ public static class AuthServiceExtensions
                     ValidateAudience         = !string.IsNullOrWhiteSpace(validAudience),
                     ValidAudience            = validAudience,
                     ClockSkew                = TimeSpan.FromMinutes(1),
-                    ValidAlgorithms          = [SecurityAlgorithms.HmacSha256]
+                    ValidAlgorithms          = [SecurityAlgorithms.HmacSha256],
+                    RoleClaimType            = ClaimTypes.Role,
+                    NameClaimType            = ClaimTypes.Name
                 };
                 opt.Events = new JwtBearerEvents
                 {
@@ -72,7 +76,24 @@ public static class AuthServiceExtensions
                 };
             });
 
-        builder.Services.AddAuthorization();
+        builder.Services.AddAuthorization(options =>
+        {
+            options.AddPolicy(BoxPhonePolicies.AdminOnly, policy =>
+                policy.RequireAuthenticatedUser()
+                      .RequireRole(BoxPhoneRoles.Admin));
+
+            options.AddPolicy(BoxPhonePolicies.OperatorOrAdmin, policy =>
+                policy.RequireAuthenticatedUser()
+                      .RequireRole(BoxPhoneRoles.Admin, BoxPhoneRoles.Operator));
+
+            options.AddPolicy(BoxPhonePolicies.CustomerScope, policy =>
+                policy.RequireAuthenticatedUser()
+                      .RequireRole(BoxPhoneRoles.Admin, BoxPhoneRoles.Operator, BoxPhoneRoles.Customer));
+
+            options.AddPolicy(BoxPhonePolicies.T3PartnerScope, policy =>
+                policy.RequireAuthenticatedUser()
+                      .RequireRole(BoxPhoneRoles.Admin, BoxPhoneRoles.T3));
+        });
 
         return builder;
     }

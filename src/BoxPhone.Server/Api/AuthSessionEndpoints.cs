@@ -2,6 +2,7 @@
 // BoxPhone.Server.Api — Per-device Shopee OTP Auth Session Endpoints
 // ===========================================================================
 using Microsoft.AspNetCore.Mvc;
+using BoxPhone.Server.Auth;
 
 namespace BoxPhone.Server.Api;
 
@@ -9,10 +10,23 @@ public static class AuthSessionEndpoints
 {
     public static void MapAuthSessionEndpoints(this IEndpointRouteBuilder app)
     {
-        var grp = app.MapGroup("/api/devices").RequireAuthorization();
+        var grp = app.MapGroup("/api/devices")
+            .RequireAuthorization(BoxPhonePolicies.OperatorOrAdmin)
+            .AddEndpointFilter(async (efiContext, next) =>
+            {
+                if (efiContext.HttpContext.Request.RouteValues.TryGetValue("serial", out var raw))
+                {
+                    string? serialStr = raw?.ToString();
+                    if (!SecurityValidation.IsValidDeviceSerial(serialStr))
+                        return Results.BadRequest(new { error = "Serial thiết bị không hợp lệ." });
+                    if (!DeviceAccessAuthorizer.CanAccessDevice(efiContext.HttpContext.User, serialStr))
+                        return Results.StatusCode(StatusCodes.Status403Forbidden);
+                }
+                return await next(efiContext);
+            });
 
-        grp.MapGet("/auth-sessions", (ShopeeAuthSessionManager manager)
-            => Results.Ok(manager.GetAllSnapshots()));
+        grp.MapGet("/auth-sessions", (HttpContext ctx, ShopeeAuthSessionManager manager)
+            => Results.Ok(DeviceAccessAuthorizer.FilterByScope(ctx.User, manager.GetAllSnapshots(), s => s.DeviceSerial).ToList()));
 
         grp.MapGet("/{serial}/auth-session", (string serial, ShopeeAuthSessionManager manager) =>
         {

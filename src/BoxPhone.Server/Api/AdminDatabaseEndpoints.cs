@@ -2,6 +2,7 @@
 // BoxPhone.Server — Admin Database Integrity, Backup & Retention Endpoints
 // ===========================================================================
 using BoxPhone.Infrastructure.Persistence;
+using BoxPhone.Server.Auth;
 using Microsoft.AspNetCore.Mvc;
 
 namespace BoxPhone.Server.Api;
@@ -10,7 +11,7 @@ public static class AdminDatabaseEndpoints
 {
     public static void MapAdminDatabaseEndpoints(this IEndpointRouteBuilder app)
     {
-        var grp = app.MapGroup("/api/admin/database").RequireAuthorization();
+        var grp = app.MapGroup("/api/admin/database").RequireAuthorization(BoxPhonePolicies.AdminOnly);
 
         grp.MapGet("/integrity", async (DatabaseMaintenanceService maint, CancellationToken ct) =>
         {
@@ -29,10 +30,14 @@ public static class AdminDatabaseEndpoints
         });
 
         grp.MapPost("/prune", async (
+            HttpContext ctx,
             [FromBody] PruneDatabaseRequest? req,
             DatabaseMaintenanceService maint,
             CancellationToken ct) =>
         {
+            if (!DestructiveActionGuard.IsConfirmed(ctx, req?.Confirmed))
+                return DestructiveActionGuard.ConfirmationRequired("Dọn dữ liệu lịch sử Database");
+
             int ipDays    = Math.Clamp(req?.IpHistoryRetentionDays ?? 30, 1, 3650);
             int auditDays = Math.Clamp(req?.ResetAuditRetentionDays ?? 90, 1, 3650);
             int tokenDays = Math.Clamp(req?.ExpiredTokenGraceDays ?? 7, 0, 365);
@@ -43,6 +48,7 @@ public static class AdminDatabaseEndpoints
 }
 
 public sealed record PruneDatabaseRequest(
-    int IpHistoryRetentionDays  = 30,
-    int ResetAuditRetentionDays = 90,
-    int ExpiredTokenGraceDays   = 7);
+    int   IpHistoryRetentionDays  = 30,
+    int   ResetAuditRetentionDays = 90,
+    int   ExpiredTokenGraceDays   = 7,
+    bool? Confirmed               = null);

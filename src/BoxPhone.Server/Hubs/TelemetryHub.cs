@@ -11,17 +11,43 @@
 // ===========================================================================
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
+using BoxPhone.Server.Auth;
 
 namespace BoxPhone.Server.Hubs;
 
-[Authorize]
+[Authorize(Policy = BoxPhonePolicies.OperatorOrAdmin)]
 public sealed class TelemetryHub : Hub
 {
+    public const string FleetAllGroup = "fleet:all";
+    public static string ScopeGroup(string serial) => $"scope:{serial.Trim()}";
+
+    public override async Task OnConnectedAsync()
+    {
+        if (DeviceAccessAuthorizer.HasUnrestrictedDeviceScope(Context.User))
+        {
+            await Groups.AddToGroupAsync(Context.ConnectionId, FleetAllGroup);
+        }
+        else
+        {
+            foreach (string serial in DeviceAccessAuthorizer.GetAllowedSerials(Context.User))
+                await Groups.AddToGroupAsync(Context.ConnectionId, ScopeGroup(serial));
+        }
+
+        await base.OnConnectedAsync();
+    }
+
     // ---- Client → Server methods -------------------------------------------
 
     /// <summary>Subscribe to per-device events (optional fine-grained group).</summary>
     public Task JoinGroup(string serial)
-        => Groups.AddToGroupAsync(Context.ConnectionId, $"device:{serial}");
+    {
+        if (!SecurityValidation.IsValidDeviceSerial(serial) ||
+            !DeviceAccessAuthorizer.CanAccessDevice(Context.User, serial))
+        {
+            throw new HubException("Forbidden: device outside operator scope.");
+        }
+        return Groups.AddToGroupAsync(Context.ConnectionId, $"device:{serial}");
+    }
 
     /// <summary>Unsubscribe from per-device events.</summary>
     public Task LeaveGroup(string serial)

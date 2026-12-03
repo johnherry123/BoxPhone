@@ -1,6 +1,9 @@
 namespace BoxPhone.Server.Api;
 
-public sealed record UpsertShopeeAccountRequest(string DeviceSerial, string? Username);
+public sealed record UpsertShopeeAccountRequest(
+    string  DeviceSerial,
+    string? Username,
+    string? CustomerName = null);
 
 public sealed record ManualOrderCaptureRequest(
     string? DeviceSerial,
@@ -30,4 +33,5 @@ public sealed record CreateT3TokenRequest(
 
 public sealed record T3PartnerFeedbackRequest(
     string? Decision,
-    string? Note = null);
+    string? Note           = null,
+    string? IdempotencyKey = null);

@@ -18,13 +18,15 @@ namespace BoxPhone.Server.Auth;
 /// </summary>
 public sealed class ApiKeyMiddleware
 {
-    private readonly RequestDelegate _next;
-    private readonly string          _configuredKey;
+    private sealed record ConfiguredApiPrincipal(string Key, string Name, string Role, string[] AllowedSerials);
+
+    private readonly RequestDelegate                _next;
+    private readonly List<ConfiguredApiPrincipal>   _principals;
 
     public ApiKeyMiddleware(RequestDelegate next, IConfiguration config)
     {
-        _next          = next;
-        _configuredKey = config["Auth:ApiKey"] ?? string.Empty;
+        _next       = next;
+        _principals = LoadPrincipals(config);
     }
 
     public async Task InvokeAsync(HttpContext ctx)
@@ -37,28 +39,82 @@ public sealed class ApiKeyMiddleware
         }
 
         string? wsTicket = GetWsTicket(ctx);
-        if (!string.IsNullOrEmpty(wsTicket) && WsTicketStore.TryConsumeTicket(wsTicket))
+        if (!string.IsNullOrEmpty(wsTicket) && WsTicketStore.TryConsumeTicket(wsTicket, out var grant) && grant is not null)
         {
-            var claims    = new[] { new Claim(ClaimTypes.Name, "ws-ticket-user"),
-                                     new Claim(ClaimTypes.Role, "api") };
-            var identity  = new ClaimsIdentity(claims, "WsTicket");
-            ctx.User      = new ClaimsPrincipal(identity);
+            ctx.User = BuildPrincipal("WsTicket", grant.PrincipalName, grant.Role, grant.AllowedSerials);
             await _next(ctx);
             return;
         }
 
         string? key = GetApiKey(ctx);
-        if (!string.IsNullOrEmpty(key) &&
-            !string.IsNullOrEmpty(_configuredKey) &&
-            CryptographicEquals(key, _configuredKey))
+        if (!string.IsNullOrEmpty(key))
         {
-            var claims    = new[] { new Claim(ClaimTypes.Name, "api-key-user"),
-                                     new Claim(ClaimTypes.Role, "api") };
-            var identity  = new ClaimsIdentity(claims, "ApiKey");
-            ctx.User      = new ClaimsPrincipal(identity);
+            foreach (var entry in _principals)
+            {
+                if (CryptographicEquals(key, entry.Key))
+                {
+                    ctx.User = BuildPrincipal("ApiKey", entry.Name, entry.Role, entry.AllowedSerials);
+                    break;
+                }
+            }
         }
 
         await _next(ctx);
+    }
+
+    private static ClaimsPrincipal BuildPrincipal(string authType, string name, string role, string[] allowedSerials)
+    {
+        var claims = new List<Claim>
+        {
+            new(ClaimTypes.Name, name),
+            new(ClaimTypes.Role, role)
+        };
+        foreach (string serial in allowedSerials)
+        {
+            if (!string.IsNullOrWhiteSpace(serial))
+                claims.Add(new Claim(BoxPhoneClaimTypes.AllowedSerials, serial.Trim()));
+        }
+        return new ClaimsPrincipal(new ClaimsIdentity(claims, authType));
+    }
+
+    private static List<ConfiguredApiPrincipal> LoadPrincipals(IConfiguration config)
+    {
+        var list = new List<ConfiguredApiPrincipal>();
+
+        string? adminKey = config["Auth:ApiKey"];
+        if (!string.IsNullOrWhiteSpace(adminKey))
+            list.Add(new ConfiguredApiPrincipal(adminKey, "admin-api-key", BoxPhoneRoles.Admin, ["*"]));
+
+        string? operatorKey = config["Auth:OperatorApiKey"];
+        if (!string.IsNullOrWhiteSpace(operatorKey))
+        {
+            string[] opSerials = ParseSerialList(config["Auth:OperatorAllowedSerials"], config.GetSection("Auth:OperatorAllowedSerials"));
+            list.Add(new ConfiguredApiPrincipal(operatorKey, "operator-api-key", BoxPhoneRoles.Operator, opSerials));
+        }
+
+        foreach (var section in config.GetSection("Auth:Operators").GetChildren())
+        {
+            string? k = section["ApiKey"];
+            if (string.IsNullOrWhiteSpace(k)) continue;
+            string name = string.IsNullOrWhiteSpace(section["Name"]) ? $"operator-{section.Key}" : section["Name"]!.Trim();
+            string[] serials = ParseSerialList(section["AllowedSerials"], section.GetSection("AllowedSerials"));
+            list.Add(new ConfiguredApiPrincipal(k, name, BoxPhoneRoles.Operator, serials));
+        }
+
+        return list;
+    }
+
+    private static string[] ParseSerialList(string? csv, IConfigurationSection section)
+    {
+        var list = new List<string>();
+        if (!string.IsNullOrWhiteSpace(csv))
+            list.AddRange(csv.Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        foreach (var child in section.GetChildren())
+        {
+            if (!string.IsNullOrWhiteSpace(child.Value))
+                list.Add(child.Value.Trim());
+        }
+        return list.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
     // -------------------------------------------------------------------------

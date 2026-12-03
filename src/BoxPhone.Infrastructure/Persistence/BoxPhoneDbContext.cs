@@ -67,11 +67,14 @@ public sealed class BoxPhoneDbContext : DbContext
     public DbSet<IpHistoryEntity>          IpHistory         => Set<IpHistoryEntity>();
     public DbSet<WorkflowDefinitionEntity> Workflows         => Set<WorkflowDefinitionEntity>();
     public DbSet<ShareLinkEntity>          ShareLinks        => Set<ShareLinkEntity>();
-    public DbSet<ShopeeAccountEntity>           ShopeeAccounts           => Set<ShopeeAccountEntity>();
-    public DbSet<ShopeeOrderEntity>             ShopeeOrders             => Set<ShopeeOrderEntity>();
-    public DbSet<T3ReconcileTokenEntity>        T3ReconcileTokens        => Set<T3ReconcileTokenEntity>();
-    public DbSet<ApprovedProfileTemplateEntity> ApprovedProfileTemplates => Set<ApprovedProfileTemplateEntity>();
-    public DbSet<SessionResetAuditEntity>       SessionResetAudits       => Set<SessionResetAuditEntity>();
+    public DbSet<ShopeeAccountEntity>                  ShopeeAccounts                  => Set<ShopeeAccountEntity>();
+    public DbSet<ShopeeAccountAssignmentHistoryEntity> ShopeeAccountAssignmentHistory  => Set<ShopeeAccountAssignmentHistoryEntity>();
+    public DbSet<ShopeeOrderEntity>                    ShopeeOrders                    => Set<ShopeeOrderEntity>();
+    public DbSet<T3ReconcileTokenEntity>               T3ReconcileTokens               => Set<T3ReconcileTokenEntity>();
+    public DbSet<T3DeliveryHistoryEntity>              T3DeliveryHistories             => Set<T3DeliveryHistoryEntity>();
+    public DbSet<T3ReconcileFeedbackEntity>            T3ReconcileFeedbacks            => Set<T3ReconcileFeedbackEntity>();
+    public DbSet<ApprovedProfileTemplateEntity>        ApprovedProfileTemplates        => Set<ApprovedProfileTemplateEntity>();
+    public DbSet<SessionResetAuditEntity>              SessionResetAudits              => Set<SessionResetAuditEntity>();
 
     protected override void OnModelCreating(ModelBuilder mb)
     {
@@ -110,8 +113,21 @@ public sealed class BoxPhoneDbContext : DbContext
             e.HasKey(a => a.Id);
             e.Property(a => a.Id).HasMaxLength(64);
             e.Property(a => a.Username).HasMaxLength(128);
+            e.Property(a => a.CustomerName).HasMaxLength(128);
             e.Property(a => a.AssignedDeviceSerial).HasMaxLength(64);
             e.HasIndex(a => a.AssignedDeviceSerial);
+        });
+
+        mb.Entity<ShopeeAccountAssignmentHistoryEntity>(e =>
+        {
+            e.HasKey(h => h.Id);
+            e.Property(h => h.DeviceSerial).HasMaxLength(64);
+            e.Property(h => h.Username).HasMaxLength(128);
+            e.Property(h => h.CustomerName).HasMaxLength(128);
+            e.Property(h => h.Action).HasMaxLength(32);
+            e.Property(h => h.ActorName).HasMaxLength(128);
+            e.HasIndex(h => new { h.DeviceSerial, h.AssignedUtc });
+            e.HasIndex(h => new { h.Username, h.AssignedUtc });
         });
 
         mb.Entity<ShopeeOrderEntity>(e =>
@@ -122,9 +138,39 @@ public sealed class BoxPhoneDbContext : DbContext
             e.Property(o => o.CarrierCode).HasMaxLength(16);
             e.Property(o => o.DeviceSerial).HasMaxLength(64);
             e.Property(o => o.AccountUsername).HasMaxLength(128);
+            e.Property(o => o.CustomerName).HasMaxLength(128);
             e.Property(o => o.ExitProxyIp).HasMaxLength(64);
             e.Property(o => o.OrderDateKey).HasMaxLength(16);
+            e.Property(o => o.T3InternalState).HasMaxLength(32);
+            e.Property(o => o.T3DeliveryState).HasMaxLength(32);
+            e.Property(o => o.T3AcknowledgmentState).HasMaxLength(32);
+            e.Property(o => o.LastT3DeliveryId).HasMaxLength(64);
             e.HasIndex(o => new { o.OrderDateKey, o.Status, o.DeviceSerial });
+            e.HasIndex(o => new { o.OrderDateKey, o.AccountUsername, o.DeviceSerial });
+        });
+
+        mb.Entity<T3DeliveryHistoryEntity>(e =>
+        {
+            e.HasKey(h => h.DeliveryId);
+            e.Property(h => h.DeliveryId).HasMaxLength(64);
+            e.Property(h => h.OrderDateKey).HasMaxLength(16);
+            e.Property(h => h.DeliveryStatus).HasMaxLength(32);
+            e.Property(h => h.InternalReconciliationState).HasMaxLength(32);
+            e.Property(h => h.TriggeredBy).HasMaxLength(128);
+            e.HasIndex(h => new { h.OrderDateKey, h.CreatedUtc });
+        });
+
+        mb.Entity<T3ReconcileFeedbackEntity>(e =>
+        {
+            e.HasKey(f => f.Id);
+            e.Property(f => f.OrderSn).HasMaxLength(32);
+            e.Property(f => f.OrderDateKey).HasMaxLength(16);
+            e.Property(f => f.PartnerTokenId).HasMaxLength(32);
+            e.Property(f => f.PartnerName).HasMaxLength(128);
+            e.Property(f => f.Decision).HasMaxLength(32);
+            e.Property(f => f.IdempotencyKey).HasMaxLength(128);
+            e.HasIndex(f => new { f.OrderSn, f.CreatedUtc });
+            e.HasIndex(f => new { f.OrderSn, f.IdempotencyKey }).IsUnique();
         });
 
         mb.Entity<T3ReconcileTokenEntity>(e =>

@@ -23,6 +23,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using BoxPhone.Infrastructure.Persistence;
 using BoxPhone.Infrastructure.Persistence.Entities;
+using BoxPhone.Server.Auth;
 using BoxPhone.Server.Services;
 using BoxPhone.Android.Commands;
 
@@ -42,7 +43,7 @@ public static class ShareEndpoints
         // =====================================================================
         // 1. ADMIN MANAGEMENT ENDPOINTS (Ports 5215 / 5000 ONLY)
         // =====================================================================
-        var grp = app.MapGroup("/api/shares").RequireAuthorization();
+        var grp = app.MapGroup("/api/shares").RequireAuthorization(BoxPhonePolicies.AdminOnly);
 
         grp.MapGet("/", async (
             BoxPhoneDbContext db,
@@ -76,6 +77,7 @@ public static class ShareEndpoints
         });
 
         grp.MapPost("/", async (
+            HttpContext ctx,
             [FromBody] CreateShareRequest req,
             BoxPhoneDbContext db,
             PublicShareTunnelService tunnel,
@@ -102,7 +104,7 @@ public static class ShareEndpoints
             {
                 Id                = id,
                 SecretKey         = ProxySecretProtector.Protect(secret) ?? string.Empty,
-                SecretKeyHash     = HashToken(secret),
+                SecretKeyHash     = ProxySecretProtector.ComputeSha256Hex(secret),
                 CustomerName      = name,
                 AllowedSerialsCsv = string.Join(',', serials),
                 AllowControl      = req.AllowControl,
@@ -116,7 +118,44 @@ public static class ShareEndpoints
 
             var now = DateTimeOffset.UtcNow;
             tunnel.SyncSharePermission(entity.Id, true, false, entity.AllowControl, entity.ExpiresUtc);
-            return Results.Ok(ToDto(entity, now, tunnel));
+            ctx.Response.Headers.CacheControl = "no-store";
+            return Results.Ok(ToDto(entity, now, tunnel, secret));
+        });
+
+        grp.MapGet("/{id}/secret", async (
+            HttpContext ctx,
+            string id,
+            BoxPhoneDbContext db,
+            CancellationToken ct) =>
+        {
+            var entity = await db.ShareLinks.AsNoTracking().FirstOrDefaultAsync(s => s.Id == id, ct);
+            if (entity is null) return Results.NotFound();
+            string plaintext = ProxySecretProtector.Unprotect(entity.SecretKey);
+            if (string.IsNullOrEmpty(plaintext))
+                return Results.Problem("Share secret could not be unprotected.", statusCode: 500);
+            ctx.Response.Headers.CacheControl = "no-store";
+            return Results.Ok(new { id = entity.Id, secretKey = plaintext });
+        });
+
+        grp.MapPost("/{id}/rotate-secret", async (
+            HttpContext ctx,
+            string id,
+            BoxPhoneDbContext db,
+            PublicShareTunnelService tunnel,
+            CancellationToken ct) =>
+        {
+            var entity = await db.ShareLinks.FindAsync([id], ct);
+            if (entity is null) return Results.NotFound();
+            string secret = GenerateToken(18);
+            entity.SecretKey     = ProxySecretProtector.Protect(secret) ?? string.Empty;
+            entity.SecretKeyHash = ProxySecretProtector.ComputeSha256Hex(secret);
+            await db.SaveChangesAsync(ct);
+
+            var now = DateTimeOffset.UtcNow;
+            bool isExpired = entity.ExpiresUtc.HasValue && entity.ExpiresUtc.Value <= now;
+            tunnel.SyncSharePermission(entity.Id, entity.IsActive, isExpired, entity.AllowControl, entity.ExpiresUtc);
+            ctx.Response.Headers.CacheControl = "no-store";
+            return Results.Ok(ToDto(entity, now, tunnel, secret));
         });
 
         grp.MapPut("/{id}", async (
@@ -166,11 +205,15 @@ public static class ShareEndpoints
         });
 
         grp.MapDelete("/{id}", async (
+            HttpContext ctx,
             string id,
             BoxPhoneDbContext db,
             PublicShareTunnelService tunnel,
             CancellationToken ct) =>
         {
+            if (!DestructiveActionGuard.IsConfirmed(ctx))
+                return DestructiveActionGuard.ConfirmationRequired($"Thu hồi vĩnh viễn liên kết chia sẻ {id}");
+
             var entity = await db.ShareLinks.FindAsync([id], ct);
             if (entity is null) return Results.NotFound();
             db.ShareLinks.Remove(entity);
@@ -236,6 +279,8 @@ public static class ShareEndpoints
                 ctx.Response.StatusCode = 429;
                 return Results.StatusCode(429);
             }
+            if (!DeviceAccessAuthorizer.CanCustomerAccessShare(ctx.User, id))
+                return Results.StatusCode(403);
 
             var (ok, err, share, serials) = await ValidateCustomerAccessAsync(db, id, k, ct);
             if (!ok || share is null)
@@ -301,6 +346,11 @@ public static class ShareEndpoints
                 ctx.Response.StatusCode = 400;
                 return;
             }
+            if (!DeviceAccessAuthorizer.CanCustomerAccessShare(ctx.User, id, serial))
+            {
+                ctx.Response.StatusCode = 403;
+                return;
+            }
 
             var (ok, _, share, serials) = await ValidateCustomerAccessAsync(db, id, k, ct);
             if (!ok || share is null || !serials.Contains(serial, StringComparer.OrdinalIgnoreCase))
@@ -340,6 +390,8 @@ public static class ShareEndpoints
                 return Results.StatusCode(429);
             if (!SecurityValidation.IsValidDeviceSerial(serial))
                 return Results.BadRequest(new { error = "Serial thiết bị không hợp lệ." });
+            if (!DeviceAccessAuthorizer.CanCustomerAccessShare(ctx.User, id, serial))
+                return Results.StatusCode(403);
 
             var (ok, _, _, serials) = await ValidateCustomerAccessAsync(db, id, k, ct);
             if (!ok || !serials.Contains(serial, StringComparer.OrdinalIgnoreCase))
@@ -401,8 +453,12 @@ public static class ShareEndpoints
                 ctx.Response.StatusCode = 429;
                 return Results.StatusCode(429);
             }
+            if (!DeviceAccessAuthorizer.CanCustomerAccessShare(ctx.User, id))
+                return Results.StatusCode(403);
             if (!SecurityValidation.IsValidDeviceSerial(serial))
                 return Results.BadRequest(new { error = "Serial thiết bị không hợp lệ." });
+            if (!DeviceAccessAuthorizer.CanCustomerAccessShare(ctx.User, id, serial))
+                return Results.StatusCode(403);
 
             var (ok, err, share, serials) = await ValidateCustomerAccessAsync(db, id, k, ct);
             if (!ok || share is null || !serials.Contains(serial, StringComparer.OrdinalIgnoreCase))
@@ -540,6 +596,8 @@ public static class ShareEndpoints
                 return Results.StatusCode(429);
             if (!SecurityValidation.IsValidDeviceSerial(serial))
                 return Results.BadRequest(new { error = "Serial thiết bị không hợp lệ." });
+            if (!DeviceAccessAuthorizer.CanCustomerAccessShare(ctx.User, id, serial))
+                return Results.StatusCode(403);
 
             var (ok, err, _, serials) = await ValidateCustomerAccessAsync(db, id, k, ct);
             if (!ok || !serials.Contains(serial, StringComparer.OrdinalIgnoreCase))
@@ -574,8 +632,8 @@ public static class ShareEndpoints
             return (false, "Thiếu mã truy cập phòng xem.", null, []);
 
         var share = await db.ShareLinks.AsNoTracking().FirstOrDefaultAsync(s => s.Id == id, ct);
-        // If SecretKeyHash is populated, validate against hash; otherwise fall back to plaintext comparison
-        string providedHash = HashToken(secretKey.Trim());
+        // If SecretKeyHash is populated, validate against hash; otherwise fall back to unprotected comparison
+        string providedHash = ProxySecretProtector.ComputeSha256Hex(secretKey.Trim());
         bool keyMatch = share is not null
             && (!string.IsNullOrEmpty(share.SecretKeyHash)
                 ? FixedEquals(share.SecretKeyHash, providedHash)
@@ -602,7 +660,11 @@ public static class ShareEndpoints
         return CryptographicOperations.FixedTimeEquals(ha, hb);
     }
 
-    private static object ToDto(ShareLinkEntity r, DateTimeOffset now, PublicShareTunnelService tunnel)
+    private static object ToDto(
+        ShareLinkEntity r,
+        DateTimeOffset now,
+        PublicShareTunnelService tunnel,
+        string? plaintextSecret = null)
     {
         string[] serials = r.AllowedSerialsCsv
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -610,7 +672,8 @@ public static class ShareEndpoints
         return new
         {
             r.Id,
-            SecretKey = ProxySecretProtector.Unprotect(r.SecretKey) ?? string.Empty,
+            SecretKey = plaintextSecret,
+            hasSecret = !string.IsNullOrEmpty(r.SecretKey),
             r.CustomerName,
             serials,
             r.AllowControl,
@@ -637,12 +700,6 @@ public static class ShareEndpoints
         for (int i = 0; i < length; i++)
             chars[i] = Alphabet[buf[i] % Alphabet.Length];
         return new string(chars);
-    }
-
-    private static string HashToken(string token)
-    {
-        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(token));
-        return Convert.ToHexStringLower(hash);
     }
 
     private static string ReadViewerBaseUrl(string rootPath)

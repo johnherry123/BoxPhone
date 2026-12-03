@@ -113,6 +113,7 @@ public sealed class DatabaseMaintenanceService
             return new DatabaseBackupResult(false, destPath, 0, $"Backup failed integrity verification: {integrity}");
         }
 
+        SecureFilePermissions.RestrictToCurrentUserAndSystem(destPath, _log);
         long size = new FileInfo(destPath).Length;
         _log.LogInformation("[DB] Created verified SQLite backup at {Path} ({Bytes} bytes).", destPath, size);
         return new DatabaseBackupResult(true, destPath, size, "Backup created and verified cleanly.");
@@ -158,6 +159,8 @@ public sealed class DatabaseMaintenanceService
             string postCheck = await ScalarStringAsync(chkConn, "PRAGMA integrity_check;", ct);
             if (!string.Equals(postCheck.Trim(), "ok", StringComparison.OrdinalIgnoreCase))
                 return (false, $"Post-restore integrity_check failed: {postCheck}");
+
+        SecureFilePermissions.RestrictDatabaseFiles(fullTarget, _log);
         }
 
         _log.LogWarning("[DB] Database restored cleanly from verified backup {Backup}.", fullBackup);

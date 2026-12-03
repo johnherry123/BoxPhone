@@ -554,7 +554,7 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
         }
     }
 
-    private static byte[] LoadScrcpyServerJar(IConfiguration config, ILogger log)
+    public static string? FindScrcpyServerPath(IConfiguration config)
     {
         var candidates = new List<string>();
 
@@ -590,14 +590,17 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
             catch { }
         }
 
-        foreach (string path in candidates)
+        return candidates.FirstOrDefault(File.Exists);
+    }
+
+    private static byte[] LoadScrcpyServerJar(IConfiguration config, ILogger log)
+    {
+        string? path = FindScrcpyServerPath(config);
+        if (path is not null && File.Exists(path))
         {
-            if (File.Exists(path))
-            {
-                byte[] bytes = File.ReadAllBytes(path);
-                log.LogInformation("Loaded scrcpy-server binary ({Bytes} bytes) from {Path}", bytes.Length, path);
-                return bytes;
-            }
+            byte[] bytes = File.ReadAllBytes(path);
+            log.LogInformation("Loaded scrcpy-server binary ({Bytes} bytes) from {Path}", bytes.Length, path);
+            return bytes;
         }
 
         throw new FileNotFoundException(

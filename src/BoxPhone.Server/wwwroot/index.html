@@ -556,14 +556,20 @@
               <select id="orders-serial-filter" class="select-clean">
                 <option value="">Tất cả thiết bị</option>
               </select>
+              <input id="orders-account-filter" type="text" class="select-clean" placeholder="Lọc tài khoản…" style="max-width:140px" />
+              <input id="orders-search-filter" type="search" class="select-clean" placeholder="Tìm mã đơn / MVĐ…" style="max-width:165px" />
               <select id="orders-status-filter" class="select-clean">
                 <option value="">Tất cả trạng thái</option>
                 <option value="InTransit">Đang vận chuyển</option>
                 <option value="ConfirmedCompleted">Hoàn thành</option>
                 <option value="CancelledOrFailed">Đã hủy / Thất bại</option>
               </select>
+              <select id="orders-export-scope" class="select-clean" title="Phạm vi xuất Excel">
+                <option value="filtered">Excel theo bộ lọc</option>
+                <option value="daily">Excel toàn ngày</option>
+              </select>
               <button type="button" class="btn-outline btn-sm" id="btn-orders-refresh-tracking">↻ Quét Vận Đơn</button>
-              <button type="button" class="btn-outline btn-sm" id="btn-orders-export-excel">📥 Xuất Excel Ngày</button>
+              <button type="button" class="btn-outline btn-sm" id="btn-orders-export-excel">📥 Xuất Excel</button>
               <button type="button" class="btn-outline btn-sm" id="btn-orders-create-t3-link">🔗 Tạo Link Đối Soát T3</button>
               <button type="button" class="btn-primary btn-sm" id="btn-orders-send-t3">🚀 Gửi Đối Soát Sang T3</button>
             </div>
@@ -584,6 +590,13 @@
               </thead>
               <tbody id="orders-table-tbody"></tbody>
             </table>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-top:1px solid var(--border);font-size:12.5px">
+            <span id="orders-page-info" style="color:var(--text-sec)">Trang 1/1 · 0 đơn</span>
+            <div class="row-gap">
+              <button type="button" class="btn-outline btn-xs" id="btn-orders-prev-page" disabled>← Trang trước</button>
+              <button type="button" class="btn-outline btn-xs" id="btn-orders-next-page" disabled>Trang sau →</button>
+            </div>
           </div>
         </div>
       </section>
@@ -1154,10 +1167,6 @@
         <label class="share-check-row" style="margin-top:8px">
           <input type="checkbox" id="tpl-force-reinstall-cb" />
           <span>Gỡ hẳn &amp; cài mới lại APK mỗi phiên (Bỏ chọn = <strong>Làm sạch nhanh 5s, giữ APK gốc</strong>)</span>
-        </label>
-        <label class="share-check-row" style="margin-top:6px">
-          <input type="checkbox" id="tpl-rotate-ids-cb" checked />
-          <span>Xoay mới SSAID &amp; GAID qua Root (giữ nguyên vân tay phần cứng gốc)</span>
         </label>
         <label class="share-check-row" style="margin-top:6px">
           <input type="checkbox" id="tpl-auto-reset-cb" />

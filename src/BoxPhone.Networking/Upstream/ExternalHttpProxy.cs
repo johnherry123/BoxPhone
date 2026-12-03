@@ -8,6 +8,7 @@ public sealed class ExternalHttpProxy : IUpstreamProxy, IAsyncDisposable
 {
     private static readonly SocketsHttpHandler SharedRotationHandler = new()
     {
+        UseProxy                 = false,
         PooledConnectionLifetime = TimeSpan.FromMinutes(5),
         MaxConnectionsPerServer  = 64
     };

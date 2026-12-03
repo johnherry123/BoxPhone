@@ -44,7 +44,7 @@ public sealed class YoloOnnxVisionEngine : IVisionEngine
     private bool                           _stubMode;
     private int                            _disposed;
 
-    public bool IsStubMode => _stubMode;
+    public bool IsStubMode => _stubMode || _session is null || !File.Exists(_modelPath);
 
     // YOLO input size
     private const int   InputW          = 640;

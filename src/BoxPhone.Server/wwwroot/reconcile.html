@@ -344,11 +344,14 @@
       }
       inflightFeedback.add(lockKey);
       if (btnEl) btnEl.disabled = true;
+      const idempotencyKey = (window.crypto && typeof window.crypto.randomUUID === 'function')
+        ? window.crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
       try {
         const res = await fetch(`/api/t3/reconcile/${encodeURIComponent(orderSn)}/feedback?token=${encodeURIComponent(compositeToken)}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ decision, note })
+          body: JSON.stringify({ decision, note, idempotencyKey })
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         await loadReconcile();

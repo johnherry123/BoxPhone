@@ -172,6 +172,14 @@ public sealed partial class DeviceSessionResetOrchestrator
 
         serial = serial.Trim();
         request ??= new SessionResetRequest();
+        if (!SessionResetPurpose.TryNormalize(request.ResetPurpose, out string normalizedPurpose))
+        {
+            throw new ArgumentException(
+                $"ResetPurpose '{request.ResetPurpose}' is unsupported. Allowed purposes: Maintenance, PrivacyWipe, AuthorizedHandover.",
+                nameof(request));
+        }
+        if (!string.Equals(request.ResetPurpose, normalizedPurpose, StringComparison.Ordinal))
+            request = request with { ResetPurpose = normalizedPurpose };
 
         // Preempt any in-flight manual IP rotation on this device, then acquire the shared per-device
         // gate BEFORE marking SessionReset active so canceled waiters never leave the flag stuck.
@@ -543,24 +551,9 @@ public sealed partial class DeviceSessionResetOrchestrator
 
             if (template.RotateSsaidAndGaid)
             {
-                string newSsaid = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8));
-                string newGaid  = Guid.NewGuid().ToString("D");
-                string rotateIdsCmd = BuildDeepIdentityResetScript(targetPackages, newSsaid, newGaid);
-                string rotateOut = await _hw.ExecuteShellAsync(serial, rotateIdsCmd, ct);
-
-                if (rotateOut.Contains("BP_ID_NO_ROOT", StringComparison.Ordinal))
-                {
-                    if (_netCoordinator.RequireZeroTunStealth || !_netCoordinator.AllowUnrootedVpnFallback)
-                    {
-                        throw new InvalidOperationException(
-                            "Thiết bị chưa có quyền Root (su) — không thể xoay boot_id & settings_ssaid.xml, từ chối hoàn tất Reset để tránh Shopee đánh dấu bot/F00!");
-                    }
-                    _log.LogWarning("[{S}] Thiết bị chưa có Root — boot_id & settings_ssaid.xml không thể xoay.", serial);
-                }
-                else if (rotateOut.Contains("BP_SSAID_ABX_TOOL_MISSING", StringComparison.Ordinal))
-                {
-                    _log.LogWarning("[{S}] settings_ssaid.xml ở định dạng ABX nhưng hệ điều hành thiếu abx2xml/xml2abx — SSAID chưa được xoay!", serial);
-                }
+                EnsureKillSwitchRemainsLocked(serial, 3);
+                throw new InvalidOperationException(
+                    "Chính sách tuân thủ nền tảng (BP-015) từ chối xoay định danh hệ thống / Root (RotateSsaidAndGaid) trên thiết bị — chỉ cho phép bảo trì, xóa phiên riêng tư hoặc bàn giao hợp lệ.");
             }
 
             if (!_netCoordinator.AllowUnrootedVpnFallback)
@@ -586,9 +579,9 @@ public sealed partial class DeviceSessionResetOrchestrator
 
             EnsureKillSwitchRemainsLocked(serial, 3);
             RecordStepInvariant(serial, 3);
-            string step3Summary = packagesFastWiped.Count > 0 && packagesNeedingApkInstall.Count == 0
+                string step3Summary = packagesFastWiped.Count > 0 && packagesNeedingApkInstall.Count == 0
                 ? $"Bước 3/6: Đã xóa sạch dữ liệu phiên cũ & Keystore ({string.Join(", ", packagesFastWiped)}), giữ nguyên APK gốc và đồng bộ {safeTz}."
-                : $"Bước 3/6: Đã gỡ sạch dữ liệu cũ, xoay SSAID/GAID, khóa Wi-Fi/4G/GPS và đồng bộ múi giờ {safeTz}.";
+                : $"Bước 3/6: Đã bảo trì dữ liệu ứng dụng, khóa Wi-Fi/4G/GPS và đồng bộ múi giờ {safeTz}.";
             await PublishProgressAsync(
                 serial, 3,
                 packagesFastWiped.Count > 0 && packagesNeedingApkInstall.Count == 0
@@ -853,30 +846,73 @@ public sealed partial class DeviceSessionResetOrchestrator
                     }
                 }
 
+                var openHistories = await db.ShopeeAccountAssignmentHistory
+                    .Where(h => h.DeviceSerial == serial && h.UnassignedUtc == null)
+                    .ToListAsync(ct);
+
                 if (!string.IsNullOrWhiteSpace(request.NextShopeeUsername))
                 {
                     string nextUser = request.NextShopeeUsername.Trim();
+                    string nextCust = (request.CustomerName ?? string.Empty).Trim();
                     var acc = await db.ShopeeAccounts.FirstOrDefaultAsync(a => a.AssignedDeviceSerial == serial, ct);
+                    bool changed = acc is null || !string.Equals(acc.Username, nextUser, StringComparison.Ordinal);
+
+                    if (changed)
+                    {
+                        foreach (var h in openHistories)
+                            h.UnassignedUtc = completedUtc;
+
+                        db.ShopeeAccountAssignmentHistory.Add(new ShopeeAccountAssignmentHistoryEntity
+                        {
+                            DeviceSerial = serial,
+                            Username     = nextUser,
+                            CustomerName = string.IsNullOrEmpty(nextCust) ? (acc?.CustomerName ?? string.Empty) : nextCust,
+                            Action       = acc is null ? "Assigned" : "Reassigned",
+                            ActorName    = request.TriggerSource ?? "SessionReset",
+                            AssignedUtc  = completedUtc
+                        });
+                    }
+
                     if (acc is null)
                     {
                         db.ShopeeAccounts.Add(new ShopeeAccountEntity
                         {
                             AssignedDeviceSerial = serial,
                             Username             = nextUser,
+                            CustomerName         = nextCust,
+                            AssignedUtc          = completedUtc,
                             UpdatedUtc           = completedUtc
                         });
                     }
                     else
                     {
-                        acc.Username   = nextUser;
-                        acc.UpdatedUtc = completedUtc;
+                        acc.Username     = nextUser;
+                        if (!string.IsNullOrEmpty(nextCust)) acc.CustomerName = nextCust;
+                        if (changed) acc.AssignedUtc = completedUtc;
+                        acc.UpdatedUtc   = completedUtc;
                     }
                 }
                 else if (request.ClearPreviousAccount)
                 {
                     var oldAcc = await db.ShopeeAccounts.FirstOrDefaultAsync(a => a.AssignedDeviceSerial == serial, ct);
                     if (oldAcc is not null)
+                    {
+                        foreach (var h in openHistories)
+                            h.UnassignedUtc = completedUtc;
+
+                        db.ShopeeAccountAssignmentHistory.Add(new ShopeeAccountAssignmentHistoryEntity
+                        {
+                            DeviceSerial  = serial,
+                            Username      = oldAcc.Username,
+                            CustomerName  = oldAcc.CustomerName,
+                            Action        = "SessionReset",
+                            ActorName     = request.TriggerSource ?? "SessionReset",
+                            AssignedUtc   = oldAcc.AssignedUtc ?? oldAcc.UpdatedUtc,
+                            UnassignedUtc = completedUtc
+                        });
+
                         db.ShopeeAccounts.Remove(oldAcc);
+                    }
                 }
 
                 db.IpHistory.Add(new IpHistoryEntity

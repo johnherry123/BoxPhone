@@ -114,8 +114,9 @@ public static partial class ShopeeStatusMapper
 
         if (statusChanged && order.SyncedToT3)
         {
-            // Mark dirty so updated final status can be included in next T3 sync
-            order.SyncedToT3 = false;
+            // Mark delivery pending so updated final status can be included in next T3 delivery while keeping audit history.
+            order.SyncedToT3      = false;
+            order.T3DeliveryState = T3Statuses.Pending;
         }
 
         return true;

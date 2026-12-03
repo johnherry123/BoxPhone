@@ -3,6 +3,7 @@
 // ===========================================================================
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
+using BoxPhone.Server.Auth;
 
 namespace BoxPhone.Server.Hubs;
 
@@ -11,7 +12,7 @@ namespace BoxPhone.Server.Hubs;
 /// Client gọi methods → Server xử lý.
 /// Server push → Client nhận qua On(methodName).
 /// </summary>
-[Authorize]
+[Authorize(Policy = BoxPhonePolicies.OperatorOrAdmin)]
 public sealed class DeviceHub : Hub
 {
     private readonly DeviceActorSupervisor      _supervisor;
@@ -49,6 +50,8 @@ public sealed class DeviceHub : Hub
     {
         if (!SecurityValidation.IsValidDeviceSerial(serial) || !float.IsFinite(normX) || !float.IsFinite(normY))
             return;
+        if (Context is not null && !DeviceAccessAuthorizer.CanAccessDevice(Context.User, serial))
+            throw new HubException("Forbidden: device outside operator scope.");
         if (_leases is not null && !_leases.CanControl(serial, ResolveClientId()))
             return;
 
@@ -69,6 +72,8 @@ public sealed class DeviceHub : Hub
     {
         if (!SecurityValidation.IsValidDeviceSerial(serial) || keyCode is <= 0 or > 350)
             return;
+        if (Context is not null && !DeviceAccessAuthorizer.CanAccessDevice(Context.User, serial))
+            throw new HubException("Forbidden: device outside operator scope.");
         if (_leases is not null && !_leases.CanControl(serial, ResolveClientId()))
             return;
 
@@ -82,6 +87,8 @@ public sealed class DeviceHub : Hub
     {
         if (!SecurityValidation.IsValidDeviceSerial(serial))
             throw new HubException("Serial thiết bị không hợp lệ.");
+        if (Context is not null && !DeviceAccessAuthorizer.CanAccessDevice(Context.User, serial))
+            throw new HubException("Forbidden: device outside operator scope.");
         if (_authSessions?.IsAutomationBlocked(serial) == true)
             throw new HubException("Thiết bị đang khóa tự động hóa do phiên OTP hoặc lỗi F00/F01/CAPTCHA cần xử lý thủ công.");
         if (_leases is not null && !_leases.CanControl(serial, ResolveClientId()))
@@ -98,6 +105,8 @@ public sealed class DeviceHub : Hub
     {
         if (!SecurityValidation.IsValidDeviceSerial(serial))
             throw new HubException("Serial thiết bị không hợp lệ.");
+        if (Context is not null && !DeviceAccessAuthorizer.CanAccessDevice(Context.User, serial))
+            throw new HubException("Forbidden: device outside operator scope.");
         await _supervisor.SendAsync(serial, new ActorMessage.StopWorkflow());
     }
 
@@ -106,6 +115,8 @@ public sealed class DeviceHub : Hub
     {
         if (!SecurityValidation.IsValidDeviceSerial(serial))
             throw new HubException("Serial thiết bị không hợp lệ.");
+        if (Context is not null && !DeviceAccessAuthorizer.CanAccessDevice(Context.User, serial))
+            throw new HubException("Forbidden: device outside operator scope.");
         if (_authSessions?.IsAuthSessionActive(serial) == true)
             throw new HubException("Thiết bị đang trong phiên đăng nhập OTP/xác minh — tạm khóa xoay IP.");
         await _supervisor.SendAsync(serial, new ActorMessage.TriggerIpRotation());
@@ -116,12 +127,19 @@ public sealed class DeviceHub : Hub
     {
         if (!SecurityValidation.IsValidDeviceSerial(serial))
             throw new HubException("Serial thiết bị không hợp lệ.");
+        if (Context is not null && !DeviceAccessAuthorizer.CanAccessDevice(Context.User, serial))
+            throw new HubException("Forbidden: device outside operator scope.");
         await _supervisor.SendAsync(serial, new ActorMessage.ResetCircuitBreaker());
     }
 
-    /// <summary>Lấy snapshot tất cả thiết bị.</summary>
+    /// <summary>Lấy snapshot tất cả thiết bị (lọc theo quyền thiết bị).</summary>
     public Task<IReadOnlyList<DeviceActorSnapshot>> GetAllSnapshots()
-        => Task.FromResult(_supervisor.GetAllSnapshots());
+    {
+        IReadOnlyList<DeviceActorSnapshot> filtered = DeviceAccessAuthorizer
+            .FilterByScope(Context.User, _supervisor.GetAllSnapshots(), s => s.Serial)
+            .ToList();
+        return Task.FromResult(filtered);
+    }
 
     // ---- Server → Client push (gọi từ AlertDispatcher) ------------------
 

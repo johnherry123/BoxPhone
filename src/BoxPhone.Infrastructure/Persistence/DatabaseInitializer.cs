@@ -1,8 +1,10 @@
 // ===========================================================================
 // BoxPhone.Server - Database creation + non-destructive migrations + seed
 // ===========================================================================
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using BoxPhone.Infrastructure.Persistence.Entities;
 
 namespace BoxPhone.Infrastructure.Persistence;
@@ -18,12 +20,21 @@ public static class DatabaseInitializer
         string[] ddlStatements =
         [
             "CREATE TABLE IF NOT EXISTS ShareLinks (Id TEXT NOT NULL PRIMARY KEY, SecretKey TEXT NOT NULL, SecretKeyHash TEXT NOT NULL DEFAULT '', CustomerName TEXT NOT NULL, AllowedSerialsCsv TEXT NOT NULL, AllowControl INTEGER NOT NULL DEFAULT 0, IsActive INTEGER NOT NULL DEFAULT 1, ExpiresUtc TEXT NULL, CreatedUtc TEXT NOT NULL);",
-            "CREATE TABLE IF NOT EXISTS ShopeeAccounts (Id TEXT NOT NULL PRIMARY KEY, Username TEXT NOT NULL, AssignedDeviceSerial TEXT NULL, UpdatedUtc TEXT NOT NULL);",
+            "CREATE TABLE IF NOT EXISTS ShopeeAccounts (Id TEXT NOT NULL PRIMARY KEY, Username TEXT NOT NULL, CustomerName TEXT NOT NULL DEFAULT '', AssignedDeviceSerial TEXT NULL, AssignedUtc TEXT NULL, UpdatedUtc TEXT NOT NULL);",
             "CREATE INDEX IF NOT EXISTS IX_ShopeeAccounts_AssignedDeviceSerial ON ShopeeAccounts (AssignedDeviceSerial);",
-            "CREATE TABLE IF NOT EXISTS ShopeeOrders (OrderSn TEXT NOT NULL PRIMARY KEY, TrackingNumber TEXT NULL, CarrierCode TEXT NOT NULL DEFAULT '', DeviceSerial TEXT NOT NULL DEFAULT '', AccountUsername TEXT NOT NULL DEFAULT '', ExitProxyIp TEXT NOT NULL DEFAULT '', OrderDateKey TEXT NOT NULL, Status INTEGER NOT NULL DEFAULT 0, RawStatusText TEXT NOT NULL DEFAULT '', IsFinalState INTEGER NOT NULL DEFAULT 0, SyncedToT3 INTEGER NOT NULL DEFAULT 0, T3ReconcileStatus TEXT NOT NULL DEFAULT 'Pending', T3ReconcileNote TEXT NOT NULL DEFAULT '', ProofImagePath TEXT NULL, CreatedUtc TEXT NOT NULL, LastCheckedUtc TEXT NOT NULL);",
+            "CREATE TABLE IF NOT EXISTS ShopeeAccountAssignmentHistory (Id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, DeviceSerial TEXT NOT NULL, Username TEXT NOT NULL, CustomerName TEXT NOT NULL DEFAULT '', Action TEXT NOT NULL DEFAULT 'Assigned', ActorName TEXT NULL, AssignedUtc TEXT NOT NULL, UnassignedUtc TEXT NULL);",
+            "CREATE INDEX IF NOT EXISTS IX_ShopeeAccountAssignmentHistory_DeviceSerial_AssignedUtc ON ShopeeAccountAssignmentHistory (DeviceSerial, AssignedUtc);",
+            "CREATE INDEX IF NOT EXISTS IX_ShopeeAccountAssignmentHistory_Username_AssignedUtc ON ShopeeAccountAssignmentHistory (Username, AssignedUtc);",
+            "CREATE TABLE IF NOT EXISTS ShopeeOrders (OrderSn TEXT NOT NULL PRIMARY KEY, TrackingNumber TEXT NULL, CarrierCode TEXT NOT NULL DEFAULT '', DeviceSerial TEXT NOT NULL DEFAULT '', AccountUsername TEXT NOT NULL DEFAULT '', CustomerName TEXT NOT NULL DEFAULT '', ExitProxyIp TEXT NOT NULL DEFAULT '', OrderDateKey TEXT NOT NULL, Status INTEGER NOT NULL DEFAULT 0, RawStatusText TEXT NOT NULL DEFAULT '', IsFinalState INTEGER NOT NULL DEFAULT 0, SyncedToT3 INTEGER NOT NULL DEFAULT 0, T3ReconcileStatus TEXT NOT NULL DEFAULT 'Pending', T3ReconcileNote TEXT NOT NULL DEFAULT '', T3InternalState TEXT NOT NULL DEFAULT 'Pending', T3DeliveryState TEXT NOT NULL DEFAULT 'NotConfigured', T3AcknowledgmentState TEXT NOT NULL DEFAULT 'Pending', LastT3DeliveryId TEXT NULL, LastT3DeliveredUtc TEXT NULL, ProofImagePath TEXT NULL, CreatedUtc TEXT NOT NULL, LastCheckedUtc TEXT NOT NULL);",
             "CREATE INDEX IF NOT EXISTS IX_ShopeeOrders_OrderDateKey_Status_DeviceSerial ON ShopeeOrders (OrderDateKey, Status, DeviceSerial);",
+            "CREATE INDEX IF NOT EXISTS IX_ShopeeOrders_OrderDateKey_AccountUsername_DeviceSerial ON ShopeeOrders (OrderDateKey, AccountUsername, DeviceSerial);",
             "CREATE TABLE IF NOT EXISTS T3ReconcileTokens (Id TEXT NOT NULL PRIMARY KEY, PartnerName TEXT NOT NULL, TokenHash TEXT NOT NULL, DateFilter TEXT NULL, IsActive INTEGER NOT NULL DEFAULT 1, ExpiresUtc TEXT NOT NULL, CreatedUtc TEXT NOT NULL);",
-            "CREATE TABLE IF NOT EXISTS ApprovedProfileTemplates (Id TEXT NOT NULL PRIMARY KEY, Name TEXT NOT NULL, IsApproved INTEGER NOT NULL DEFAULT 0, TargetPackagesCsv TEXT NOT NULL DEFAULT 'com.shopee.vn', Locale TEXT NOT NULL DEFAULT 'vi-VN', DefaultTimezone TEXT NOT NULL DEFAULT 'Asia/Ho_Chi_Minh', RotateSsaidAndGaid INTEGER NOT NULL DEFAULT 1, ClearWebViewAndClipboard INTEGER NOT NULL DEFAULT 1, ForceReinstallApks INTEGER NOT NULL DEFAULT 1, AutoResetAfterOrderCaptured INTEGER NOT NULL DEFAULT 0, ApprovedBy TEXT NULL, ApprovedUtc TEXT NULL, CreatedUtc TEXT NOT NULL);",
+            "CREATE TABLE IF NOT EXISTS T3DeliveryHistories (DeliveryId TEXT NOT NULL PRIMARY KEY, OrderDateKey TEXT NOT NULL, OrderCount INTEGER NOT NULL DEFAULT 0, DeliveryStatus TEXT NOT NULL DEFAULT 'NotConfigured', InternalReconciliationState TEXT NOT NULL DEFAULT 'Pending', TelegramConfigured INTEGER NOT NULL DEFAULT 0, TelegramSent INTEGER NOT NULL DEFAULT 0, WebhookConfigured INTEGER NOT NULL DEFAULT 0, WebhookSent INTEGER NOT NULL DEFAULT 0, WebhookHttpStatus INTEGER NULL, SignatureSha256 TEXT NOT NULL DEFAULT '', TriggeredBy TEXT NOT NULL DEFAULT 'Admin', SummaryMessage TEXT NOT NULL DEFAULT '', ErrorsCsv TEXT NOT NULL DEFAULT '', CreatedUtc TEXT NOT NULL);",
+            "CREATE INDEX IF NOT EXISTS IX_T3DeliveryHistories_OrderDateKey_CreatedUtc ON T3DeliveryHistories (OrderDateKey, CreatedUtc);",
+            "CREATE TABLE IF NOT EXISTS T3ReconcileFeedbacks (Id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, OrderSn TEXT NOT NULL, OrderDateKey TEXT NOT NULL, PartnerTokenId TEXT NOT NULL, PartnerName TEXT NOT NULL, Decision TEXT NOT NULL, Note TEXT NOT NULL DEFAULT '', IdempotencyKey TEXT NULL, CreatedUtc TEXT NOT NULL);",
+            "CREATE INDEX IF NOT EXISTS IX_T3ReconcileFeedbacks_OrderSn_CreatedUtc ON T3ReconcileFeedbacks (OrderSn, CreatedUtc);",
+            "CREATE UNIQUE INDEX IF NOT EXISTS IX_T3ReconcileFeedbacks_OrderSn_IdempotencyKey ON T3ReconcileFeedbacks (OrderSn, IdempotencyKey);",
+            "CREATE TABLE IF NOT EXISTS ApprovedProfileTemplates (Id TEXT NOT NULL PRIMARY KEY, Name TEXT NOT NULL, IsApproved INTEGER NOT NULL DEFAULT 0, TargetPackagesCsv TEXT NOT NULL DEFAULT 'com.shopee.vn', Locale TEXT NOT NULL DEFAULT 'vi-VN', DefaultTimezone TEXT NOT NULL DEFAULT 'Asia/Ho_Chi_Minh', RotateSsaidAndGaid INTEGER NOT NULL DEFAULT 0, ClearWebViewAndClipboard INTEGER NOT NULL DEFAULT 1, ForceReinstallApks INTEGER NOT NULL DEFAULT 1, AutoResetAfterOrderCaptured INTEGER NOT NULL DEFAULT 0, ApprovedBy TEXT NULL, ApprovedUtc TEXT NULL, CreatedUtc TEXT NOT NULL);",
             "CREATE TABLE IF NOT EXISTS SessionResetAudits (Id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, DeviceSerial TEXT NOT NULL, TemplateId TEXT NOT NULL, TemplateName TEXT NOT NULL, TriggerSource TEXT NOT NULL, FinalizedOrderSn TEXT NULL, OldIp TEXT NOT NULL, NewIp TEXT NOT NULL, NewIsp TEXT NOT NULL, SyncedTimezone TEXT NOT NULL, ReinstalledPackagesCsv TEXT NOT NULL, PlayStoreInstallerVerified INTEGER NOT NULL DEFAULT 0, InDeviceIpVerified INTEGER NOT NULL DEFAULT 0, AppLaunchAndFrameVerified INTEGER NOT NULL DEFAULT 0, Success INTEGER NOT NULL DEFAULT 0, FailedStep INTEGER NOT NULL DEFAULT 0, FailureReason TEXT NULL, DurationMs INTEGER NOT NULL DEFAULT 0, StartedUtc TEXT NOT NULL, CompletedUtc TEXT NOT NULL);",
             "CREATE INDEX IF NOT EXISTS IX_SessionResetAudits_DeviceSerial_StartedUtc ON SessionResetAudits (DeviceSerial, StartedUtc);"
         ];
@@ -50,11 +61,19 @@ public static class DatabaseInitializer
             ("ProxyProfiles", "LastTimezone",                "TEXT"),
             ("ProxyProfiles", "IsHealthy",                   "INTEGER NOT NULL DEFAULT 1"),
             ("ProxyProfiles", "LastRotatedUtc",              "TEXT"),
-            ("ShareLinks",               "SecretKeyHash",      "TEXT NOT NULL DEFAULT ''"),
-            ("ShopeeOrders",             "T3ReconcileNote",    "TEXT NOT NULL DEFAULT ''"),
-            ("ShopeeOrders",             "ProofImagePath",     "TEXT"),
-            ("ApprovedProfileTemplates", "DefaultTimezone",    "TEXT NOT NULL DEFAULT 'Asia/Ho_Chi_Minh'"),
-            ("ApprovedProfileTemplates", "ForceReinstallApks", "INTEGER NOT NULL DEFAULT 1")
+            ("ShareLinks",               "SecretKeyHash",         "TEXT NOT NULL DEFAULT ''"),
+            ("ShopeeAccounts",           "CustomerName",          "TEXT NOT NULL DEFAULT ''"),
+            ("ShopeeAccounts",           "AssignedUtc",           "TEXT"),
+            ("ShopeeOrders",             "CustomerName",          "TEXT NOT NULL DEFAULT ''"),
+            ("ShopeeOrders",             "T3ReconcileNote",       "TEXT NOT NULL DEFAULT ''"),
+            ("ShopeeOrders",             "T3InternalState",       "TEXT NOT NULL DEFAULT 'Pending'"),
+            ("ShopeeOrders",             "T3DeliveryState",       "TEXT NOT NULL DEFAULT 'NotConfigured'"),
+            ("ShopeeOrders",             "T3AcknowledgmentState", "TEXT NOT NULL DEFAULT 'Pending'"),
+            ("ShopeeOrders",             "LastT3DeliveryId",      "TEXT"),
+            ("ShopeeOrders",             "LastT3DeliveredUtc",    "TEXT"),
+            ("ShopeeOrders",             "ProofImagePath",        "TEXT"),
+            ("ApprovedProfileTemplates", "DefaultTimezone",       "TEXT NOT NULL DEFAULT 'Asia/Ho_Chi_Minh'"),
+            ("ApprovedProfileTemplates", "ForceReinstallApks",    "INTEGER NOT NULL DEFAULT 1")
         ];
 
         var rawConn = db.Database.GetDbConnection();
@@ -109,12 +128,12 @@ public static class DatabaseInitializer
             db.ApprovedProfileTemplates.Add(new ApprovedProfileTemplateEntity
             {
                 Id                          = defaultApprovedTemplateId,
-                Name                        = "Shopee VN — Gỡ & Cài mới lại APK (Chuẩn CH Play · Chống F00)",
+                Name                        = "Shopee VN — Bảo trì & Cài sạch APK (Chuẩn CH Play)",
                 IsApproved                  = true,
                 TargetPackagesCsv           = "com.shopee.vn",
                 Locale                      = "vi-VN",
                 DefaultTimezone             = "Asia/Ho_Chi_Minh",
-                RotateSsaidAndGaid          = true,
+                RotateSsaidAndGaid          = false,
                 ClearWebViewAndClipboard    = true,
                 ForceReinstallApks          = true,
                 AutoResetAfterOrderCaptured = false,
@@ -122,6 +141,11 @@ public static class DatabaseInitializer
                 ApprovedUtc                 = DateTimeOffset.UtcNow,
                 CreatedUtc                  = DateTimeOffset.UtcNow
             });
+        }
+        else if (defaultTpl.RotateSsaidAndGaid || defaultTpl.Name.Contains("Chống F00", StringComparison.OrdinalIgnoreCase))
+        {
+            defaultTpl.RotateSsaidAndGaid = false;
+            defaultTpl.Name               = "Shopee VN — Bảo trì & Cài sạch APK (Chuẩn CH Play)";
         }
 
         var reinstallTpl = db.ApprovedProfileTemplates.Find(fullReinstallTemplateId);
@@ -130,12 +154,12 @@ public static class DatabaseInitializer
             db.ApprovedProfileTemplates.Add(new ApprovedProfileTemplateEntity
             {
                 Id                          = fullReinstallTemplateId,
-                Name                        = "Shopee VN — Gỡ & Cài mới lại APK (Chuẩn B5)",
+                Name                        = "Shopee VN — Bảo trì & Cài mới lại APK (Chuẩn B5)",
                 IsApproved                  = true,
                 TargetPackagesCsv           = "com.shopee.vn",
                 Locale                      = "vi-VN",
                 DefaultTimezone             = "Asia/Ho_Chi_Minh",
-                RotateSsaidAndGaid          = true,
+                RotateSsaidAndGaid          = false,
                 ClearWebViewAndClipboard    = true,
                 ForceReinstallApks          = true,
                 AutoResetAfterOrderCaptured = false,
@@ -144,12 +168,27 @@ public static class DatabaseInitializer
                 CreatedUtc                  = DateTimeOffset.UtcNow
             });
         }
-        else if (!reinstallTpl.IsApproved)
+        else
         {
-            reinstallTpl.IsApproved  = true;
-            reinstallTpl.ApprovedBy  = "System";
-            reinstallTpl.ApprovedUtc = DateTimeOffset.UtcNow;
+            if (reinstallTpl.RotateSsaidAndGaid)
+                reinstallTpl.RotateSsaidAndGaid = false;
+            if (!reinstallTpl.IsApproved)
+            {
+                reinstallTpl.IsApproved  = true;
+                reinstallTpl.ApprovedBy  = "System";
+                reinstallTpl.ApprovedUtc = DateTimeOffset.UtcNow;
+            }
         }
         db.SaveChanges();
+
+        var log = services.GetService<ILoggerFactory>()?.CreateLogger("BoxPhone.Infrastructure.Persistence.DatabaseInitializer");
+        LegacySecretMigrator.MigrateLegacySecrets(db, log);
+
+        string? connStr = db.Database.GetConnectionString();
+        if (!string.IsNullOrWhiteSpace(connStr))
+        {
+            var csb = new SqliteConnectionStringBuilder(connStr);
+            SecureFilePermissions.RestrictDatabaseFiles(csb.DataSource, log);
+        }
     }
 }

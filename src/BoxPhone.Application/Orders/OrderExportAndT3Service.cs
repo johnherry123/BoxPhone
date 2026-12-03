@@ -26,7 +26,18 @@ public sealed record T3SyncOutcome(
     bool   TelegramSent,
     bool   WebhookSent,
     string SignatureSha256,
-    string Message);
+    string Message,
+    string DeliveryId                  = "",
+    string DeliveryStatus              = T3Statuses.NotConfigured,
+    string InternalReconciliationState = T3Statuses.Pending,
+    bool   ExternalChannelConfigured   = false);
+
+public sealed record OrderExportMetadata(
+    bool    IsFiltered,
+    string? SerialFilter  = null,
+    string? AccountFilter = null,
+    string? StatusFilter  = null,
+    string? SearchFilter  = null);
 
 public class OrderExcelAndT3Service
 {
@@ -74,7 +85,8 @@ public class OrderExcelAndT3Service
     public byte[] BuildExcelWorkbookBytes(
         IReadOnlyList<ShopeeOrderEntity>           orders,
         string                                     dateKey,
-        IReadOnlyDictionary<string, string>?       deviceDisplayNames = null)
+        IReadOnlyDictionary<string, string>?       deviceDisplayNames = null,
+        OrderExportMetadata?                       metadata           = null)
     {
         using var wb = new XLWorkbook();
 
@@ -126,9 +138,14 @@ public class OrderExcelAndT3Service
 
             string vnStatus = OrderDtoMapper.GetVietnameseStatusLabel(o.Status);
             string rawNote  = !string.IsNullOrWhiteSpace(o.T3ReconcileNote) ? o.T3ReconcileNote : o.T3ReconcileStatus;
-            string t3Text   = o.SyncedToT3
-                ? $"Đã gửi T3 ({(string.IsNullOrWhiteSpace(rawNote) ? "Synced" : rawNote)})"
-                : (string.IsNullOrWhiteSpace(rawNote) ? "Chờ gửi T3" : rawNote);
+            string t3Text = o.T3DeliveryState switch
+            {
+                T3Statuses.Delivered => $"Đã gửi T3 ({(string.IsNullOrWhiteSpace(rawNote) ? "Delivered" : rawNote)})",
+                T3Statuses.Failed    => $"Gửi T3 lỗi ({(string.IsNullOrWhiteSpace(rawNote) ? "Failed" : rawNote)})",
+                _                    => string.IsNullOrWhiteSpace(rawNote)
+                    ? (o.SyncedToT3 ? "Đã gửi T3 (Delivered)" : "Chưa cấu hình / Chờ gửi T3")
+                    : rawNote
+            };
 
             ws1.Cell(row, 1).Value  = i + 1;
             ws1.Cell(row, 2).Value  = o.OrderSn;
@@ -190,6 +207,17 @@ public class OrderExcelAndT3Service
         ws2.Cell(6, 2).Value = cancelledOrders;
         ws2.Range(3, 1, 6, 1).Style.Font.Bold = true;
 
+        var effectiveMeta = metadata ?? new OrderExportMetadata(IsFiltered: false);
+        ws2.Cell(3, 4).Value = "Chế độ xuất";
+        ws2.Cell(3, 5).Value = effectiveMeta.IsFiltered ? "Theo bộ lọc (Filtered)" : "Toàn bộ ngày (Full Daily)";
+        ws2.Cell(4, 4).Value = "Lọc Thiết bị (Serial)";
+        ws2.Cell(4, 5).Value = string.IsNullOrWhiteSpace(effectiveMeta.SerialFilter) ? "Tất cả" : effectiveMeta.SerialFilter;
+        ws2.Cell(5, 4).Value = "Lọc Tài khoản";
+        ws2.Cell(5, 5).Value = string.IsNullOrWhiteSpace(effectiveMeta.AccountFilter) ? "Tất cả" : effectiveMeta.AccountFilter;
+        ws2.Cell(6, 4).Value = "Lọc Trạng thái / Từ khóa";
+        ws2.Cell(6, 5).Value = $"{(string.IsNullOrWhiteSpace(effectiveMeta.StatusFilter) ? "Tất cả" : effectiveMeta.StatusFilter)} | {(string.IsNullOrWhiteSpace(effectiveMeta.SearchFilter) ? "Không" : effectiveMeta.SearchFilter)}";
+        ws2.Range(3, 4, 6, 4).Style.Font.Bold = true;
+
         string[] headers2 =
         [
             "Thiết Bị (Serial)",
@@ -248,17 +276,19 @@ public class OrderExcelAndT3Service
         return ms.ToArray();
     }
 
-    public async Task<byte[]> ExportDateExcelFromDbAsync(string dateKey, CancellationToken ct = default)
+    public Task<byte[]> ExportDateExcelFromDbAsync(string dateKey, CancellationToken ct = default)
+        => ExportFilteredExcelFromDbAsync(new OrderQueryFilter(dateKey), isFilteredScope: false, ct);
+
+    public async Task<byte[]> ExportFilteredExcelFromDbAsync(
+        OrderQueryFilter  filter,
+        bool              isFilteredScope,
+        CancellationToken ct = default)
     {
         using var scope = _scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<BoxPhoneDbContext>();
 
-        var orders = (await db.ShopeeOrders
-            .AsNoTracking()
-            .Where(o => o.OrderDateKey == dateKey)
-            .ToListAsync(ct))
-            .OrderByDescending(o => o.CreatedUtc)
-            .ToList();
+        var query = OrderQuerySupport.BuildFilteredQuery(db.ShopeeOrders.AsNoTracking(), filter, includeStatusAndSearch: true);
+        var orders = await OrderQuerySupport.ApplySorting(query, filter.SortBy, filter.SortDesc).ToListAsync(ct);
 
         var names = await db.Devices.AsNoTracking()
             .ToDictionaryAsync(
@@ -267,12 +297,19 @@ public class OrderExcelAndT3Service
                 StringComparer.OrdinalIgnoreCase,
                 ct);
 
-        return BuildExcelWorkbookBytes(orders, dateKey, names);
+        var metadata = new OrderExportMetadata(
+            IsFiltered:    isFilteredScope || filter.HasUserSubFilters,
+            SerialFilter:  filter.DeviceSerial,
+            AccountFilter: filter.AccountUsername,
+            StatusFilter:  filter.Status?.ToString(),
+            SearchFilter:  filter.Search);
+
+        return BuildExcelWorkbookBytes(orders, filter.DateKey, names, metadata);
     }
 
     /// <summary>
     /// Pushes daily Excel + HMAC-SHA256 signed JSON report to Telegram Bot API and/or Partner T3 Webhook,
-    /// and marks all orders of <paramref name="dateKey"/> as <c>SyncedToT3 = true</c>.
+    /// tracks separate internal vs external delivery status, and records a durable T3 delivery audit entry.
     /// </summary>
     public async Task<T3SyncOutcome> SendDailyReportToT3Async(
         string  dateKey,
@@ -280,16 +317,17 @@ public class OrderExcelAndT3Service
         string? webhookSecretOverride = null,
         string? telegramTokenOverride = null,
         string? telegramChatOverride  = null,
-        CancellationToken ct          = default)
+        CancellationToken ct          = default,
+        string? triggeredBy           = null)
     {
         using var scope = _scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<BoxPhoneDbContext>();
 
-        var orders = (await db.ShopeeOrders
-            .Where(o => o.OrderDateKey == dateKey)
-            .ToListAsync(ct))
-            .OrderByDescending(o => o.CreatedUtc)
-            .ToList();
+        var orders = await OrderQuerySupport.ApplySorting(
+                db.ShopeeOrders.Where(o => o.OrderDateKey == dateKey),
+                "createdUtc",
+                descending: true)
+            .ToListAsync(ct);
 
         var names = await db.Devices.AsNoTracking()
             .ToDictionaryAsync(
@@ -329,9 +367,10 @@ public class OrderExcelAndT3Service
         byte[] jsonBytes    = JsonSerializer.SerializeToUtf8Bytes(webhookPayload);
         string signatureHex = hasSafeHookSecret ? ComputeHmacSha256Hex(hookSecret!, jsonBytes) : string.Empty;
 
-        bool telegramSent = false;
-        bool webhookSent  = false;
-        var errors        = new List<string>();
+        bool telegramSent       = false;
+        bool webhookSent        = false;
+        int? webhookHttpStatus  = null;
+        var errors              = new List<string>();
 
         // 1. Telegram Bot API sendDocument
         if (!string.IsNullOrWhiteSpace(tgToken) && !string.IsNullOrWhiteSpace(tgChatId))
@@ -404,6 +443,7 @@ public class OrderExcelAndT3Service
                         req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 
                         using var hookResp = await _http.SendAsync(req, ct);
+                        webhookHttpStatus = (int)hookResp.StatusCode;
                         webhookSent = hookResp.IsSuccessStatusCode;
                         if (!webhookSent)
                             errors.Add($"Webhook HTTP {(int)hookResp.StatusCode}");
@@ -420,27 +460,92 @@ public class OrderExcelAndT3Service
         bool tgConfigured         = !string.IsNullOrWhiteSpace(tgToken) && !string.IsNullOrWhiteSpace(tgChatId);
         bool hookConfigured       = !string.IsNullOrWhiteSpace(hookUrl);
         bool anyChannelConfigured = tgConfigured || hookConfigured;
-        bool succeeded = !anyChannelConfigured
-            || ((!tgConfigured || telegramSent) && (!hookConfigured || webhookSent) && errors.Count == 0);
+        bool deliveredOk = anyChannelConfigured
+            && (!tgConfigured || telegramSent)
+            && (!hookConfigured || webhookSent)
+            && errors.Count == 0;
 
-        if (succeeded && orders.Count > 0)
+        string deliveryStatus = !anyChannelConfigured
+            ? T3Statuses.NotConfigured
+            : (deliveredOk ? T3Statuses.Delivered : T3Statuses.Failed);
+
+        string internalState = T3Statuses.Pending;
+        if (orders.Count > 0)
         {
             foreach (var o in orders)
             {
-                o.SyncedToT3 = true;
-                if (string.IsNullOrWhiteSpace(o.T3ReconcileStatus) || o.T3ReconcileStatus == "Pending")
-                    o.T3ReconcileStatus = "Synced";
+                o.T3DeliveryState  = deliveryStatus;
+                o.LastT3DeliveryId = deliveryId;
+
+                if (deliveredOk)
+                {
+                    o.SyncedToT3         = true;
+                    o.LastT3DeliveredUtc = sentAtUtc;
+                    if (string.IsNullOrWhiteSpace(o.T3ReconcileStatus)
+                        || o.T3ReconcileStatus == T3Statuses.Pending
+                        || o.T3ReconcileStatus == T3Statuses.NotConfigured
+                        || o.T3ReconcileStatus == T3Statuses.Failed
+                        || string.Equals(o.T3ReconcileStatus, "Synced", StringComparison.OrdinalIgnoreCase))
+                    {
+                        o.T3ReconcileStatus = T3Statuses.Delivered;
+                    }
+                }
+                else
+                {
+                    o.SyncedToT3 = false;
+                    if (o.T3AcknowledgmentState is not (T3Statuses.Approved or T3Statuses.Disputed))
+                    {
+                        if (string.IsNullOrWhiteSpace(o.T3ReconcileStatus)
+                            || o.T3ReconcileStatus == T3Statuses.Pending
+                            || o.T3ReconcileStatus == T3Statuses.NotConfigured
+                            || o.T3ReconcileStatus == T3Statuses.Failed)
+                        {
+                            o.T3ReconcileStatus = deliveryStatus;
+                        }
+                    }
+                }
             }
-            await db.SaveChangesAsync(ct);
         }
 
         string msg = !anyChannelConfigured
-            ? $"Đã chốt đối soát nội bộ {total} đơn ngày {dateKey} (chưa cấu hình URL Webhook/Telegram trong T3Integration — bạn có thể tạo Link Đối Soát T3 trực tiếp!)."
-            : (succeeded
-                ? $"Đã đẩy đối soát {total} đơn ngày {dateKey} sang T3 thành công (Telegram={telegramSent}, Webhook={webhookSent})."
-                : $"Lỗi gửi đối soát T3: {string.Join("; ", errors)}");
+            ? $"Chưa cấu hình kênh gửi T3 (Telegram/Webhook) cho {total} đơn ngày {dateKey}; dữ liệu nội bộ vẫn ở trạng thái chờ đối soát (NotConfigured)."
+            : (deliveredOk
+                ? $"Đã gửi đối soát {total} đơn ngày {dateKey} sang T3 thành công (Telegram={telegramSent}, Webhook={webhookSent})."
+                : $"Gửi đối soát T3 thất bại cho ngày {dateKey}: {string.Join("; ", errors)}");
 
-        return new T3SyncOutcome(succeeded, dateKey, total, telegramSent, webhookSent, signatureHex, msg);
+        db.T3DeliveryHistories.Add(new T3DeliveryHistoryEntity
+        {
+            DeliveryId                  = deliveryId,
+            OrderDateKey                = dateKey,
+            OrderCount                  = total,
+            DeliveryStatus              = deliveryStatus,
+            InternalReconciliationState = internalState,
+            TelegramConfigured          = tgConfigured,
+            TelegramSent                = telegramSent,
+            WebhookConfigured           = hookConfigured,
+            WebhookSent                 = webhookSent,
+            WebhookHttpStatus           = webhookHttpStatus,
+            SignatureSha256             = signatureHex,
+            TriggeredBy                 = string.IsNullOrWhiteSpace(triggeredBy) ? "Admin" : triggeredBy.Trim(),
+            SummaryMessage              = msg,
+            ErrorsCsv                   = string.Join("; ", errors),
+            CreatedUtc                  = sentAtUtc
+        });
+
+        await db.SaveChangesAsync(ct);
+
+        return new T3SyncOutcome(
+            Success:                     deliveredOk,
+            DateKey:                     dateKey,
+            OrderCount:                  total,
+            TelegramSent:                telegramSent,
+            WebhookSent:                 webhookSent,
+            SignatureSha256:             signatureHex,
+            Message:                     msg,
+            DeliveryId:                  deliveryId,
+            DeliveryStatus:              deliveryStatus,
+            InternalReconciliationState: internalState,
+            ExternalChannelConfigured:   anyChannelConfigured);
     }
 
     private static string? FirstNonEmpty(params string?[] values)
