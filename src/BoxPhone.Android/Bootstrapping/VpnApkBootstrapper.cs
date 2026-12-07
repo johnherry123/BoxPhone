@@ -127,7 +127,6 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
         bool vpnHealthyBefore = IsVpnTunnelHealthy(checkOut);
         if (vpnHealthyBefore)
         {
-            await _adb.ShellCommandAsync(serial, "settings put global development_settings_enabled 0 2>/dev/null || true", ct);
             return true; // IPv4-only NOT_METERED Global tun0 + underlying TEST_NETWORK + UDP-in-TCP DNS mode active — zero UI touch!
         }
 
@@ -242,7 +241,6 @@ public sealed class VpnApkBootstrapper : IDeviceNetworkBootstrapper
             "chmod 600 /data/local/tmp/.bp_* 2>/dev/null || true; " +
             "settings put secure accessibility_enabled 0 2>/dev/null || true; " +
             "settings delete secure enabled_accessibility_services 2>/dev/null || true; " +
-            "settings put global development_settings_enabled 0 2>/dev/null || true; " +
             "settings delete secure icon_blacklist 2>/dev/null || true; " +
             "settings delete secure advertising_id 2>/dev/null || true",
             ct);

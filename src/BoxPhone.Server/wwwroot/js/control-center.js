@@ -11,7 +11,7 @@
 import {
   H264Player, buildControlPacket,
   OP_TOUCH_BEGIN, OP_TOUCH_MOVE, OP_TOUCH_END, OP_KEY_PRESS
-} from '/js/h264-player.js?v=ant-m4';
+} from '/js/h264-player.js?v=ant-m7';
 
 const STATE = {
   token: '',
@@ -448,6 +448,28 @@ function handleFleetStatus(snapshots) {
 // ============================================================================
 const TPL = document.getElementById('device-card-tpl');
 
+function startWallPlayer(serial) {
+  const card = STATE.cards.get(serial);
+  if (!card) return;
+  const el = card.el;
+  const canvas = el.querySelector('.device-canvas');
+  const overlay = el.querySelector('.canvas-overlay-status');
+  const overlayLbl = overlay?.querySelector('.overlay-label');
+
+  STATE.players.get(serial)?.destroy();
+  const player = new H264Player(canvas, serial, STATE.wsBase, STATE.token);
+  player.onStateChange = (st) => {
+    if (!overlay) return;
+    if (st === 'streaming') overlay.classList.add('hidden');
+    else {
+      overlay.classList.remove('hidden');
+      if (overlayLbl) overlayLbl.textContent = st === 'connecting' ? 'Đang mở màn hình…' : 'Đang kết nối lại…';
+    }
+  };
+  player.start();
+  STATE.players.set(serial, player);
+}
+
 function createPhoneUnit(serial, index, grid) {
   const clone = TPL.content.cloneNode(true);
   const unit = clone.querySelector('.phone-unit');
@@ -457,8 +479,6 @@ function createPhoneUnit(serial, index, grid) {
 
   const el = grid.querySelector(`[data-serial="${CSS.escape(serial)}"]`);
   const canvas = el.querySelector('.device-canvas');
-  const overlay = el.querySelector('.canvas-overlay-status');
-  const overlayLbl = overlay.querySelector('.overlay-label');
   const typeBar = el.querySelector('.floating-type-bar');
   const typeInput = el.querySelector('.quick-text-input');
   const netPop = el.querySelector('.floating-net-pop');
@@ -474,16 +494,7 @@ function createPhoneUnit(serial, index, grid) {
   STATE.selectedSerials.add(serial);
 
   // Start WebCodecs H264 Stream
-  const player = new H264Player(canvas, serial, STATE.wsBase, STATE.token);
-  player.onStateChange = (st) => {
-    if (st === 'streaming') overlay.classList.add('hidden');
-    else {
-      overlay.classList.remove('hidden');
-      overlayLbl.textContent = st === 'connecting' ? 'Đang mở màn hình…' : 'Đang kết nối lại…';
-    }
-  };
-  player.start();
-  STATE.players.set(serial, player);
+  startWallPlayer(serial);
 
   wireCanvasInteractive(canvas, serial);
 
@@ -1026,6 +1037,15 @@ function wireBatchModals() {
 // ============================================================================
 // ── Big Screen Studio Modal ──────────────────────────────────────────────────
 // ============================================================================
+function copyCanvasSnapshot(srcCanvas, dstCanvas) {
+  if (!srcCanvas || !dstCanvas || srcCanvas.width <= 0 || srcCanvas.height <= 0) return;
+  try {
+    dstCanvas.width = srcCanvas.width;
+    dstCanvas.height = srcCanvas.height;
+    dstCanvas.getContext('2d', { alpha: false })?.drawImage(srcCanvas, 0, 0);
+  } catch (_) { }
+}
+
 function openStudioModal(serial) {
   STATE.focusSerial = serial;
   document.getElementById('focus-title').textContent = getFriendlyName(serial);
@@ -1042,7 +1062,18 @@ function openStudioModal(serial) {
   const freshCanvas = oldCanvas.cloneNode(false);
   oldCanvas.parentNode.replaceChild(freshCanvas, oldCanvas);
 
+  // Preserve current visual frame and pause background wall stream to prevent Cloudflare double-streaming
+  const wallCanvas = STATE.cards.get(serial)?.el?.querySelector('.device-canvas');
+  const bgPlayer = STATE.players.get(serial);
+  const bgHadFrame = Boolean(bgPlayer?._hasPainted);
+  if (bgHadFrame) copyCanvasSnapshot(wallCanvas, freshCanvas);
+  if (bgPlayer) {
+    bgPlayer.destroy();
+    STATE.players.delete(serial);
+  }
+
   const fp = new H264Player(freshCanvas, serial, STATE.wsBase, STATE.token);
+  if (bgHadFrame) fp._hasPainted = true;
   fp.start();
   STATE.focusPlayer = fp;
 
@@ -1055,9 +1086,21 @@ function openStudioModal(serial) {
 }
 
 function closeStudioModal() {
+  const prevSerial = STATE.focusSerial;
+  const focusCanvas = document.getElementById('focus-canvas');
+  const focusHadFrame = Boolean(STATE.focusPlayer?._hasPainted);
+  if (prevSerial && focusHadFrame) {
+    const wallCanvas = STATE.cards.get(prevSerial)?.el?.querySelector('.device-canvas');
+    copyCanvasSnapshot(focusCanvas, wallCanvas);
+  }
   document.getElementById('focus-modal').hidden = true;
   if (STATE.focusPlayer) { STATE.focusPlayer.destroy(); STATE.focusPlayer = null; }
   STATE.focusSerial = null;
+  if (prevSerial && STATE.cards.has(prevSerial) && !STATE.players.has(prevSerial)) {
+    startWallPlayer(prevSerial);
+    const wp = STATE.players.get(prevSerial);
+    if (wp && focusHadFrame) wp._hasPainted = true;
+  }
 }
 
 function wireStudioModal() {

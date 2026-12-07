@@ -188,7 +188,7 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
         $"audio=false " +
         $"control=true " +
         $"video_codec=h264 " +
-        $"video_codec_options=i-frame-interval=0 " +
+        $"video_codec_options=i-frame-interval=1 " +
         $"max_size={AdbConstants.ScrcpyMaxSize} " +
         $"max_fps={AdbConstants.ScrcpyMaxFps} " +
         $"video_bit_rate={AdbConstants.ScrcpyBitRate} " +

@@ -710,11 +710,14 @@ public sealed partial class DeviceSessionResetOrchestrator
                     "(su -c \"curl -sS --max-time 8 https://api.ipify.org 2>/dev/null || " +
                     "curl -sS --max-time 8 http://ip-api.com/line/?fields=query 2>/dev/null || " +
                     "wget -qO- -T 8 http://ip-api.com/line/?fields=query 2>/dev/null || " +
-                    "timeout 9 toybox wget -qO- http://ip-api.com/line/?fields=query 2>/dev/null\") 2>/dev/null || " +
+                    "timeout 9 toybox wget -qO- http://ip-api.com/line/?fields=query 2>/dev/null || " +
+                    "/data/adb/magisk/busybox wget -qO- -T 8 http://api.ipify.org 2>/dev/null || " +
+                    "/data/adb/magisk/busybox wget -qO- -T 8 http://ip-api.com/line/?fields=query 2>/dev/null\") 2>/dev/null || " +
                     "curl -sS --max-time 8 https://api.ipify.org 2>/dev/null || " +
                     "curl -sS --max-time 8 http://ip-api.com/line/?fields=query 2>/dev/null || " +
                     "wget -qO- -T 8 http://ip-api.com/line/?fields=query 2>/dev/null || " +
-                    "timeout 9 toybox wget -qO- http://ip-api.com/line/?fields=query 2>/dev/null",
+                    "timeout 9 toybox wget -qO- http://ip-api.com/line/?fields=query 2>/dev/null || " +
+                    "/data/adb/magisk/busybox wget -qO- -T 8 http://api.ipify.org 2>/dev/null",
                     ct);
 
                 inDeviceIp = ExtractFirstIpv4OrTrimmed(inDeviceProbeOut);
@@ -1140,11 +1143,14 @@ public sealed partial class DeviceSessionResetOrchestrator
                 rm -rf /sdcard/Android/data/$pkg /sdcard/Android/media/$pkg /sdcard/Android/obb/$pkg 2>/dev/null || true
             done
 
-            # 1. Rotate kernel boot_id via bind-mount
-            cat /proc/sys/kernel/random/uuid > /data/local/tmp/.bp_boot_id 2>/dev/null || true
-            chmod 444 /data/local/tmp/.bp_boot_id 2>/dev/null || true
-            umount /proc/sys/kernel/random/boot_id 2>/dev/null || true
-            mount --bind /data/local/tmp/.bp_boot_id /proc/sys/kernel/random/boot_id 2>/dev/null || true
+            # 1. Rotate kernel boot_id via bind-mount (skip on Android 10+ ashmem_<boot_id> nodes to avoid breaking SharedMemory)
+            REAL_BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)
+            if [ -z "$REAL_BOOT_ID" ] || [ ! -e "/dev/ashmem$REAL_BOOT_ID" ]; then
+                cat /proc/sys/kernel/random/uuid > /data/local/tmp/.bp_boot_id 2>/dev/null || true
+                chmod 444 /data/local/tmp/.bp_boot_id 2>/dev/null || true
+                umount /proc/sys/kernel/random/boot_id 2>/dev/null || true
+                mount --bind /data/local/tmp/.bp_boot_id /proc/sys/kernel/random/boot_id 2>/dev/null || true
+            fi
 
             rewrite_ssaid() {
             {{ssaidRewriteBlock}}

@@ -223,71 +223,107 @@ public sealed class VideoRelayService
 
         bool pendingBackpressure = false;
         var sendSw = System.Diagnostics.Stopwatch.StartNew();
+        Task<bool>? pendingReadTask = null;
 
-        while (await reader.WaitToReadAsync(ct))
+        try
         {
-            if (ws.State != WebSocketState.Open) break;
-
-            // Drain batch if multiple NALs queued: if a fresh IDR keyframe arrived behind stale P-frames,
-            // jump straight to the latest IDR so remote 4G viewers NEVER accumulate lag!
-            var pendingBatch = new List<BoxPhone.Shared.Models.H264NalUnit>(4);
-            int lastKeyIdx = -1;
-            while (reader.TryRead(out var item))
+            while (!ct.IsCancellationRequested)
             {
-                if (item.PresentationTimestampUs < 0) continue;
-                if (item.IsKeyFrame) lastKeyIdx = pendingBatch.Count;
-                pendingBatch.Add(item);
-            }
+                if (ws.State != WebSocketState.Open) break;
 
-            if (pendingBatch.Count == 0) continue;
+                // Reuse single WaitToReadAsync task across keepalive ticks (channel has SingleReader=true).
+                pendingReadTask ??= reader.WaitToReadAsync(ct).AsTask();
+                using var keepaliveDelayCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var delayTask = Task.Delay(TimeSpan.FromSeconds(20), keepaliveDelayCts.Token);
+                var completed = await Task.WhenAny(pendingReadTask, delayTask);
 
-            int startIdx = 0;
-            if (lastKeyIdx > 0)
-            {
-                // Newer keyframe is already here — drop all older frames before it for 0ms real-time catch-up!
-                startIdx = lastKeyIdx;
-                pendingBackpressure = false;
-            }
-            else if (pendingBatch.Count > 12)
-            {
-                // Client network fell >12 frames (~350ms) behind without a keyframe — wait cleanly for next 1s IDR
-                pendingBackpressure = true;
-                continue;
-            }
-
-            for (int i = startIdx; i < pendingBatch.Count; i++)
-            {
-                var nal = pendingBatch[i];
-                if (pendingBackpressure)
+                if (completed != pendingReadTask)
                 {
-                    if (!nal.IsKeyFrame) continue;
-                    pendingBackpressure = false;
+                    if (ct.IsCancellationRequested || ws.State != WebSocketState.Open) break;
+                    try
+                    {
+                        await SendKeepaliveAsync(ws, sendLock, ct);
+                    }
+                    catch (Exception ex) when (ex is WebSocketException or IOException or ObjectDisposedException or OperationCanceledException)
+                    {
+                        return;
+                    }
+                    continue;
                 }
 
-                try
-                {
-                    sendSw.Restart();
-                    await SendNalFrameAsync(ws, sendLock, nal.Data, nal.PresentationTimestampUs,
-                                             nal.IsKeyFrame, ct);
-                    sendSw.Stop();
+                await keepaliveDelayCts.CancelAsync();
+                bool hasData = await pendingReadTask;
+                pendingReadTask = null;
+                if (!hasData) break;
 
-                    // Only drop to next IDR if TCP send genuinely stalled >120ms while backlog is building
-                    if (sendSw.ElapsedMilliseconds > 120 && !nal.IsKeyFrame && reader.Count > 4)
+                if (ws.State != WebSocketState.Open) break;
+
+                // Drain batch if multiple NALs queued: if a fresh IDR keyframe arrived behind stale P-frames,
+                // jump straight to the latest IDR so remote 4G viewers NEVER accumulate lag!
+                var pendingBatch = new List<BoxPhone.Shared.Models.H264NalUnit>(4);
+                int lastKeyIdx = -1;
+                while (reader.TryRead(out var item))
+                {
+                    if (item.PresentationTimestampUs < 0) continue;
+                    if (item.IsKeyFrame) lastKeyIdx = pendingBatch.Count;
+                    pendingBatch.Add(item);
+                }
+
+                if (pendingBatch.Count == 0) continue;
+
+                int startIdx = 0;
+                if (lastKeyIdx > 0)
+                {
+                    // Newer keyframe is already here — drop all older frames before it for 0ms real-time catch-up!
+                    startIdx = lastKeyIdx;
+                    pendingBackpressure = false;
+                }
+                else if (pendingBatch.Count > 12)
+                {
+                    // Client network fell >12 frames (~350ms) behind without a keyframe — wait cleanly for next 1s IDR
+                    pendingBackpressure = true;
+                    continue;
+                }
+
+                for (int i = startIdx; i < pendingBatch.Count; i++)
+                {
+                    var nal = pendingBatch[i];
+                    if (pendingBackpressure)
+                    {
+                        if (!nal.IsKeyFrame) continue;
+                        pendingBackpressure = false;
+                    }
+
+                    try
+                    {
+                        sendSw.Restart();
+                        await SendNalFrameAsync(ws, sendLock, nal.Data, nal.PresentationTimestampUs,
+                                                 nal.IsKeyFrame, ct);
+                        sendSw.Stop();
+
+                        // Only drop to next IDR if TCP send genuinely stalled >120ms while backlog is building
+                        if (sendSw.ElapsedMilliseconds > 120 && !nal.IsKeyFrame && reader.Count > 4)
+                        {
+                            pendingBackpressure = true;
+                            break;
+                        }
+                    }
+                    catch (WebSocketException)
+                    {
+                        return;
+                    }
+                    catch (InvalidOperationException)
                     {
                         pendingBackpressure = true;
                         break;
                     }
                 }
-                catch (WebSocketException)
-                {
-                    return;
-                }
-                catch (InvalidOperationException)
-                {
-                    pendingBackpressure = true;
-                    break;
-                }
             }
+        }
+        finally
+        {
+            if (pendingReadTask is not null)
+                _ = pendingReadTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
         }
     }
 
@@ -518,6 +554,24 @@ public sealed class VideoRelayService
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
+
+    private static readonly byte[] KeepalivePayload = [0x00];
+
+    private static async Task SendKeepaliveAsync(WebSocket ws, SemaphoreSlim sendLock, CancellationToken ct)
+    {
+        bool acquired = false;
+        try
+        {
+            await sendLock.WaitAsync(ct);
+            acquired = true;
+            if (ws.State != WebSocketState.Open) return;
+            await ws.SendAsync(KeepalivePayload, WebSocketMessageType.Binary, endOfMessage: true, ct);
+        }
+        finally
+        {
+            if (acquired) sendLock.Release();
+        }
+    }
 
     private static async Task SendNalFrameAsync(
         WebSocket ws, SemaphoreSlim sendLock, ReadOnlyMemory<byte> nalData, long pts, bool isKeyFrame, CancellationToken ct)

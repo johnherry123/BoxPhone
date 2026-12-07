@@ -60,9 +60,13 @@ export class H264Player {
     this._destroyed = false;
     this._isConnected = false;
     this._waitingForKeyframe = true;
-    this._codec = 'avc1.640020';
+    this._codec = 'avc1.42E01F';
     this._headerLen = 9;
     this._frameCount = 0;
+    this._hasPainted = false;
+    this._decoderFailures = 0;
+    this._checkedSpsSig = '';
+    this._pendingControls = [];
     this._lastWebCodecsOutTs = 0;
     this._pendingFrame = null;
     this._rafId = 0;
@@ -82,13 +86,13 @@ export class H264Player {
     // 2. Connect WebSocket for live H.264 + sub-ms binary touch control
     this._connect();
 
-    // 3. Keep background refresh alive if WebCodecs hasn't taken over yet
+    // 3. Keep background refresh alive only if WebCodecs hasn't taken over after tunnel handshake
     clearTimeout(this._fallbackStartTimer);
     this._fallbackStartTimer = setTimeout(() => {
       if (!this._destroyed && this._frameCount === 0) {
         this._startFallbackLoop();
       }
-    }, 350);
+    }, 1800);
   }
 
   destroy() {
@@ -106,6 +110,7 @@ export class H264Player {
       try { this._pendingFrame.close(); } catch (_) { }
       this._pendingFrame = null;
     }
+    this._pendingControls = [];
     this._closeWs();
     this._closeDecoder();
   }
@@ -120,11 +125,16 @@ export class H264Player {
   sendControl(pkt) {
     if (this._ws && this._ws.readyState === WebSocket.OPEN) {
       this._ws.send(pkt);
+    } else if (!this._destroyed) {
+      const op = new Uint8Array(pkt)[0];
+      if (!(op === OP_TOUCH_MOVE && this._pendingControls.length >= 12) && this._pendingControls.length < 24) {
+        this._pendingControls.push(pkt);
+      }
     }
-    // Guarantee visual update after touch even if phone encoder only sent delta frames
-    if (!this._destroyed && (performance.now() - this._lastWebCodecsOutTs > 180)) {
+    // Guarantee visual update after touch only when WebCodecs isn't active yet
+    if (!this._destroyed && this._frameCount === 0 && (performance.now() - this._lastWebCodecsOutTs > 180)) {
       setTimeout(() => {
-        if (!this._destroyed && (performance.now() - this._lastWebCodecsOutTs > 180)) {
+        if (!this._destroyed && this._frameCount === 0 && (performance.now() - this._lastWebCodecsOutTs > 180)) {
           this._pullRamFrame(false);
         }
       }, 75);
@@ -145,7 +155,7 @@ export class H264Player {
       if (!this._destroyed && this._fallbackGen === gen && this._frameCount === 0) {
         this._fallbackLoopTimer = setTimeout(() => {
           if (this._fallbackGen === gen) this._startFallbackLoop();
-        }, 140);
+        }, 320);
       }
     });
   }
@@ -180,8 +190,11 @@ export class H264Player {
       const bmp = await createImageBitmap(blob);
       if (this._destroyed) { bmp.close(); return; }
 
-      this._syncCanvasSize(bmp.width, bmp.height);
-      this.ctx2d.drawImage(bmp, 0, 0, bmp.width, bmp.height);
+      if (!this._hasPainted) {
+        this._syncCanvasSize(bmp.width, bmp.height);
+      }
+      this.ctx2d.drawImage(bmp, 0, 0, this.canvas.width, this.canvas.height);
+      this._hasPainted = true;
       bmp.close();
 
       if (this._state !== 'streaming') {
@@ -252,7 +265,14 @@ export class H264Player {
     this._retryDelay = 250;
     this._isConnected = true;
     this._frameCount = 0;
+    this._decoderFailures = 0;
     this._initDecoder(this._codec, 'prefer-software');
+    if (this._pendingControls.length > 0 && this._ws?.readyState === WebSocket.OPEN) {
+      const queued = this._pendingControls.splice(0);
+      for (const pkt of queued) {
+        try { this._ws.send(pkt); } catch (_) { break; }
+      }
+    }
   }
 
   _onClose() {
@@ -299,11 +319,18 @@ export class H264Player {
       error: () => {
         this._closeDecoder();
         this._waitingForKeyframe = true;
+        this._decoderFailures++;
         this._pullRamFrameThrottled(50);
+        if (this._decoderFailures > 4) {
+          this._startFallbackLoop();
+          return;
+        }
         setTimeout(() => {
-          if (!this._destroyed) {
+          if (!this._destroyed && this._isConnected) {
+            const fallbackCodecs = ['avc1.42E01F', 'avc1.640020', 'avc1.42001f', 'avc1.42801f'];
             const nextMode = hwMode === 'prefer-software' ? 'no-preference' : 'prefer-software';
-            this._initDecoder(this._codec, nextMode);
+            const nextCodec = fallbackCodecs[this._decoderFailures % fallbackCodecs.length] || this._codec;
+            this._initDecoder(nextCodec, nextMode);
           }
         }, 120);
       },
@@ -333,6 +360,7 @@ export class H264Player {
 
   _onVideoFrame(frame) {
     this._frameCount++;
+    this._decoderFailures = 0;
     this._lastWebCodecsOutTs = performance.now();
     if (this._frameCount === 1) {
       this._fallbackGen++;
@@ -361,6 +389,7 @@ export class H264Player {
           if (!this._destroyed) {
             this._syncCanvasSize(f.displayWidth, f.displayHeight);
             this.ctx2d.drawImage(f, 0, 0, this.canvas.width, this.canvas.height);
+            this._hasPainted = true;
           }
         } finally {
           f.close();
@@ -437,10 +466,12 @@ export class H264Player {
       this._decoder.decode(chunk);
 
       // Note: prefer-software outputs frames immediately with 0 DPB lag!
-      // If a browser uses a buffered decoder and still hasn't emitted after 110ms, pull RAM frame cleanly.
+      // Only pull RAM frame if decoder actually still holds queued frames or hasn't painted yet.
       clearTimeout(this._tailFlushTimer);
       this._tailFlushTimer = setTimeout(() => {
-        if (!this._destroyed && (performance.now() - this._lastWebCodecsOutTs > 110)) {
+        if (!this._destroyed &&
+            (this._frameCount === 0 || (this._decoder && this._decoder.decodeQueueSize > 0)) &&
+            (performance.now() - this._lastWebCodecsOutTs > 110)) {
           this._pullRamFrameThrottled(62);
         }
       }, 115);
@@ -480,17 +511,34 @@ export class H264Player {
         const pp = profile.toString(16).padStart(2, '0');
         const cc = constraint.toString(16).padStart(2, '0');
         const ll = level.toString(16).padStart(2, '0');
-        const detected = `avc1.${pp}${cc}${ll}`;
+        const sig = `${pp}${cc}${ll}`;
+        if (sig === this._checkedSpsSig) return;
+        this._checkedSpsSig = sig;
 
-        if (detected !== this._codec) {
-          this._codec = detected;
-          if (this._decoder && this._decoder.state !== 'closed') {
-            try {
-              this._decoderCfg = { ...this._decoderCfg, codec: detected };
-              this._decoder.configure(this._decoderCfg);
-              this._waitingForKeyframe = true;
-            } catch (_) { }
-          }
+        // Many Android hardware encoders report level 1.0 (0x0a) even for 720p/1080p portrait;
+        // clamp WebCodecs codec level to >= 3.1 (0x1f) so VideoDecoder never rejects frames.
+        const safeLl = Math.max(level, 0x1f).toString(16).padStart(2, '0');
+        const candidates = profile === 0x42
+          ? [`avc1.42E0${safeLl.toUpperCase()}`, `avc1.${pp}${cc}${safeLl}`, 'avc1.42E01F', 'avc1.640020']
+          : [`avc1.${pp}${cc}${safeLl}`, 'avc1.640020', 'avc1.42E01F'];
+
+        if (typeof VideoDecoder?.isConfigSupported === 'function') {
+          const hwMode = this._decoderCfg?.hardwareAcceleration || 'prefer-software';
+          (async () => {
+            for (const cand of candidates) {
+              try {
+                const res = await VideoDecoder.isConfigSupported({ codec: cand, optimizeForLatency: true, hardwareAcceleration: hwMode });
+                if (res?.supported) {
+                  if (!this._destroyed && this._frameCount === 0 && cand !== this._codec) {
+                    this._codec = cand;
+                    this._initDecoder(cand, hwMode);
+                    this.requestKeyframe();
+                  }
+                  return;
+                }
+              } catch (_) { }
+            }
+          })();
         }
         return;
       }

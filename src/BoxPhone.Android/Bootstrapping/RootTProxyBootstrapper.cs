@@ -181,8 +181,9 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
           "dns": {
             "servers": [
               {
+                "type": "tcp",
                 "tag": "remote-dns",
-                "address": "tcp://8.8.8.8",
+                "server": "8.8.8.8",
                 "detour": "socks-out"
               }
             ],
@@ -194,8 +195,7 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
               "type": "redirect",
               "tag": "redir-in",
               "listen": "127.0.0.1",
-              "listen_port": {{RedirPort}},
-              "sniff": true
+              "listen_port": {{RedirPort}}
             },
             {
               "type": "direct",
@@ -212,17 +212,22 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
               "server_port": {{SocksPort}},
               "version": "5",
               "udp_over_tcp": true
-            },
-            {
-              "type": "dns",
-              "tag": "dns-out"
             }
           ],
           "route": {
             "rules": [
               {
                 "inbound": ["dns-in"],
-                "outbound": "dns-out"
+                "action": "sniff"
+              },
+              {
+                "inbound": ["dns-in"],
+                "protocol": "dns",
+                "action": "hijack-dns"
+              },
+              {
+                "inbound": ["redir-in"],
+                "action": "sniff"
               }
             ],
             "final": "socks-out"
@@ -326,10 +331,13 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         # 2) Start sing-box under dedicated GID {{BypassGid}} to prevent OUTPUT routing loops
         chmod 755 {{BinaryPath}}
         chmod 644 {{ConfigPath}}
-        if su 0:{{BypassGid}} -c "true" >/dev/null 2>&1; then
+        if [ "$(su -g {{BypassGid}} -c "id -g" 2>/dev/null)" = "{{BypassGid}}" ]; then
+          su -g {{BypassGid}} -c "nohup {{BinaryPath}} run -c {{ConfigPath}} >/data/local/tmp/sing-box.log 2>&1 &"
+        elif [ "$(su 0:{{BypassGid}} -c "id -g" 2>/dev/null)" = "{{BypassGid}}" ]; then
           su 0:{{BypassGid}} -c "nohup {{BinaryPath}} run -c {{ConfigPath}} >/data/local/tmp/sing-box.log 2>&1 &"
         else
-          su -g {{BypassGid}} -c "nohup {{BinaryPath}} run -c {{ConfigPath}} >/data/local/tmp/sing-box.log 2>&1 &"
+          echo "ERROR_GID_SWITCH_FAILED" >&2
+          exit 1
         fi
         sleep 0.4
         sb_pid=""

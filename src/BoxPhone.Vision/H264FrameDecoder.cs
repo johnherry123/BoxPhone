@@ -572,7 +572,7 @@ public sealed class H264FrameDecoder : IAsyncDisposable
         SwsContext* newCtx = ffmpeg.sws_getContext(
             srcW, srcH, srcFmt,
             TargetWidth, TargetHeight, AVPixelFormat.AV_PIX_FMT_BGR24,
-            ffmpeg.SWS_BILINEAR, null, null, null);
+            ffmpeg.SWS_BICUBIC, null, null, null);
 
         if (newCtx == null)
         {
