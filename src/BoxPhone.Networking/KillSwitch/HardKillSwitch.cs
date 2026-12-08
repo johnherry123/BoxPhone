@@ -137,6 +137,7 @@ public sealed class HardKillSwitch : IKillSwitch
         iptables -t filter -A BP_KS_FILTER -o lo -d 127.0.0.1/32 -p udp --dport {{localDnsPort}} -j ACCEPT
         iptables -t filter -A BP_KS_FILTER -o lo -j ACCEPT
         iptables -t filter -A BP_KS_FILTER -d 127.0.0.0/8 -j ACCEPT
+        iptables -t filter -A BP_KS_FILTER -p udp --sport 68 --dport 67 -j ACCEPT
         iptables -t filter -A BP_KS_FILTER -m owner --gid-owner {{bypassGid}} -d 127.0.0.1/32 -j ACCEPT
         iptables -t filter -A BP_KS_FILTER -o {{physicalIface}} -p tcp ! -d 127.0.0.1/32 -j REJECT --reject-with tcp-reset
         iptables -t filter -A BP_KS_FILTER -o {{physicalIface}} -p udp ! -d 127.0.0.1/32 -j REJECT --reject-with icmp-port-unreachable

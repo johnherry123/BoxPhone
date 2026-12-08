@@ -63,17 +63,28 @@ internal static class AdbConstants
     // Android input device ID injected into UHID (matches scrcpy source)
     public const int    VirtualTouchscreenId = unchecked((int)0xFFFF_FFFF); // -1 signed
 
-    // UHID bus type: BUS_VIRTUAL = 0x06
-    public const ushort UhidBusVirtual    = 0x0006;
-    // HID report descriptor for a hardware-like Digitizer Touch Screen (INPUT_PROP_DIRECT).
-    // Report layout (6 bytes, no Report ID):
-    //   [0]    bit 0 = Tip Switch (BTN_TOUCH), bit 1 = In Range (BTN_TOOL_FINGER), bits 2..7 = 0
-    //   [1]    Tip Pressure (0..255 -> ABS_PRESSURE)
-    //   [2..3] X (0..32767 uint16 LE -> ABS_X)
-    //   [4..5] Y (0..32767 uint16 LE -> ABS_Y)
+    // UHID bus type & realistic physical device metadata (BUS_I2C = 0x18 replaces BUS_VIRTUAL = 0x06)
+    public const ushort UhidBusI2c                   = 0x0018;
+    public const string DefaultUhidTouchName         = "synaptics_dsx";
+    public const ushort DefaultUhidTouchVendorId     = 0x06CB;
+    public const ushort DefaultUhidTouchProductId    = 0x7E7E;
+    public const string DefaultUhidKeyboardName      = "gpio-keys";
+    public const ushort DefaultUhidKeyboardVendorId  = 0x0001;
+    public const ushort DefaultUhidKeyboardProductId = 0x0001;
+    // HID Multi-Touch report descriptor (Usage Page 0x0D Digitizer, Usage 0x04 Touch Screen).
+    // Including Contact Identifier (0x51) + Contact Count (0x54) assigns HID_GROUP_MULTITOUCH
+    // so the Linux kernel binds hid-multitouch, sets INPUT_PROP_DIRECT (TOUCH_SCREEN / mode - DIRECT),
+    // and emits standard ABS_MT_* events without needing any device-specific .idc file.
+    // Report layout (8 bytes, no Report ID):
+    //   [0]    bit 0 = Tip Switch (1=down/move, 0=up), bits 1..7 = 0
+    //   [1]    Contact Identifier (0..9 -> ABS_MT_TRACKING_ID / slot)
+    //   [2]    Tip Pressure (0..255 -> ABS_MT_PRESSURE)
+    //   [3..4] X (0..32767 uint16 LE -> ABS_MT_POSITION_X)
+    //   [5..6] Y (0..32767 uint16 LE -> ABS_MT_POSITION_Y)
+    //   [7]    Contact Count (1)
     public static readonly byte[] UhidTouchscreenDescriptor = [
         0x05, 0x0d,        // Usage Page (Digitizer)
-        0x09, 0x04,        // Usage (Touch Screen) -> Kernel sets INPUT_PROP_DIRECT
+        0x09, 0x04,        // Usage (Touch Screen) -> hid-multitouch sets INPUT_PROP_DIRECT
         0xa1, 0x01,        // Collection (Application)
         0x09, 0x22,        //   Usage (Finger)
         0xa1, 0x02,        //   Collection (Logical)
@@ -83,25 +94,31 @@ internal static class AdbConstants
         0x75, 0x01,        //     Report Size (1)
         0x95, 0x01,        //     Report Count (1)
         0x81, 0x02,        //     Input (Data,Var,Abs)
-        0x09, 0x32,        //     Usage (In Range)
-        0x81, 0x02,        //     Input (Data,Var,Abs)
-        0x95, 0x06,        //     Report Count (6)
+        0x95, 0x07,        //     Report Count (7)
         0x81, 0x03,        //     Input (Const,Var,Abs)
-        0x09, 0x30,        //     Usage (Tip Pressure)
-        0x15, 0x00,        //     Logical Minimum (0)
-        0x26, 0xff, 0x00,  //     Logical Maximum (255)
+        0x09, 0x51,        //     Usage (Contact Identifier)
+        0x25, 0x09,        //     Logical Maximum (9)
         0x75, 0x08,        //     Report Size (8)
         0x95, 0x01,        //     Report Count (1)
+        0x81, 0x02,        //     Input (Data,Var,Abs)
+        0x09, 0x30,        //     Usage (Tip Pressure)
+        0x26, 0xff, 0x00,  //     Logical Maximum (255)
         0x81, 0x02,        //     Input (Data,Var,Abs)
         0x05, 0x01,        //     Usage Page (Generic Desktop)
         0x09, 0x30,        //     Usage (X)
         0x09, 0x31,        //     Usage (Y)
-        0x15, 0x00,        //     Logical Minimum (0)
         0x26, 0xff, 0x7f,  //     Logical Maximum (32767)
         0x75, 0x10,        //     Report Size (16)
         0x95, 0x02,        //     Report Count (2)
         0x81, 0x02,        //     Input (Data,Var,Abs)
         0xc0,              //   End Collection
+        0x05, 0x0d,        //   Usage Page (Digitizer)
+        0x09, 0x54,        //   Usage (Contact Count)
+        0x15, 0x00,        //   Logical Minimum (0)
+        0x25, 0x0a,        //   Logical Maximum (10)
+        0x75, 0x08,        //   Report Size (8)
+        0x95, 0x01,        //   Report Count (1)
+        0x81, 0x02,        //   Input (Data,Var,Abs)
         0xc0               // End Collection
     ];
 

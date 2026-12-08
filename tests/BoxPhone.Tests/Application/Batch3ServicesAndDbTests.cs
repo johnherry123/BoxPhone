@@ -62,7 +62,8 @@ public sealed class Batch3ServicesAndDbTests
         {
             var db = modScope.ServiceProvider.GetRequiredService<BoxPhoneDbContext>();
             var tpl = (await db.ApprovedProfileTemplates.FindAsync(tplA))!;
-            tpl.ForceReinstallApks = false;
+            tpl.ForceReinstallApks.Should().BeFalse(because: "default reset template must preserve natural APK install metadata");
+            tpl.ForceReinstallApks = true;
             await db.SaveChangesAsync();
         }
 
@@ -73,7 +74,7 @@ public sealed class Batch3ServicesAndDbTests
         {
             var db = checkScope.ServiceProvider.GetRequiredService<BoxPhoneDbContext>();
             var tpl = (await db.ApprovedProfileTemplates.FindAsync(tplA))!;
-            tpl.ForceReinstallApks.Should().BeFalse(because: "operator edit must survive restart");
+            tpl.ForceReinstallApks.Should().BeTrue(because: "operator edit must survive restart");
 
             using var cmd = db.Database.GetDbConnection().CreateCommand();
             if (cmd.Connection!.State != System.Data.ConnectionState.Open) cmd.Connection.Open();

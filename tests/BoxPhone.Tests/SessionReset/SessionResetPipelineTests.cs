@@ -270,6 +270,7 @@ public sealed class SessionResetPipelineTests
         var installCreateCmd = hw.ShellHistory.Single(c => c.Command.Contains("pm install-create", StringComparison.Ordinal));
         installCreateCmd.Command.Should().Contain("-i \"com.android.vending\"");
         installCreateCmd.KillState.Should().Be(KillSwitchState.Active);
+        hw.ShellHistory.Should().NotContain(h => h.Command.Contains("input keyevent", StringComparison.OrdinalIgnoreCase));
 
         // Audit row persisted in SQLite
         using (var check = sp.CreateScope())
@@ -815,5 +816,145 @@ public sealed class SessionResetPipelineTests
         outcome.FailedStep.Should().Be(3);
         outcome.Message.Should().Contain("Root");
         ks.GetState(serial).Should().Be(KillSwitchState.Active);
+    }
+
+    // -----------------------------------------------------------------------
+    // Step 2 Proxy Cooldown Heartbeat: Slow RotateIpAsync streams live ticks
+    // -----------------------------------------------------------------------
+    [Fact]
+    public async Task SlowStep2Rotation_StreamsElapsedHeartbeatProgress_WithoutDuplicatingStepInvariantsOrRacingStep3()
+    {
+        const string serial = "RESET-HB-01";
+        const string oldIp  = "118.69.10.21";
+        const string newIp  = "171.224.88.100";
+
+        await using var sqlite = new SqliteConnection("Data Source=:memory:");
+        await sqlite.OpenAsync();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDbContext<BoxPhoneDbContext>(o => o.UseSqlite(sqlite));
+        await using var sp = services.BuildServiceProvider();
+
+        using (var seed = sp.CreateScope())
+        {
+            var db = seed.ServiceProvider.GetRequiredService<BoxPhoneDbContext>();
+            await db.Database.EnsureCreatedAsync();
+            db.ProxyProfiles.Add(new ProxyProfileEntity
+            {
+                Id = "prx-hb-1", Name = "VNPT HB", Type = "ExternalSocks5", Host = "127.0.0.1", Port = 10801
+            });
+            db.ApprovedProfileTemplates.Add(new ApprovedProfileTemplateEntity
+            {
+                Id                = "tpl-hb-01",
+                Name              = "Shopee HB Template",
+                IsApproved        = true,
+                TargetPackagesCsv = "com.shopee.vn",
+                Locale            = "vi-VN"
+            });
+            db.Devices.Add(new DeviceEntity
+            {
+                Serial             = serial,
+                AssignedProxyId    = "prx-hb-1",
+                ApprovedTemplateId = "tpl-hb-01",
+                LastKnownIp        = oldIp,
+                NetworkMode        = "pc-proxy"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var killSwitch = new HardKillSwitch(TestLoggerFactory.Create<HardKillSwitch>());
+        killSwitch.Release(serial);
+
+        await using var supervisor = new DeviceActorSupervisor(TestLoggerFactory.Create<DeviceActorSupervisor>());
+        await using var actor = new DeviceActor(
+            TestLoggerFactory.Create<DeviceActor>(),
+            new DeviceDescriptor(serial, "Pixel 3 XL", "Google", 1440, 2960, 10801),
+            Substitute.For<IHardwareInputSink>(),
+            Substitute.For<IVideoFrameSource>(),
+            Substitute.For<IUpstreamProxy>(),
+            killSwitch);
+        actor.MarkBootstrapped();
+        supervisor.Register(actor);
+
+        async Task<IpRotationResult> DelayRotateAsync(CancellationToken tok)
+        {
+            await Task.Delay(180, tok);
+            return new IpRotationResult(
+                true, newIp, oldIp, "AS45899", "VNPT VinaPhone", true, 18, "Asia/Ho_Chi_Minh");
+        }
+
+        var proxy = Substitute.For<IUpstreamProxy>();
+        proxy.RotateIpAsync(Arg.Any<CancellationToken>())
+            .Returns(ci => new ValueTask<IpRotationResult>(DelayRotateAsync(ci.Arg<CancellationToken>())));
+        proxy.ConnectUpstreamAsync("ip-api.com", 80, Arg.Any<CancellationToken>())
+            .Returns(_ => new ValueTask<Socket>(CreateLoopbackIpApiSocketAsync(newIp, hosting: false)));
+
+        var proxyFactory = Substitute.For<IUpstreamProxyFactory>();
+        proxyFactory.Create(serial).Returns(proxy);
+
+        var netCoord = new PcUsbNetworkCoordinator(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance,
+            killSwitch,
+            supervisor,
+            TestLoggerFactory.Create<PcUsbNetworkCoordinator>(),
+            allowUnrootedVpnFallback: false,
+            proxyFactoryOverride:     proxyFactory,
+            pcWanIpOverride:          _ => Task.FromResult("14.161.1.1"));
+
+        var hw = new RecordingHardwareOps(
+            killSwitch,
+            serial,
+            inDeviceReportedIp: newIp,
+            screenPngBytes:     BuildSyntheticPng(colorfulUi: true));
+
+        var publishedLock = new object();
+        var published = new List<SessionResetProgressDto>();
+        var telemetry = Substitute.For<ITelemetryPublisher>();
+        telemetry.PublishAsync(TelemetryEvents.OnSessionResetProgress, Arg.Any<object?>(), Arg.Any<CancellationToken>())
+            .Returns(ci =>
+            {
+                if (ci.ArgAt<object?>(1) is SessionResetProgressDto dto)
+                {
+                    lock (publishedLock)
+                        published.Add(dto);
+                }
+                return Task.CompletedTask;
+            });
+
+        var rawInvariantCalls = new List<(int Step, KillSwitchState KillState)>();
+        var orchestrator = new DeviceSessionResetOrchestrator(
+            scopeFactory:             sp.GetRequiredService<IServiceScopeFactory>(),
+            killSwitch:               killSwitch,
+            supervisor:               supervisor,
+            netCoordinator:           netCoord,
+            proxyFactory:             proxyFactory,
+            hardwareOperations:       hw,
+            log:                      TestLoggerFactory.Create<DeviceSessionResetOrchestrator>(),
+            appLaunchVerifyDelayMs:   5,
+            pcWanIpOverride:          _ => Task.FromResult("14.161.1.1"),
+            stepInvariantObserver:    (step, ksState) => rawInvariantCalls.Add((step, ksState)),
+            telemetry:                telemetry,
+            step2HeartbeatIntervalMs: 25);
+
+        var outcome = await orchestrator.ExecuteResetAsync(serial);
+
+        outcome.Success.Should().BeTrue(outcome.Message);
+        rawInvariantCalls.Count(x => x.Step == 2).Should().Be(3, "heartbeat ticks must not invoke extra step invariants beyond Step 2 entry/completion");
+        rawInvariantCalls.Where(x => x.Step <= 4).Should().OnlyContain(x => x.KillState == KillSwitchState.Active);
+
+        List<SessionResetProgressDto> snapshot;
+        lock (publishedLock)
+            snapshot = [.. published];
+
+        var heartbeatTicks = snapshot
+            .Where(p => p.Step == 2 && p.Status == "Running" && p.StepTitle.Contains("s)", StringComparison.Ordinal))
+            .ToList();
+        heartbeatTicks.Count.Should().BeGreaterThanOrEqualTo(2);
+        heartbeatTicks.Should().OnlyContain(p => p.KillSwitchLocked && p.Message.Contains("Bước 2/6", StringComparison.Ordinal));
+
+        int firstStep3Idx = snapshot.FindIndex(p => p.Step == 3);
+        firstStep3Idx.Should().BeGreaterThan(0);
+        snapshot.Skip(firstStep3Idx).Should().NotContain(p => p.Step == 2);
     }
 }

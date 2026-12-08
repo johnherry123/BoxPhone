@@ -97,16 +97,19 @@ if ($adbEnabled -eq "0" -and ($devSet -eq "0" -or $devSet -eq "null")) {
 }
 
 # ===========================================================================
-# CRITERION 3 -- WiFi OFF, Location OFF, WiFi passive scan OFF
+# CRITERION 3 -- Location OFF, WiFi passive scan OFF; Wi-Fi allowed when KeepUnderlyingNetwork=true
 # ===========================================================================
-Write-Host "[ C3 ] WiFi / Location / WiFi-scan all disabled" -ForegroundColor White
+Write-Host "[ C3 ] Location / WiFi-scan disabled (Wi-Fi allowed when KeepUnderlyingNetwork=true)" -ForegroundColor White
 $wifiOn   = AdbShell "settings get global wifi_on"
 $locMode  = AdbShell "settings get secure location_mode"
 $wifiScan = AdbShell "settings get global wifi_scan_always_enabled"
-if ($wifiOn -eq "0" -and $locMode -eq "0" -and $wifiScan -eq "0") {
-    $results.Add((Pass "C3: Radio silence" "wifi=$wifiOn  location=$locMode  wifiScan=$wifiScan"))
+$appCfgPath = Join-Path (Split-Path -Parent $PSScriptRoot) "src\BoxPhone.Server\appsettings.json"
+$keepWifiCfg = (Test-Path $appCfgPath) -and ((Get-Content $appCfgPath -Raw) -match '"KeepUnderlyingNetwork"\s*:\s*true')
+$wifiAllowed = ($wifiOn -eq "0") -or ($keepWifiCfg -and $wifiOn -eq "1")
+if ($wifiAllowed -and $locMode -eq "0" -and $wifiScan -eq "0") {
+    $results.Add((Pass "C3: Radio stealth" "wifi=$wifiOn (KeepUnderlyingNetwork=$keepWifiCfg)  location=$locMode  wifiScan=$wifiScan"))
 } else {
-    $results.Add((Fail "C3: Radio silence" "wifi=$wifiOn  location=$locMode  wifiScan=$wifiScan  (all must be 0)"))
+    $results.Add((Fail "C3: Radio stealth" "wifi=$wifiOn (KeepUnderlyingNetwork=$keepWifiCfg)  location=$locMode  wifiScan=$wifiScan"))
 }
 
 # ===========================================================================

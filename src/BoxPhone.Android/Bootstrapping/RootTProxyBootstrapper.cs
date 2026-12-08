@@ -10,9 +10,9 @@
 //     Samsung Note 9 / Exynos / Snapdragon kernels without needing xt_TPROXY)
 //     + DNS inbound on 127.0.0.1:10853, routed to SOCKS5 127.0.0.1:10800
 //     (`udp_over_tcp: true` over `adb reverse` to PC).
-//   • Creates internal dummy interface `bp0` (10.254.0.1/30) as default route
-//     so the Linux kernel never fails connect() with ENETUNREACH when wlan0
-//     and rmnet0 are down.
+//   • Reuses kernel default interface `dummy0` (10.254.0.1/30) as default route
+//     (eliminating custom `bp0` interface names) so the Linux kernel never fails connect()
+//     with ENETUNREACH when wlan0 and rmnet0 are down.
 //   • Rejects all non-DNS UDP in filter OUTPUT (`icmp-port-unreachable`) so
 //     Shopee / TikTok QUIC (HTTP/3) immediately falls back to TCP TLS 443
 //     with zero UDP leakage.
@@ -45,12 +45,25 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
     private const int    DnsPort     = 10853;
     private const int    SocksPort   = 10800;
 
+    public const string DefaultDummyInterface = "dummy0";
+    public const string LegacyDummyInterface  = "bp0";
+
+    /// <summary>
+    /// Removes any leftover legacy <c>bp0</c> dummy interface cleanly without touching
+    /// <c>BP_NAT_OUT</c>, <c>BP_FLT_OUT</c>, or <c>NOT_VPN</c>.
+    /// </summary>
+    public const string LegacyInterfaceCleanupCommand =
+        "su -c 'ip link set bp0 down 2>/dev/null || true; ip link del bp0 2>/dev/null || true' 2>/dev/null || true";
+
     public static string HealthProbeCommand =>
         $"[ -f {ReadyMarker} ] && " +
+        $"! ip link show {LegacyDummyInterface} >/dev/null 2>&1 && " +
         $"su -c 'pidof sing-box >/dev/null 2>&1 && " +
-        $"ip addr show bp0 2>/dev/null | grep -q 10.254.0.1 && " +
+        $"ip addr show {DefaultDummyInterface} 2>/dev/null | grep -q 10.254.0.1 && " +
         $"iptables -t nat -L BP_NAT_OUT -n 2>/dev/null | grep -q {RedirPort} && " +
-        $"iptables -t filter -L BP_FLT_OUT -n 2>/dev/null | grep -q REJECT' && " +
+        $"iptables -t filter -L BP_FLT_OUT -n 2>/dev/null | grep -q REJECT && " +
+        $"iptables -t filter -C BP_FLT_OUT -p udp --sport 68 --dport 67 -j RETURN 2>/dev/null && " +
+        $"iptables -t filter -C BP_FLT_OUT -m owner --gid-owner {BypassGid} ! -o lo -j REJECT --reject-with icmp-port-unreachable 2>/dev/null' && " +
         "echo BP_SINGBOX_ACTIVE || echo NO_ROOT_MARKER";
 
     public string StrategyName => "RootTProxy";
@@ -91,8 +104,10 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
             await _adb.ShellCommandAsync(
                 serial,
                 RadioCommands.Apply(_keepUnderlyingNetwork) + "; " +
+                $"settings put global captive_portal_mode {(_keepUnderlyingNetwork ? 1 : 0)}; " +
                 ProxyCommands.ClearSystemHttpProxy,
                 ct);
+            await ApplyStealthRootProtectionAsync(serial, ct);
             _log.LogDebug("[{S}] Root sing-box REDIRECT tunnel already active, skipping re-init.", serial);
             return true;
         }
@@ -139,14 +154,15 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         await _adb.ShellCommandAsync(
             serial,
             RadioCommands.Apply(_keepUnderlyingNetwork) + "; " +
+            $"settings put global captive_portal_mode {(_keepUnderlyingNetwork ? 1 : 0)}; " +
             ProxyCommands.ClearSystemHttpProxy + "; " +
             ProxyCommands.CleanupLegacyVpnPackages,
             ct);
 
         if (localBinaryBytes is not null)
         {
-            await _adb.PushFileAsync(serial, localBinaryBytes, BinaryPath, 0x1ED, ct); // 0755
-            await _adb.ShellCommandAsync(serial, $"su -c 'chown 0:{BypassGid} {BinaryPath} 2>/dev/null; chmod 755 {BinaryPath}'", ct);
+            await _adb.PushFileAsync(serial, localBinaryBytes, BinaryPath, 0x1E8, ct); // 0750
+            await _adb.ShellCommandAsync(serial, $"su -c 'chown 0:{BypassGid} {BinaryPath} 2>/dev/null; chmod 750 {BinaryPath}'", ct);
         }
 
         // 5. Push canonical sing-box JSON configuration:
@@ -155,17 +171,20 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         //    - socks5 outbound 127.0.0.1:10800 with udp_over_tcp: true (adb reverse to PC Socks5TunnelBridge)
         string singBoxJson = BuildSingBoxConfigJson();
         byte[] configBytes = Encoding.UTF8.GetBytes(singBoxJson);
-        await _adb.PushFileAsync(serial, configBytes, ConfigPath, 0x1A4, ct); // 0644
+        await _adb.PushFileAsync(serial, configBytes, ConfigPath, 0x1A0, ct); // 0640
 
-        // 6. Configure dummy route bp0, launch sing-box under GID 23333, and apply atomic iptables rules
+        // 6. Configure kernel dummy0 route (and remove legacy bp0), launch sing-box under GID 23333, and apply atomic iptables rules
         string setupScript = BuildBootstrapRootScript(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
 
         string result = await _adb.ShellCommandAsync(serial, setupScript, ct);
         bool success = result.Contains("BP_SINGBOX_SETUP_DONE", StringComparison.Ordinal);
 
         if (success)
-            _log.LogInformation("[{S}] Root sing-box REDIRECT tunnel active (GID={Gid}, TCP->{Redir}, DNS->{Dns}, QUIC=REJECT, SOCKS5->127.0.0.1:{Socks}).",
-                serial, BypassGid, RedirPort, DnsPort, SocksPort);
+        {
+            await ApplyStealthRootProtectionAsync(serial, ct);
+            _log.LogInformation("[{S}] Root sing-box REDIRECT tunnel active (GID={Gid}, TCP->{Redir}, DNS->{Dns}, QUIC=REJECT, SOCKS5->127.0.0.1:{Socks}, KeepWifi={Keep}).",
+                serial, BypassGid, RedirPort, DnsPort, SocksPort, _keepUnderlyingNetwork);
+        }
         else
             _log.LogError("[{S}] Root sing-box REDIRECT setup failed: {Out}", serial, result);
 
@@ -235,8 +254,99 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         }
         """).Replace("\r\n", "\n", StringComparison.Ordinal);
 
+    private static readonly string[] DefaultDenyListTargets =
+    [
+        "com.android.vending|com.android.vending",
+        "com.google.android.gms|com.google.android.gms",
+        "com.google.android.gms|com.google.android.gms.unstable",
+        "com.shopee.vn|com.shopee.vn",
+        "com.shopee.vn|com.shopee.vn:phoenix",
+        "com.shopee.vn|com.shopee.vn:safemode",
+        "com.shopee.vn|com.shopee.vn:widget",
+        "com.shopee.vn|com.shopee.vn:wvvvuvww",
+        "com.shopee.vn|com.shopee.vn:CoreService",
+        "com.shopee.vn|com.shopee.feniks.supply",
+        "com.shopee.vn|com.shopee.feniks.survey",
+        "com.shopee.vn|com.shopee.feniks.switch",
+        "com.shopee.vn|com.shopee.feniks.symbol",
+        "com.shopee.vn|com.shopee.feniks.syntax"
+    ];
+
+    /// <summary>
+    /// Synchronizes Magisk DenyList (including Shopee's hidden Feniks/isolated security processes),
+    /// hardens <c>/data/local/tmp/sing-box*</c> file permissions, and resets exposed unlocked-bootloader
+    /// system properties cleanly via <c>resetprop</c> (best-effort, non-fatal).
+    /// </summary>
+    public static string BuildStealthRootProtectionCommand(IEnumerable<string>? extraPackages = null)
+    {
+        var sb = new StringBuilder();
+        sb.Append("su -c '");
+        sb.Append($"chown 0:{BypassGid} {BinaryPath} {ConfigPath} /data/local/tmp/sing-box.log 2>/dev/null || true; ");
+        sb.Append($"chmod 750 {BinaryPath} 2>/dev/null || true; ");
+        sb.Append($"chmod 640 {ConfigPath} 2>/dev/null || true; ");
+        sb.Append("chmod 660 /data/local/tmp/sing-box.log 2>/dev/null || true; ");
+        sb.Append("if command -v magisk >/dev/null 2>&1; then ");
+        sb.Append("magisk --sqlite \"UPDATE policies SET notification=0 WHERE uid=2000;\" 2>/dev/null || true; ");
+        sb.Append("magisk --denylist enable 2>/dev/null || true; ");
+        foreach (string item in DefaultDenyListTargets)
+        {
+            string[] parts = item.Split('|');
+            sb.Append($"magisk --denylist add {parts[0]} {parts[1]} 2>/dev/null || true; ");
+        }
+        if (extraPackages is not null)
+        {
+            foreach (string raw in extraPackages)
+            {
+                string trimmed = raw.Trim();
+                if (!string.IsNullOrEmpty(trimmed) &&
+                    trimmed.All(c => char.IsLetterOrDigit(c) || c is '.' or '_'))
+                {
+                    sb.Append($"magisk --denylist add {trimmed} 2>/dev/null || true; ");
+                }
+            }
+        }
+        sb.Append("fi; ");
+        sb.Append("RP=$(command -v resetprop 2>/dev/null || ls /debug_ramdisk/resetprop /data/adb/magisk/resetprop 2>/dev/null | head -n 1); ");
+        sb.Append("if [ -n \"$RP\" ] && [ \"$(getprop ro.boot.verifiedbootstate 2>/dev/null)\" != \"green\" ]; then ");
+        sb.Append("\"$RP\" -n ro.boot.verifiedbootstate green 2>/dev/null || true; ");
+        sb.Append("\"$RP\" -n ro.boot.flash.locked 1 2>/dev/null || true; ");
+        sb.Append("\"$RP\" -n ro.boot.vbmeta.device_state locked 2>/dev/null || true; ");
+        sb.Append("\"$RP\" -n ro.boot.veritymode enforcing 2>/dev/null || true; ");
+        sb.Append("\"$RP\" -n sys.oem_unlock_allowed 0 2>/dev/null || true; ");
+        sb.Append("fi' 2>/dev/null || true");
+        return sb.ToString();
+    }
+
+    public async ValueTask ApplyStealthRootProtectionAsync(string serial, CancellationToken ct = default, IEnumerable<string>? extraPackages = null)
+    {
+        try
+        {
+            await _adb.ShellCommandAsync(serial, BuildStealthRootProtectionCommand(extraPackages), ct);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _log.LogDebug(ex, "[{S}] Non-fatal stealth root protection warning.", serial);
+        }
+    }
+
+    public async ValueTask CleanupLegacyInterfaceAsync(string serial, CancellationToken ct = default)
+    {
+        try
+        {
+            await _adb.ShellCommandAsync(serial, LegacyInterfaceCleanupCommand, ct);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _log.LogDebug(ex, "[{S}] Non-fatal legacy bp0 cleanup warning.", serial);
+        }
+    }
+
     public static string BuildStealthTProxyScript(long unixEpochSeconds, int localRedirPort = RedirPort, int localDnsPort = DnsPort) => ($$"""
         su -c '
+        ip link set {{LegacyDummyInterface}} down 2>/dev/null || true
+        ip link del {{LegacyDummyInterface}} 2>/dev/null || true
         # 1. Sync system UTC clock + Asia/Ho_Chi_Minh timezone (fixes SSL Handshake), uninstall third-party VPN APKs & clear static http_proxy
         date -u @{{unixEpochSeconds}} >/dev/null 2>&1 || true
         setprop persist.sys.timezone Asia/Ho_Chi_Minh 2>/dev/null || true
@@ -244,10 +354,10 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         for vp in hev.sockstun moe.zhs.sockstun com.cloudflare.onedotonedotonedotone; do
             pm uninstall $vp >/dev/null 2>&1 || cmd package uninstall $vp >/dev/null 2>&1 || true
         done
-        settings put global http_proxy :0
-        settings delete global http_proxy 2>/dev/null || true
-        settings delete global global_http_proxy_host 2>/dev/null || true
-        settings delete global global_http_proxy_port 2>/dev/null || true
+        settings put global http_proxy :0 >/dev/null 2>&1 || true
+        settings delete global http_proxy >/dev/null 2>&1 || true
+        settings delete global global_http_proxy_host >/dev/null 2>&1 || true
+        settings delete global global_http_proxy_port >/dev/null 2>&1 || true
 
         # 2. Ensure core Google Play / DownloadManager / WebView packages are always enabled
         for pkg in com.google.android.webview com.google.android.gsf com.google.android.gms com.android.vending com.android.providers.downloads com.android.providers.downloads.ui; do
@@ -265,6 +375,8 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         iptables -A OUTPUT -d 127.0.0.1/32 -p tcp --dport {{localRedirPort}} -j ACCEPT 2>/dev/null || true
         iptables -A OUTPUT -d 127.0.0.1/32 -p tcp --dport {{localDnsPort}} -j ACCEPT 2>/dev/null || true
         iptables -A OUTPUT -d 127.0.0.1/32 -p udp --dport {{localDnsPort}} -j ACCEPT 2>/dev/null || true
+        iptables -A OUTPUT -p udp --sport 68 --dport 67 -j RETURN 2>/dev/null || true
+        iptables -A OUTPUT -m owner --gid-owner {{BypassGid}} ! -o lo -j REJECT --reject-with icmp-port-unreachable 2>/dev/null || true
         iptables -A OUTPUT -m owner --gid-owner {{BypassGid}} -j RETURN
         iptables -A OUTPUT -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable
         iptables -A OUTPUT -p udp --dport 80 -j REJECT --reject-with icmp-port-unreachable
@@ -301,10 +413,9 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         su -c '
         set -e
         rm -f {{ReadyMarker}}
-        for p in /proc/[0-9]*/cmdline; do
-          spid=${p#/proc/}; spid=${spid%/cmdline}
-          [ "$spid" = "$$" ] && continue
-          tr "\0" " " < "$p" 2>/dev/null | grep -q "^{{BinaryPath}} run" && kill -9 "$spid" 2>/dev/null || true
+        for oldpid in $(pidof sing-box 2>/dev/null || true); do
+          [ "$oldpid" = "$$" ] && continue
+          kill -9 "$oldpid" 2>/dev/null || true
         done
 
         # 0) Sync UTC clock + Asia/Ho_Chi_Minh timezone, remove third-party VPN packages, clear static proxy & enable core Play Store / WebView packages
@@ -314,40 +425,51 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         for vp in hev.sockstun moe.zhs.sockstun com.cloudflare.onedotonedotonedotone; do
           pm uninstall $vp >/dev/null 2>&1 || cmd package uninstall $vp >/dev/null 2>&1 || true
         done
-        settings put global http_proxy :0
-        settings delete global http_proxy 2>/dev/null || true
-        settings delete global global_http_proxy_host 2>/dev/null || true
-        settings delete global global_http_proxy_port 2>/dev/null || true
+        settings put global http_proxy :0 >/dev/null 2>&1 || true
+        settings delete global http_proxy >/dev/null 2>&1 || true
+        settings delete global global_http_proxy_host >/dev/null 2>&1 || true
+        settings delete global global_http_proxy_port >/dev/null 2>&1 || true
         for pkg in com.google.android.webview com.google.android.gsf com.google.android.gms com.android.vending com.android.providers.downloads com.android.providers.downloads.ui; do
           pm enable $pkg >/dev/null 2>&1 || true
         done
 
-        # 1) Dummy interface + default route so connect() never fails with ENETUNREACH when wlan0 & rmnet0 are off
-        ip link add bp0 type dummy 2>/dev/null || true
-        ip link set bp0 up
-        ip addr replace 10.254.0.1/30 dev bp0 2>/dev/null || ip addr add 10.254.0.1/30 dev bp0 2>/dev/null || true
-        ip route replace default dev bp0
+        # 1) Remove any legacy custom bp0 interface cleanly, then use kernel default dummy0 so connect() never fails with ENETUNREACH
+        ip link set {{LegacyDummyInterface}} down 2>/dev/null || true
+        ip link del {{LegacyDummyInterface}} 2>/dev/null || true
+        if ! ip link show {{DefaultDummyInterface}} >/dev/null 2>&1; then
+          ip link add {{DefaultDummyInterface}} type dummy 2>/dev/null || true
+        fi
+        ip link set {{DefaultDummyInterface}} up
+        ip addr replace 10.254.0.1/30 dev {{DefaultDummyInterface}} 2>/dev/null || ip addr add 10.254.0.1/30 dev {{DefaultDummyInterface}} 2>/dev/null || true
+        ip route replace default dev {{DefaultDummyInterface}}
 
         # 2) Start sing-box under dedicated GID {{BypassGid}} to prevent OUTPUT routing loops
-        chmod 755 {{BinaryPath}}
-        chmod 644 {{ConfigPath}}
+        touch /data/local/tmp/sing-box.log
+        chown 0:{{BypassGid}} {{BinaryPath}} {{ConfigPath}} /data/local/tmp/sing-box.log 2>/dev/null || true
+        chmod 750 {{BinaryPath}}
+        chmod 640 {{ConfigPath}}
+        chmod 660 /data/local/tmp/sing-box.log
         if [ "$(su -g {{BypassGid}} -c "id -g" 2>/dev/null)" = "{{BypassGid}}" ]; then
-          su -g {{BypassGid}} -c "nohup {{BinaryPath}} run -c {{ConfigPath}} >/data/local/tmp/sing-box.log 2>&1 &"
+          setsid su -g {{BypassGid}} -c "exec {{BinaryPath}} run -c {{ConfigPath}}" </dev/null >/data/local/tmp/sing-box.log 2>&1 &
         elif [ "$(su 0:{{BypassGid}} -c "id -g" 2>/dev/null)" = "{{BypassGid}}" ]; then
-          su 0:{{BypassGid}} -c "nohup {{BinaryPath}} run -c {{ConfigPath}} >/data/local/tmp/sing-box.log 2>&1 &"
+          setsid su 0:{{BypassGid}} -c "exec {{BinaryPath}} run -c {{ConfigPath}}" </dev/null >/data/local/tmp/sing-box.log 2>&1 &
         else
           echo "ERROR_GID_SWITCH_FAILED" >&2
           exit 1
         fi
-        sleep 0.4
         sb_pid=""
-        for p in /proc/[0-9]*/cmdline; do
-          spid=${p#/proc/}; spid=${spid%/cmdline}
-          if tr "\0" " " < "$p" 2>/dev/null | grep -q "^{{BinaryPath}} run"; then
+        for _w in 1 2 3 4 5 6 7 8 9 10; do
+          sleep 0.25
+          for spid in $(pidof sing-box 2>/dev/null || true); do
             grep -qE "^Gid:[[:space:]]*.*{{BypassGid}}" "/proc/$spid/status" 2>/dev/null && sb_pid="$spid" && break
-          fi
+          done
+          [ -n "$sb_pid" ] && break
         done
-        [ -n "$sb_pid" ]
+        if [ -z "$sb_pid" ]; then
+          echo "ERROR_SINGBOX_START_TIMEOUT" >&2
+          tail -n 10 /data/local/tmp/sing-box.log 2>/dev/null || true
+          exit 1
+        fi
 
         # 3) iptables nat OUTPUT -> BP_NAT_OUT & BOXPHONE_OUT (bypass GID {{BypassGid}} & loopback, redirect TCP->{{RedirPort}}, DNS->{{DnsPort}})
         iptables -t nat -N BP_NAT_OUT 2>/dev/null || true
@@ -370,17 +492,21 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         iptables -t mangle -D POSTROUTING -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || true
         iptables -t mangle -A POSTROUTING -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || true
 
-        # 4) iptables filter OUTPUT -> BP_FLT_OUT (hard-reject QUIC UDP 443/80, non-53 UDP, and any direct wlan0 leak)
+        # 4) iptables filter OUTPUT -> BP_FLT_OUT (allow DHCP lease only on L2, confine GID {{BypassGid}} to loopback lo, hard-reject QUIC UDP 443/80, non-53 UDP, and any direct wlan0 leak)
         iptables -t filter -N BP_FLT_OUT 2>/dev/null || true
         iptables -t filter -F BP_FLT_OUT
+        iptables -t filter -A BP_FLT_OUT -m owner --gid-owner {{BypassGid}} ! -o lo -j REJECT --reject-with icmp-port-unreachable
         iptables -t filter -A BP_FLT_OUT -m owner --gid-owner {{BypassGid}} -j RETURN
         iptables -t filter -A BP_FLT_OUT -o lo -j RETURN
         iptables -t filter -A BP_FLT_OUT -d 127.0.0.0/8 -j RETURN
+        iptables -t filter -A BP_FLT_OUT -p udp --sport 68 --dport 67 -j RETURN
         iptables -t filter -A BP_FLT_OUT -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable
         iptables -t filter -A BP_FLT_OUT -p udp --dport 80 -j REJECT --reject-with icmp-port-unreachable
         iptables -t filter -A BP_FLT_OUT -p udp ! --dport 53 -j REJECT --reject-with icmp-port-unreachable
         iptables -t filter -A BP_FLT_OUT -o wlan0 -p tcp ! -d 127.0.0.1/32 -j REJECT --reject-with tcp-reset 2>/dev/null || true
         iptables -t filter -A BP_FLT_OUT -o wlan0 -p udp ! -d 127.0.0.1/32 -j REJECT --reject-with icmp-port-unreachable 2>/dev/null || true
+        chown 0:{{BypassGid}} /data/local/tmp/sing-box.log 2>/dev/null || true
+        chmod 660 /data/local/tmp/sing-box.log 2>/dev/null || true
         while iptables -t filter -D OUTPUT -j BP_FLT_OUT 2>/dev/null; do :; done
         iptables -t filter -I OUTPUT 1 -j BP_FLT_OUT
 

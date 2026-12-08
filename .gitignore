@@ -51,3 +51,7 @@ publish/
 .idea/
 
 tools/gnirehtet/
+tools/edl_ginkgo/
+tools/google_usb_driver/
+tools/miflash_unlock/
+tools/pixel3xl_root/

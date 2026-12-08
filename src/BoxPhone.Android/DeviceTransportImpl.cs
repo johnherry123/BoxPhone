@@ -18,6 +18,7 @@
 // ===========================================================================
 using System.Reactive.Subjects;
 using BoxPhone.Android.Adb;
+using BoxPhone.Android.Bootstrapping;
 using BoxPhone.Android.Port;
 using BoxPhone.Android.Scrcpy;
 using Stateless;
@@ -34,6 +35,8 @@ public sealed class DeviceTransportImpl : IDeviceTransport
     private readonly AdbSmartSocketClient         _adb;
     private readonly ReversePortManager           _portMgr;
     private readonly byte[]                       _serverJar;
+    private readonly Func<string?, string?, UhidHardwareProfile> _uhidResolver;
+    private UhidHardwareProfile                  _resolvedUhidProfile;
 
     private ScrcpyServerManager?               _scrcpy;
     private CancellationTokenSource?           _readCts;
@@ -62,13 +65,16 @@ public sealed class DeviceTransportImpl : IDeviceTransport
         AdbSmartSocketClient         adb,
         ReversePortManager           portMgr,
         DeviceDescriptor             descriptor,
-        byte[]                       serverJar)
+        byte[]                       serverJar,
+        Func<string?, string?, UhidHardwareProfile>? uhidResolver = null)
     {
-        _log       = log;
-        _adb       = adb;
-        _portMgr   = portMgr;
-        Descriptor = descriptor;
-        _serverJar = serverJar;
+        _log          = log;
+        _adb          = adb;
+        _portMgr      = portMgr;
+        Descriptor    = descriptor;
+        _serverJar    = serverJar;
+        _uhidResolver = uhidResolver ?? ((m, mfg) => UhidHardwareProfile.Resolve(m, mfg));
+        _resolvedUhidProfile = _uhidResolver(descriptor.Model, descriptor.Manufacturer);
 
         // ── Build state machine ────────────────────────────────────────────
         _fsm = new StateMachine<TransportState, TransportTrigger>(
@@ -130,12 +136,15 @@ public sealed class DeviceTransportImpl : IDeviceTransport
             // ── 3. scrcpy-server launch & connect ─────────────────────────────
             int screenW = w > 0 ? w : Descriptor.ScreenWidth;
             int screenH = h > 0 ? h : Descriptor.ScreenHeight;
+            string effectiveModel = !string.IsNullOrWhiteSpace(model) ? model : Descriptor.Model;
+            _resolvedUhidProfile = _uhidResolver(effectiveModel, Descriptor.Manufacturer);
 
             _scrcpy = new ScrcpyServerManager(
                 _log.As<ScrcpyServerManager>(),
                 _adb,
                 Descriptor.Serial,
-                screenW, screenH);
+                screenW, screenH,
+                _resolvedUhidProfile);
 
             await _scrcpy.StartAsync(_serverJar, ct);
             _fsm.Fire(TransportTrigger.ScrcpyOk);
@@ -189,6 +198,16 @@ public sealed class DeviceTransportImpl : IDeviceTransport
             await _scrcpy.DisposeAsync();
             _scrcpy = null;
         }
+
+        // Remove legacy custom bp0 interface on teardown without affecting BP_NAT_OUT / BP_FLT_OUT / NOT_VPN
+        try
+        {
+            await _adb.ShellCommandAsync(
+                Descriptor.Serial,
+                RootTProxyBootstrapper.LegacyInterfaceCleanupCommand,
+                CancellationToken.None);
+        }
+        catch { /* best-effort teardown cleanup when ADB is already detached */ }
 
         // Release reverse port
         await _portMgr.ReleaseAsync(Descriptor.Serial, ct);
@@ -246,7 +265,8 @@ public sealed class DeviceTransportImpl : IDeviceTransport
                     _log.As<ScrcpyServerManager>(),
                     _adb,
                     Descriptor.Serial,
-                    screenW, screenH);
+                    screenW, screenH,
+                    _resolvedUhidProfile);
 
                 try
                 {

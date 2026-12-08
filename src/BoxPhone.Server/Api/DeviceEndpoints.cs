@@ -558,7 +558,7 @@ public static class DeviceEndpoints
 
             await adb.PushFileAsync(serial, ms.GetBuffer().AsMemory(0, (int)ms.Length), remoteApk, 0x1A4, ct);
             string installOut = await adb.ShellCommandAsync(
-                serial, $"input keyevent 224; wm dismiss-keyguard; pm install -r -g {remoteApk}; rm -f {remoteApk}", ct);
+                serial, $"wm dismiss-keyguard; pm install -r -g {remoteApk}; rm -f {remoteApk}", ct);
 
             bool ok = installOut.Contains("Success", StringComparison.OrdinalIgnoreCase);
             return ok

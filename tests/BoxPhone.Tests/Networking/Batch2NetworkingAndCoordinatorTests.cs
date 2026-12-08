@@ -1,4 +1,5 @@
 using System.Reflection;
+using BoxPhone.Android.Commands;
 using BoxPhone.Infrastructure.Persistence;
 using BoxPhone.Infrastructure.Persistence.Entities;
 using BoxPhone.Networking.IpVerification;
@@ -282,5 +283,88 @@ public sealed class Batch2NetworkingAndCoordinatorTests
         var result = await coord.ApplyAndVerifyDeviceNetworkAsync(serial);
         result.Success.Should().BeFalse();
         ks.GetState(serial).Should().Be(KillSwitchState.Active);
+    }
+
+    [Fact]
+    public async Task PcUsbNetworkCoordinator_KeepUnderlyingNetwork_RecoversBrokenDnsAfterKillSwitchRelease()
+    {
+        const string serial = "NET-DNS-RECOVER-01";
+        await using var sqlite = new SqliteConnection("Data Source=:memory:");
+        await sqlite.OpenAsync();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDbContext<BoxPhoneDbContext>(o => o.UseSqlite(sqlite));
+        await using var sp = services.BuildServiceProvider();
+
+        using (var seed = sp.CreateScope())
+        {
+            var db = seed.ServiceProvider.GetRequiredService<BoxPhoneDbContext>();
+            await db.Database.EnsureCreatedAsync();
+            db.ProxyProfiles.Add(new ProxyProfileEntity { Id = "p3", Name = "P3", Type = "ExternalSocks5", Host = "127.0.0.1", Port = 10803 });
+            db.Devices.Add(new DeviceEntity { Serial = serial, AssignedProxyId = "p3", NetworkMode = "pc-proxy" });
+            await db.SaveChangesAsync();
+        }
+
+        string cleanJson = """
+        { "status": "success", "countryCode": "VN", "timezone": "Asia/Ho_Chi_Minh", "isp": "VNPT", "org": "VNPT", "as": "AS45899 VNPT", "hosting": false, "proxy": false, "query": "14.251.210.154" }
+        """;
+        var proxy = Substitute.For<IUpstreamProxy>();
+        proxy.ConnectUpstreamAsync("ip-api.com", 80, Arg.Any<CancellationToken>())
+            .Returns(_ => new ValueTask<Socket>(CreateOneShotLoopbackServerAsync(
+                $"HTTP/1.1 200 OK\r\nContent-Length: {Encoding.UTF8.GetByteCount(cleanJson)}\r\nConnection: close\r\n\r\n{cleanJson}")));
+        proxy.ConnectUpstreamAsync("google.com", 443, Arg.Any<CancellationToken>())
+            .Returns(_ => new ValueTask<Socket>(CreateOneShotLoopbackServerAsync(string.Empty)));
+
+        var proxyFactory = Substitute.For<IUpstreamProxyFactory>();
+        proxyFactory.Create(serial).Returns(proxy);
+
+        var ks = new HardKillSwitch(TestLoggerFactory.Create<HardKillSwitch>());
+        await using var supervisor = new DeviceActorSupervisor(TestLoggerFactory.Create<DeviceActorSupervisor>());
+
+        var executedCommands = new List<string>();
+        var coordWithWifi = new PcUsbNetworkCoordinator(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance,
+            ks,
+            supervisor,
+            TestLoggerFactory.Create<PcUsbNetworkCoordinator>(),
+            allowUnrootedVpnFallback: false,
+            shellExecutorOverride: (_, cmd, _) =>
+            {
+                executedCommands.Add(cmd);
+                return ValueTask.FromResult(cmd == RadioCommands.RecoverDnsIfBroken ? "BP_WIFI_DNS_RECOVERED\n" : string.Empty);
+            },
+            tunnelBootstrapperOverride: (_, _) => ValueTask.FromResult(true),
+            proxyFactoryOverride: proxyFactory,
+            pcWanIpOverride: _ => Task.FromResult("116.99.255.252"),
+            keepUnderlyingNetwork: true);
+
+        var res1 = await coordWithWifi.ApplyAndVerifyDeviceNetworkAsync(serial);
+        res1.Success.Should().BeTrue();
+        ks.GetState(serial).Should().Be(KillSwitchState.Released);
+        executedCommands.Should().Contain(RadioCommands.RecoverDnsIfBroken);
+
+        executedCommands.Clear();
+        ks.Engage(serial, KillReason.ProxyDisconnected);
+        var coordNoWifi = new PcUsbNetworkCoordinator(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance,
+            ks,
+            supervisor,
+            TestLoggerFactory.Create<PcUsbNetworkCoordinator>(),
+            allowUnrootedVpnFallback: false,
+            shellExecutorOverride: (_, cmd, _) =>
+            {
+                executedCommands.Add(cmd);
+                return ValueTask.FromResult(string.Empty);
+            },
+            tunnelBootstrapperOverride: (_, _) => ValueTask.FromResult(true),
+            proxyFactoryOverride: proxyFactory,
+            pcWanIpOverride: _ => Task.FromResult("116.99.255.252"),
+            keepUnderlyingNetwork: false);
+
+        var res2 = await coordNoWifi.ApplyAndVerifyDeviceNetworkAsync(serial);
+        res2.Success.Should().BeTrue();
+        executedCommands.Should().NotContain(RadioCommands.RecoverDnsIfBroken);
     }
 }

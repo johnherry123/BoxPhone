@@ -128,14 +128,14 @@ public static class DatabaseInitializer
             db.ApprovedProfileTemplates.Add(new ApprovedProfileTemplateEntity
             {
                 Id                          = defaultApprovedTemplateId,
-                Name                        = "Shopee VN — Bảo trì & Cài sạch APK (Chuẩn CH Play)",
+                Name                        = "Shopee VN — Bảo trì & Làm sạch nhanh (Giữ APK gốc CH Play)",
                 IsApproved                  = true,
                 TargetPackagesCsv           = "com.shopee.vn",
                 Locale                      = "vi-VN",
                 DefaultTimezone             = "Asia/Ho_Chi_Minh",
                 RotateSsaidAndGaid          = false,
                 ClearWebViewAndClipboard    = true,
-                ForceReinstallApks          = true,
+                ForceReinstallApks          = false,
                 AutoResetAfterOrderCaptured = false,
                 ApprovedBy                  = "System",
                 ApprovedUtc                 = DateTimeOffset.UtcNow,
@@ -145,7 +145,7 @@ public static class DatabaseInitializer
         else if (defaultTpl.RotateSsaidAndGaid || defaultTpl.Name.Contains("Chống F00", StringComparison.OrdinalIgnoreCase))
         {
             defaultTpl.RotateSsaidAndGaid = false;
-            defaultTpl.Name               = "Shopee VN — Bảo trì & Cài sạch APK (Chuẩn CH Play)";
+            defaultTpl.Name               = "Shopee VN — Bảo trì & Làm sạch nhanh (Giữ APK gốc CH Play)";
         }
 
         var reinstallTpl = db.ApprovedProfileTemplates.Find(fullReinstallTemplateId);

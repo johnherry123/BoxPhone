@@ -292,9 +292,23 @@ public sealed class HotfixSecurityRegressionTests
         singBoxCfg.Should().Contain("\"udp_over_tcp\": true");
 
         string rootScript = RootTProxyBootstrapper.BuildBootstrapRootScript();
-        rootScript.Should().Contain("ip link add bp0 type dummy");
+        rootScript.Should().Contain("ip link del bp0");
+        rootScript.Should().NotContain("ip link add bp0");
+        rootScript.Should().Contain("dummy0");
+        rootScript.Should().Contain("ip route replace default dev dummy0");
+        rootScript.Should().Contain("--gid-owner 23333 ! -o lo -j REJECT");
         rootScript.Should().Contain("--gid-owner 23333 -j RETURN");
+        rootScript.Should().Contain("-p udp --sport 68 --dport 67 -j RETURN");
         rootScript.Should().Contain("-p udp ! --dport 53 -j REJECT --reject-with icmp-port-unreachable");
+        rootScript.Should().Contain("chmod 750 /data/local/tmp/sing-box");
+
+        string ksScript = HardKillSwitch.BuildAndroidFilterFailClosedScript();
+        ksScript.Should().Contain("-p udp --sport 68 --dport 67 -j ACCEPT");
+
+        string stealthRootCmd = RootTProxyBootstrapper.BuildStealthRootProtectionCommand(["com.shopee.vn"]);
+        stealthRootCmd.Should().Contain("com.shopee.feniks.syntax");
+        stealthRootCmd.Should().Contain("com.shopee.vn:wvvvuvww");
+        stealthRootCmd.Should().Contain("ro.boot.verifiedbootstate green");
 
         // 3. When RootTProxyBootstrapper fails in Production (allowUnrootedVpnFallback: false),
         //    PcUsbNetworkCoordinator MUST fail closed and keep HardKillSwitch Active (never installing sockstun.apk).

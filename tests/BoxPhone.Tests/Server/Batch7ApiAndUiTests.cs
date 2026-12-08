@@ -86,7 +86,8 @@ public sealed class Batch7ApiAndUiTests
         string repoRoot = FindRepoRoot();
 
         string appSettings = File.ReadAllText(Path.Combine(repoRoot, "src/BoxPhone.Server/appsettings.json"));
-        appSettings.Should().Contain("\"KeepUnderlyingNetwork\": false");
+        appSettings.Should().Contain("\"KeepUnderlyingNetwork\": true");
+        appSettings.Should().Contain("\"RequireZeroTunStealth\": true");
 
         string playerJs = File.ReadAllText(Path.Combine(repoRoot, "src/BoxPhone.Server/wwwroot/js/h264-player.js"));
         playerJs.Should().Contain("_fallbackGen");

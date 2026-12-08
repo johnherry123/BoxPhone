@@ -1,4 +1,7 @@
 using System.Buffers.Binary;
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
 using BoxPhone.Android.Adb;
 using BoxPhone.Android.Bootstrapping;
 using BoxPhone.Android.Scrcpy;
@@ -127,27 +130,120 @@ public sealed class Batch4AndroidTests
         // Touch injects UHID id=1 without registering UHID keyboard id=2
         await ctrl.InjectTouchAsync(new HardwareTouch(0, 0.5f, 0.5f, 211, TouchPhase.Begin), 1080, 2340);
         byte[] touchBytes = ms.ToArray();
-        // First message: UHID_CREATE for id=1
+        // First message: UHID_CREATE for id=1 -> physical touch digitizer (synaptics_dsx, VID=0x06CB, PID=0x7E7E)
         touchBytes[0].Should().Be(AdbConstants.MsgUhidCreate);
         BinaryPrimitives.ReadUInt16BigEndian(touchBytes.AsSpan(1, 2)).Should().Be(1);
+        BinaryPrimitives.ReadUInt16BigEndian(touchBytes.AsSpan(3, 2)).Should().Be(AdbConstants.DefaultUhidTouchVendorId);
+        BinaryPrimitives.ReadUInt16BigEndian(touchBytes.AsSpan(5, 2)).Should().Be(AdbConstants.DefaultUhidTouchProductId);
         int nameLen = touchBytes[7];
+        string touchName = Encoding.UTF8.GetString(touchBytes.AsSpan(8, nameLen));
+        touchName.Should().Be("synaptics_dsx").And.NotBe("qwerty2");
         int descLen = BinaryPrimitives.ReadUInt16BigEndian(touchBytes.AsSpan(8 + nameLen, 2));
         int createMsgLen = 10 + nameLen + descLen;
-        // Second message: UHID_INPUT (type=13) with id=1 and pressure=211 at offset +6
+        // Second message: UHID_INPUT (type=13, 8-byte Multi-Touch report):
+        //   +5 flags(1=TipSwitch), +6 contactId(0), +7 pressure(211), +8..11 X/Y, +12 contactCount(1)
         touchBytes[createMsgLen].Should().Be(AdbConstants.MsgUhidInput);
-        touchBytes[createMsgLen + 6].Should().Be(211);
-        touchBytes.Length.Should().Be(createMsgLen + 11, because: "keyboard id=2 must not be registered until keyboard input is needed");
+        touchBytes[createMsgLen + 5].Should().Be(1);
+        touchBytes[createMsgLen + 6].Should().Be(0);
+        touchBytes[createMsgLen + 7].Should().Be(211);
+        touchBytes[createMsgLen + 12].Should().Be(1);
+        touchBytes.Length.Should().Be(createMsgLen + 13, because: "keyboard id=2 must not be registered until keyboard input is needed");
 
-        // Release sets pressure = 0
+        // Release sets TipSwitch = 0 and pressure = 0
         long posBeforeEnd = ms.Length;
         await ctrl.InjectTouchAsync(new HardwareTouch(0, 0.5f, 0.5f, 211, TouchPhase.End), 1080, 2340);
-        ms.ToArray()[(int)posBeforeEnd + 6].Should().Be(0);
+        ms.ToArray()[(int)posBeforeEnd + 5].Should().Be(0);
+        ms.ToArray()[(int)posBeforeEnd + 7].Should().Be(0);
 
-        // Sending ASCII text lazily creates UHID keyboard (id=2)
+        // Sending ASCII text lazily creates UHID keyboard (id=2 -> gpio-keys, VID=0x0001, PID=0x0001)
         long posBeforeText = ms.Length;
         await ctrl.SendTextSmartAsync("a", CancellationToken.None);
         byte[] textBytes = ms.ToArray()[(int)posBeforeText..];
         textBytes[0].Should().Be(AdbConstants.MsgUhidCreate);
         BinaryPrimitives.ReadUInt16BigEndian(textBytes.AsSpan(1, 2)).Should().Be(2);
+        BinaryPrimitives.ReadUInt16BigEndian(textBytes.AsSpan(3, 2)).Should().Be(AdbConstants.DefaultUhidKeyboardVendorId);
+        BinaryPrimitives.ReadUInt16BigEndian(textBytes.AsSpan(5, 2)).Should().Be(AdbConstants.DefaultUhidKeyboardProductId);
+        int kbNameLen = textBytes[7];
+        string kbName = Encoding.UTF8.GetString(textBytes.AsSpan(8, kbNameLen));
+        kbName.Should().Be("gpio-keys").And.NotBe("scrcpy-kbd").And.NotBe("qwerty2");
+    }
+
+    [Fact]
+    public void UhidHardwareProfile_Resolve_AssignsPhysicalControllersAndBusI2c()
+    {
+        var pixel = UhidHardwareProfile.Resolve("Pixel 3 XL", "Google");
+        pixel.TouchName.Should().Be("synaptics_dsx");
+        pixel.TouchVendorId.Should().Be(0x06CB);
+        pixel.TouchProductId.Should().Be(0x7E7E);
+        pixel.KeyboardName.Should().Be("gpio-keys");
+        pixel.BusType.Should().Be(AdbConstants.UhidBusI2c);
+
+        var samsung = UhidHardwareProfile.Resolve("SM-N960F", "samsung");
+        samsung.TouchName.Should().Be("sec_touchscreen");
+        samsung.TouchVendorId.Should().Be(0x04E8);
+
+        var xiaomi = UhidHardwareProfile.Resolve("Redmi Note 8", "Xiaomi");
+        xiaomi.TouchName.Should().Be("fts_ts");
+        xiaomi.TouchVendorId.Should().Be(0x0483);
+
+        var overridden = UhidHardwareProfile.Resolve(
+            "Pixel 3 XL",
+            "Google",
+            modelTouchOverrides: new Dictionary<string, string> { ["Pixel 3 XL"] = "goodix_ts" },
+            keyboardNameOverride: "qpnp_pon");
+        overridden.TouchName.Should().Be("goodix_ts");
+        overridden.TouchVendorId.Should().Be(0x27C6);
+        overridden.KeyboardName.Should().Be("qpnp_pon");
+    }
+
+    [Fact]
+    public void ScrcpyServerJar_UsesBusI2c_AndHasValidDexHeaders()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "BoxPhone.slnx")))
+            dir = dir.Parent;
+        dir.Should().NotBeNull();
+
+        string jarPath = Path.Combine(dir!.FullName, "tools", "scrcpy-server.jar");
+        File.Exists(jarPath).Should().BeTrue("patched scrcpy-server.jar must exist under tools/");
+
+        using var zip = ZipFile.OpenRead(jarPath);
+        var dexEntry = zip.GetEntry("classes.dex");
+        dexEntry.Should().NotBeNull();
+
+        using var ms = new MemoryStream();
+        using (var s = dexEntry!.Open()) s.CopyTo(ms);
+        byte[] dex = ms.ToArray();
+
+        uint headerAdler = BinaryPrimitives.ReadUInt32LittleEndian(dex.AsSpan(8, 4));
+        headerAdler.Should().Be(ComputeAdler32(dex.AsSpan(12)));
+
+        byte[] actualSha1 = SHA1.HashData(dex.AsSpan(32));
+        dex.AsSpan(12, 20).ToArray().Should().Equal(actualSha1);
+
+        // Verify UhidManager.buildUhidCreate2Req emits const/16 v5, 0x0018 (BUS_I2C) at 0x4d702
+        dex.AsSpan(0x4d702, 4).ToArray().Should().Equal([0x13, 0x05, 0x18, 0x00]);
+    }
+
+    [Fact]
+    public void RootTProxyBootstrapper_UsesKernelDummy0_AndCleansLegacyBp0WithoutTouchingIptables()
+    {
+        RootTProxyBootstrapper.HealthProbeCommand.Should().Contain("! ip link show bp0");
+        RootTProxyBootstrapper.HealthProbeCommand.Should().Contain("ip addr show dummy0");
+        RootTProxyBootstrapper.LegacyInterfaceCleanupCommand.Should().Contain("ip link del bp0");
+        RootTProxyBootstrapper.LegacyInterfaceCleanupCommand.Should().NotContain("BP_NAT_OUT");
+        RootTProxyBootstrapper.LegacyInterfaceCleanupCommand.Should().NotContain("BP_FLT_OUT");
+    }
+
+    private static uint ComputeAdler32(ReadOnlySpan<byte> data)
+    {
+        const uint mod = 65521;
+        uint s1 = 1, s2 = 0;
+        foreach (byte b in data)
+        {
+            s1 = (s1 + b) % mod;
+            s2 = (s2 + s1) % mod;
+        }
+        return (s2 << 16) | s1;
     }
 }

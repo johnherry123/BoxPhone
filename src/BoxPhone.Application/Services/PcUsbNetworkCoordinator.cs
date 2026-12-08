@@ -151,7 +151,8 @@ public sealed class PcUsbNetworkCoordinator
         Func<string, CancellationToken, ValueTask<bool>>?           tunnelBootstrapperOverride = null,
         IUpstreamProxyFactory?                                      proxyFactoryOverride       = null,
         Func<CancellationToken, Task<string>>?                      pcWanIpOverride            = null,
-        Action<string, KillSwitchState>?                            killSwitchObserver         = null)
+        Action<string, KillSwitchState>?                            killSwitchObserver         = null,
+        bool                                                        keepUnderlyingNetwork      = false)
     {
         _scopeFactory               = scopeFactory;
         _loggerFactory              = loggerFactory;
@@ -160,6 +161,7 @@ public sealed class PcUsbNetworkCoordinator
         _log                        = log;
         _allowUnrootedVpnFallback   = allowUnrootedVpnFallback;
         _requireZeroTunStealth      = !allowUnrootedVpnFallback;
+        KeepUnderlyingNetwork       = keepUnderlyingNetwork;
         _shellExecutorOverride      = shellExecutorOverride;
         _tunnelBootstrapperOverride = tunnelBootstrapperOverride;
         _proxyFactory               = proxyFactoryOverride ?? new DatabaseUpstreamProxyFactory(scopeFactory, loggerFactory);
@@ -195,6 +197,32 @@ public sealed class PcUsbNetworkCoordinator
 
         _killSwitch.Release(serial);
         _killSwitchObserver?.Invoke(serial, KillSwitchState.Released);
+    }
+
+    internal async Task RecoverAndroidDnsIfBrokenAsync(string serial, CancellationToken ct)
+    {
+        if (!KeepUnderlyingNetwork)
+            return;
+
+        if (_shellExecutorOverride is null && ScrcpyControlRegistry.SharedAdb is null)
+            return;
+
+        try
+        {
+            using var dnsCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            dnsCts.CancelAfter(TimeSpan.FromSeconds(18));
+            string output = await ExecuteShellIfAvailableAsync(serial, RadioCommands.RecoverDnsIfBroken, dnsCts.Token);
+            if (output.Contains("BP_WIFI_DNS_RECOVERED", StringComparison.Ordinal))
+            {
+                _log.LogInformation(
+                    "[{S}] Recovered Android netd BROKEN DNS state via fresh Wi-Fi NetId after Kill-Switch release.",
+                    serial);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _log.LogDebug(ex, "[{S}] Non-fatal post-release DNS recovery warning.", serial);
+        }
     }
 
     private ValueTask<string> ExecuteShellIfAvailableAsync(string serial, string command, CancellationToken ct)
@@ -352,7 +380,7 @@ public sealed class PcUsbNetworkCoordinator
                     serial,
                     RadioCommands.Apply(KeepUnderlyingNetwork) + "; " +
                     ProxyCommands.ClearSystemHttpProxy + "; " +
-                    "settings put global captive_portal_mode 0; " +
+                    $"settings put global captive_portal_mode {(KeepUnderlyingNetwork ? 1 : 0)}; " +
                     "settings put global download_manager_max_bytes_over_mobile 5368709120; " +
                     "settings put global download_manager_recommended_max_bytes_over_mobile 5368709120",
                     ct);
@@ -576,7 +604,10 @@ public sealed class PcUsbNetworkCoordinator
             _bgFailCounts[serial] = 0;
 
             // Proxy is verified 100% clean (hosting=false, clean ASN), distinct from PC IP, and unique across fleet → Release Kill-Switch!
+            bool killSwitchWasActive = _killSwitch.GetState(serial) == KillSwitchState.Active;
             ReleaseKillSwitch(serial);
+            if (killSwitchWasActive || !isBackgroundPoll)
+                await RecoverAndroidDnsIfBrokenAsync(serial, ct);
 
             dev.LastKnownIp       = meta.Ip;
             dev.LastKnownIsp      = meta.Isp;

@@ -70,4 +70,16 @@ public sealed class AndroidCommandsTests
         ProxyCommands.ClearSystemHttpProxy.Should().Contain("settings put global http_proxy :0");
         ProxyCommands.CleanupLegacyVpnPackages.Should().Contain("hev.sockstun");
     }
+
+    [Fact]
+    public void RadioCommands_RecoverDnsIfBroken_ChecksBrokenAndBouncesWifiUnderRoot()
+    {
+        RadioCommands.RecoverDnsIfBroken.Should().StartWith("su -c '");
+        RadioCommands.RecoverDnsIfBroken.Should().Contain("dumpsys dnsresolver");
+        RadioCommands.RecoverDnsIfBroken.Should().Contain("grep -q BROKEN");
+        RadioCommands.RecoverDnsIfBroken.Should().Contain("svc wifi disable");
+        RadioCommands.RecoverDnsIfBroken.Should().Contain("svc wifi enable");
+        RadioCommands.RecoverDnsIfBroken.Should().Contain("BP_WIFI_DNS_RECOVERED");
+        RadioCommands.RecoverDnsIfBroken.Count(c => c == '\'').Should().Be(2);
+    }
 }

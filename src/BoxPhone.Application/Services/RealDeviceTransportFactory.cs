@@ -37,6 +37,7 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
     private readonly bool    _allowUnsafePcDirectNetwork;
     private readonly bool    _requireZeroTunStealth;
     private readonly string? _pcVpnAdapterName;
+    private readonly Func<string?, string?, BoxPhone.Android.Scrcpy.UhidHardwareProfile> _uhidResolver;
 
     public bool RequireZeroTunStealth => _requireZeroTunStealth;
 
@@ -64,6 +65,15 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
             NetworkLinkPolicy.RequireZeroTunConfigKey,
             NetworkLinkPolicy.RequireZeroTunStealth);
         _pcVpnAdapterName           = config["Networking:PcVpnAdapterName"];
+
+        string? defaultUhidTouch = config["BoxPhone:Uhid:DefaultTouchName"];
+        string? defaultUhidKbd   = config["BoxPhone:Uhid:KeyboardName"];
+        var modelTouchOverrides  = config.GetSection("BoxPhone:Uhid:TouchNameByModel")
+            .GetChildren()
+            .Where(c => !string.IsNullOrWhiteSpace(c.Key) && !string.IsNullOrWhiteSpace(c.Value))
+            .ToDictionary(c => c.Key, c => c.Value!, StringComparer.OrdinalIgnoreCase);
+        _uhidResolver = (m, mfg) => BoxPhone.Android.Scrcpy.UhidHardwareProfile.Resolve(
+            m, mfg, defaultUhidTouch, modelTouchOverrides, defaultUhidKbd);
 
         string adbHost = config["BoxPhone:AdbHost"] ?? "127.0.0.1";
         int    adbPort = config.GetValue<int>("BoxPhone:AdbPort", 5037);
@@ -218,7 +228,8 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
             _adb,
             _portMgr,
             prelimDescriptor,
-            _serverJar.Value);
+            _serverJar.Value,
+            _uhidResolver);
 
         Socks5TunnelBridge? tunnelBridge = null;
         bool reverse1080Added = false;

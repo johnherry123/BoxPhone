@@ -58,6 +58,7 @@ public sealed partial class DeviceSessionResetOrchestrator
     private readonly ShopeeAuthSessionManager?               _authSessions;
     private readonly ILogger<DeviceSessionResetOrchestrator> _log;
     private readonly int                                     _appLaunchVerifyDelayMs;
+    private readonly int                                     _step2HeartbeatIntervalMs;
     private readonly Func<CancellationToken, Task<string>>?  _pcWanIpOverride;
     private readonly Action<int, KillSwitchState>?           _stepInvariantObserver;
 
@@ -82,8 +83,9 @@ public sealed partial class DeviceSessionResetOrchestrator
         _hw                     = new AdbSessionResetHardwareOperations(netCoordinator, config);
         _telemetry              = telemetry;
         _authSessions           = authSessions;
-        _log                    = log;
-        _appLaunchVerifyDelayMs = 4_000;
+        _log                      = log;
+        _appLaunchVerifyDelayMs   = 4_000;
+        _step2HeartbeatIntervalMs = 2_000;
     }
 
     internal DeviceSessionResetOrchestrator(
@@ -94,24 +96,26 @@ public sealed partial class DeviceSessionResetOrchestrator
         IUpstreamProxyFactory                   proxyFactory,
         ISessionResetHardwareOperations         hardwareOperations,
         ILogger<DeviceSessionResetOrchestrator> log,
-        int                                     appLaunchVerifyDelayMs = 4_000,
-        Func<CancellationToken, Task<string>>?  pcWanIpOverride        = null,
-        Action<int, KillSwitchState>?           stepInvariantObserver  = null,
-        ITelemetryPublisher?                    telemetry              = null,
-        ShopeeAuthSessionManager?               authSessions           = null)
+        int                                     appLaunchVerifyDelayMs   = 4_000,
+        Func<CancellationToken, Task<string>>?  pcWanIpOverride          = null,
+        Action<int, KillSwitchState>?           stepInvariantObserver    = null,
+        ITelemetryPublisher?                    telemetry                = null,
+        ShopeeAuthSessionManager?               authSessions             = null,
+        int                                     step2HeartbeatIntervalMs = 2_000)
     {
-        _scopeFactory           = scopeFactory;
-        _killSwitch             = killSwitch;
-        _supervisor             = supervisor;
-        _netCoordinator         = netCoordinator;
-        _proxyFactory           = proxyFactory;
-        _hw                     = hardwareOperations;
-        _log                    = log;
-        _appLaunchVerifyDelayMs = Math.Max(0, appLaunchVerifyDelayMs);
-        _pcWanIpOverride        = pcWanIpOverride;
-        _stepInvariantObserver  = stepInvariantObserver;
-        _telemetry              = telemetry;
-        _authSessions           = authSessions;
+        _scopeFactory             = scopeFactory;
+        _killSwitch               = killSwitch;
+        _supervisor               = supervisor;
+        _netCoordinator           = netCoordinator;
+        _proxyFactory             = proxyFactory;
+        _hw                       = hardwareOperations;
+        _log                      = log;
+        _appLaunchVerifyDelayMs   = Math.Max(0, appLaunchVerifyDelayMs);
+        _step2HeartbeatIntervalMs = step2HeartbeatIntervalMs <= 0 ? 0 : Math.Max(10, step2HeartbeatIntervalMs);
+        _pcWanIpOverride          = pcWanIpOverride;
+        _stepInvariantObserver    = stepInvariantObserver;
+        _telemetry                = telemetry;
+        _authSessions             = authSessions;
     }
 
     public SessionResetProgressDto? GetLatestProgress(string serial)
@@ -376,39 +380,9 @@ public sealed partial class DeviceSessionResetOrchestrator
                 ? await _pcWanIpOverride(ct)
                 : await _netCoordinator.GetPcRealWanIpAsync(ct);
 
-            IpMetadataProbe.IpMeta? preRotatedMeta = null;
-            if (canReuseFreshlyRotatedUnusedIp && !string.IsNullOrWhiteSpace(recentPreRotationBaselineIp))
-            {
-                try
-                {
-                    var candidateMeta = await IpMetadataProbe.QueryViaProxyAsync(proxy, ct);
-                    if (!string.IsNullOrWhiteSpace(candidateMeta.Ip) &&
-                        !string.Equals(candidateMeta.Ip, recentPreRotationBaselineIp, StringComparison.Ordinal))
-                    {
-                        preRotatedMeta = candidateMeta;
-                        oldIp          = recentPreRotationBaselineIp;
-                    }
-                }
-                catch when (!ct.IsCancellationRequested) { }
-            }
-
-            IpMetadataProbe.IpMeta meta;
-            bool rotatedFreshlyInStep2 = false;
-            if (preRotatedMeta is not null)
-            {
-                meta = preRotatedMeta;
-                _netCoordinator.ClearRecentManualRotation(serial);
-            }
-            else
-            {
-                var rot = await proxy.RotateIpAsync(ct);
-                if (!rot.Success)
-                    throw new InvalidOperationException(rot.FailureReason ?? "RotateIpAsync thất bại ở Bước 2.");
-
-                rotatedFreshlyInStep2 = true;
-                meta = await IpMetadataProbe.QueryViaProxyAsync(proxy, ct);
-                _netCoordinator.ClearRecentManualRotation(serial);
-            }
+            (IpMetadataProbe.IpMeta meta, oldIp, bool rotatedFreshlyInStep2) = await AcquireStep2ProxyMetadataAsync(
+                serial, proxy, canReuseFreshlyRotatedUnusedIp, recentPreRotationBaselineIp,
+                oldIp, newIp, newIsp, ct);
 
             if (string.IsNullOrWhiteSpace(meta.Ip))
                 throw new InvalidOperationException("Không truy vấn được IP mới từ Proxy ở Bước 2.");
@@ -571,10 +545,12 @@ public sealed partial class DeviceSessionResetOrchestrator
                 ProxyCommands.ClearSystemHttpProxy + "; " +
                 ClockCommands.SetTime(DateTimeOffset.UtcNow) + "; " +
                 RadioCommands.Apply(_netCoordinator.KeepUnderlyingNetwork) + "; " +
+                $"settings put global captive_portal_mode {(_netCoordinator.KeepUnderlyingNetwork ? 1 : 0)}; " +
                 "settings put global wifi_scan_always_enabled 0; settings put global ble_scan_always_enabled 0; " +
                 "settings put secure location_mode 0; " +
                 $"cmd alarm set-timezone {safeTz}; setprop persist.sys.timezone {safeTz}; " +
-                $"su -c \"setprop persist.sys.locale {safeLocale}\" 2>/dev/null || true";
+                $"su -c \"setprop persist.sys.locale {safeLocale}\" 2>/dev/null || true; " +
+                BoxPhone.Android.Bootstrapping.RootTProxyBootstrapper.BuildStealthRootProtectionCommand(targetPackages);
             await _hw.ExecuteShellAsync(serial, lockSystemCmd, ct);
 
             EnsureKillSwitchRemainsLocked(serial, 3);
@@ -617,7 +593,7 @@ public sealed partial class DeviceSessionResetOrchestrator
                     }
 
                     string createOut = await _hw.ExecuteShellAsync(
-                        serial, "input keyevent 224; wm dismiss-keyguard; pm install-create -r -i \"com.android.vending\"", ct);
+                        serial, "wm dismiss-keyguard; pm install-create -r -i \"com.android.vending\"", ct);
                     string sessionId = ExtractInstallSessionId(createOut);
                     activeSessionId = sessionId;
 
@@ -637,7 +613,7 @@ public sealed partial class DeviceSessionResetOrchestrator
                     }
 
                     string commitOut = await _hw.ExecuteShellAsync(
-                        serial, $"input keyevent 224; wm dismiss-keyguard; pm install-commit {sessionId}", ct);
+                        serial, $"wm dismiss-keyguard; pm install-commit {sessionId}", ct);
                     activeSessionId = null;
                     if (!commitOut.Contains("Success", StringComparison.OrdinalIgnoreCase))
                     {
@@ -701,6 +677,17 @@ public sealed partial class DeviceSessionResetOrchestrator
             bool tunnelOk = await _hw.EnsureUsbTunnelAsync(serial, ct);
             if (!tunnelOk)
                 throw new InvalidOperationException("Đường hầm USB RootTProxyBootstrapper không thông suốt ở Bước 5.");
+
+            if (_netCoordinator.KeepUnderlyingNetwork)
+            {
+                string dnsOut = await _hw.ExecuteShellAsync(serial, RadioCommands.RecoverDnsIfBroken, ct);
+                if (dnsOut.Contains("BP_WIFI_DNS_RECOVERED", StringComparison.Ordinal))
+                {
+                    _log.LogInformation(
+                        "[{S}] Recovered Android netd BROKEN DNS state via fresh Wi-Fi NetId before Step 5 probes.",
+                        serial);
+                }
+            }
 
             string inDeviceIp = string.Empty;
             for (int probeAttempt = 1; probeAttempt <= 3; probeAttempt++)
@@ -1199,6 +1186,82 @@ public sealed partial class DeviceSessionResetOrchestrator
     private void RecordStepInvariant(string serial, int step)
         => _stepInvariantObserver?.Invoke(step, _killSwitch.GetState(serial));
 
+    private async Task<(IpMetadataProbe.IpMeta Meta, string OldIp, bool RotatedFreshlyInStep2)> AcquireStep2ProxyMetadataAsync(
+        string            serial,
+        IUpstreamProxy    proxy,
+        bool              canReuseFreshlyRotatedUnusedIp,
+        string?           recentPreRotationBaselineIp,
+        string            oldIp,
+        string            newIp,
+        string            newIsp,
+        CancellationToken ct)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        using var heartbeatCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task heartbeatTask = _step2HeartbeatIntervalMs > 0
+            ? RunStep2HeartbeatAsync(serial, oldIp, newIp, newIsp, sw, heartbeatCts.Token)
+            : Task.CompletedTask;
+
+        try
+        {
+            if (canReuseFreshlyRotatedUnusedIp && !string.IsNullOrWhiteSpace(recentPreRotationBaselineIp))
+            {
+                try
+                {
+                    var candidateMeta = await IpMetadataProbe.QueryViaProxyAsync(proxy, ct);
+                    if (!string.IsNullOrWhiteSpace(candidateMeta.Ip) &&
+                        !string.Equals(candidateMeta.Ip, recentPreRotationBaselineIp, StringComparison.Ordinal))
+                    {
+                        _netCoordinator.ClearRecentManualRotation(serial);
+                        return (candidateMeta, recentPreRotationBaselineIp, false);
+                    }
+                }
+                catch when (!ct.IsCancellationRequested) { }
+            }
+
+            var rot = await proxy.RotateIpAsync(ct);
+            if (!rot.Success)
+                throw new InvalidOperationException(rot.FailureReason ?? "RotateIpAsync thất bại ở Bước 2.");
+
+            var meta = await IpMetadataProbe.QueryViaProxyAsync(proxy, ct);
+            _netCoordinator.ClearRecentManualRotation(serial);
+            return (meta, oldIp, true);
+        }
+        finally
+        {
+            await heartbeatCts.CancelAsync();
+            try
+            {
+                await heartbeatTask;
+            }
+            catch (OperationCanceledException) { }
+        }
+    }
+
+    private async Task RunStep2HeartbeatAsync(
+        string                       serial,
+        string                       oldIp,
+        string                       newIp,
+        string                       newIsp,
+        System.Diagnostics.Stopwatch sw,
+        CancellationToken            ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(_step2HeartbeatIntervalMs));
+        while (await timer.WaitForNextTickAsync(ct))
+        {
+            int elapsedSec = Math.Max(1, (int)Math.Round(sw.Elapsed.TotalSeconds));
+            string stepTitle = elapsedSec >= 5
+                ? $"Đang chờ proxy đổi IP ({elapsedSec}s)..."
+                : $"Đang xoay IP mới ({elapsedSec}s)...";
+            string message = $"Bước 2/6: Đang chờ nhà cung cấp proxy đổi IP / kiểm định IP sạch ({elapsedSec}s) — giữ khóa HardKillSwitch.";
+
+            await PublishProgressAsync(
+                serial, 2, stepTitle, "Running",
+                oldIp, newIp, newIsp, false,
+                message, ct, recordStepInvariant: false);
+        }
+    }
+
     private async Task PublishProgressAsync(
         string serial,
         int    step,
@@ -1209,10 +1272,12 @@ public sealed partial class DeviceSessionResetOrchestrator
         string newIsp,
         bool   readyForNextSession,
         string message,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool   recordStepInvariant = true)
     {
         bool locked = _killSwitch.GetState(serial) == KillSwitchState.Active;
-        _stepInvariantObserver?.Invoke(step, locked ? KillSwitchState.Active : KillSwitchState.Released);
+        if (recordStepInvariant)
+            _stepInvariantObserver?.Invoke(step, locked ? KillSwitchState.Active : KillSwitchState.Released);
 
         var dto = new SessionResetProgressDto(
             Serial:              serial,

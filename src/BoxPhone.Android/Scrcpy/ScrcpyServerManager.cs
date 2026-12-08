@@ -29,6 +29,7 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
     private readonly string                       _serial;
     private readonly int                          _screenWidth;
     private readonly int                          _screenHeight;
+    private readonly UhidHardwareProfile          _uhidProfile;
 
     //Unique 31-bit positive session ID (hex8) — scrcpy expects 0..0x7FFFFFFF
     private readonly uint _scid = (uint)(Random.Shared.Next(1, int.MaxValue));
@@ -57,13 +58,15 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
         AdbSmartSocketClient         adb,
         string serial,
         int    screenWidth  = 1080,
-        int    screenHeight = 2220)
+        int    screenHeight = 2220,
+        UhidHardwareProfile? uhidProfile = null)
     {
         _log          = log;
         _adb          = adb;
         _serial       = serial;
         _screenWidth  = screenWidth;
         _screenHeight = screenHeight;
+        _uhidProfile  = uhidProfile ?? UhidHardwareProfile.Default;
     }
 
     // -------------------------------------------------------------------------
@@ -153,7 +156,7 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
             VideoSocket = new ScrcpyVideoSocket(null, videoStream, _log, w, h);
 
             var controlStream = _controlSession.Stream;
-            ControlSocket = new ScrcpyControlSocket(null, controlStream, _log, _serial);
+            ControlSocket = new ScrcpyControlSocket(null, controlStream, _log, _serial, _uhidProfile);
 
             await ControlSocket.CreateUhidDeviceAsync(ct);
 

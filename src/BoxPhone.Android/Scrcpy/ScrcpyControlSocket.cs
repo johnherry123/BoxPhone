@@ -47,17 +47,18 @@ public sealed class ScrcpyControlSocket : IDisposable
     private const int MotionActionUp          = 1;
     private const int MotionActionMove        = 2;
 
-    // UHID device IDs: VID=0x0000, PID=0x0000, name="qwerty2" matches /system/usr/idc/qwerty2.idc
-    // which exists on every stock Android ROM and forces `touch.deviceType = touchScreen` (mode - direct)
-    // and `keyboard.builtIn = 1` (built-in internal keyboard, zero FLAG_IS_GENERATED_EVENT)!
+    // Physical I2C touch digitizer (id=1) & Linux kernel hardware key controller (id=2).
+    // Uses BUS_I2C (0x0018 in patched scrcpy-server.jar) + non-zero VID/PID so /proc/bus/input/devices
+    // and dumpsys input match genuine Android hardware with INPUT_PROP_DIRECT (zero FLAG_IS_GENERATED_EVENT).
     private const ushort UhidDeviceId   = 1;
     private const ushort UhidKeyboardId = 2;
-    private const ushort UhidVid        = 0x0000;
-    private const ushort UhidPid        = 0x0000;
 
+    private readonly UhidHardwareProfile _uhidProfile;
     private volatile bool  _uhidCreated;
     private volatile bool  _uhidKeyboardCreated;
     private float          _currentTouchPressure = 0.55f;
+
+    public UhidHardwareProfile UhidProfile => _uhidProfile;
 
     /// <summary>
     /// Samples human-like normalized touch pressure:
@@ -90,16 +91,22 @@ public sealed class ScrcpyControlSocket : IDisposable
     public string Serial => _serial;
 
     public ScrcpyControlSocket(Socket socket, NetworkStream stream, ILogger log)
-        : this(socket, (Stream)stream, log, string.Empty)
+        : this(socket, (Stream)stream, log, string.Empty, null)
     {
     }
 
-    public ScrcpyControlSocket(Socket? socket, Stream stream, ILogger log, string serial = "")
+    public ScrcpyControlSocket(
+        Socket? socket,
+        Stream stream,
+        ILogger log,
+        string serial = "",
+        UhidHardwareProfile? uhidProfile = null)
     {
-        _socket = socket;
-        _stream = stream ?? throw new ArgumentNullException(nameof(stream));
-        _log    = log ?? throw new ArgumentNullException(nameof(log));
-        _serial = serial ?? string.Empty;
+        _socket      = socket;
+        _stream      = stream ?? throw new ArgumentNullException(nameof(stream));
+        _log         = log ?? throw new ArgumentNullException(nameof(log));
+        _serial      = serial ?? string.Empty;
+        _uhidProfile = uhidProfile ?? UhidHardwareProfile.Default;
     }
 
     // -------------------------------------------------------------------------
@@ -126,12 +133,18 @@ public sealed class ScrcpyControlSocket : IDisposable
         {
             if (_uhidCreated) return;
 
-            byte[] name = Encoding.UTF8.GetBytes("qwerty2");
-            byte[] msg  = BuildUhidCreateMessage(UhidDeviceId, name, AdbConstants.UhidTouchscreenDescriptor);
+            byte[] name = Encoding.UTF8.GetBytes(_uhidProfile.TouchName);
+            byte[] msg  = BuildUhidCreateMessage(
+                UhidDeviceId,
+                _uhidProfile.TouchVendorId,
+                _uhidProfile.TouchProductId,
+                name,
+                AdbConstants.UhidTouchscreenDescriptor);
             await SendRawAsync(msg, ct);
 
             _uhidCreated = true;
-            _log.LogDebug("scrcpy UHID touchscreen (id=1) created.");
+            _log.LogDebug("scrcpy UHID touchscreen (id=1, name={Name}, vid=0x{Vid:X4}, pid=0x{Pid:X4}, bus=0x{Bus:X4}) created.",
+                _uhidProfile.TouchName, _uhidProfile.TouchVendorId, _uhidProfile.TouchProductId, _uhidProfile.BusType);
         }
         finally
         {
@@ -147,12 +160,18 @@ public sealed class ScrcpyControlSocket : IDisposable
         {
             if (_uhidKeyboardCreated) return;
 
-            byte[] name  = Encoding.UTF8.GetBytes("qwerty2");
-            byte[] kbMsg = BuildUhidCreateMessage(UhidKeyboardId, name, AdbConstants.UhidKeyboardDescriptor);
+            byte[] name  = Encoding.UTF8.GetBytes(_uhidProfile.KeyboardName);
+            byte[] kbMsg = BuildUhidCreateMessage(
+                UhidKeyboardId,
+                _uhidProfile.KeyboardVendorId,
+                _uhidProfile.KeyboardProductId,
+                name,
+                AdbConstants.UhidKeyboardDescriptor);
             await SendRawAsync(kbMsg, ct);
 
             _uhidKeyboardCreated = true;
-            _log.LogDebug("scrcpy UHID keyboard (id=2) created lazily.");
+            _log.LogDebug("scrcpy UHID keyboard (id=2, name={Name}, vid=0x{Vid:X4}, pid=0x{Pid:X4}, bus=0x{Bus:X4}) created lazily.",
+                _uhidProfile.KeyboardName, _uhidProfile.KeyboardVendorId, _uhidProfile.KeyboardProductId, _uhidProfile.BusType);
         }
         finally
         {
@@ -160,26 +179,28 @@ public sealed class ScrcpyControlSocket : IDisposable
         }
     }
 
-    private static byte[] BuildUhidCreateMessage(ushort deviceId, byte[] name, byte[] descriptor)
+    private static byte[] BuildUhidCreateMessage(
+        ushort deviceId, ushort vendorId, ushort productId, byte[] name, byte[] descriptor)
     {
         int totalLen = 1 + 2 + 2 + 2 + 1 + name.Length + 2 + descriptor.Length;
         byte[] msg   = new byte[totalLen];
         int i        = 0;
 
         msg[i++] = AdbConstants.MsgUhidCreate;
-        WriteUInt16Be(msg, i, deviceId); i += 2;
-        WriteUInt16Be(msg, i, UhidVid);  i += 2;
-        WriteUInt16Be(msg, i, UhidPid);  i += 2;
+        WriteUInt16Be(msg, i, deviceId);  i += 2;
+        WriteUInt16Be(msg, i, vendorId);  i += 2;
+        WriteUInt16Be(msg, i, productId); i += 2;
         msg[i++] = (byte)name.Length;
-        name.CopyTo(msg, i);             i += name.Length;
+        name.CopyTo(msg, i);              i += name.Length;
         WriteUInt16Be(msg, i, (ushort)descriptor.Length); i += 2;
         descriptor.CopyTo(msg, i);
         return msg;
     }
 
     /// <summary>
-    /// Injects a touch event using UHID_INPUT (type=13) 6-byte HID report.
-    /// Produces real /dev/input/eventX hardware events with deviceId &gt; 0 and zero FLAG_IS_GENERATED_EVENT.
+    /// Injects a touch event using UHID_INPUT (type=13) 8-byte Multi-Touch HID report.
+    /// Produces real /dev/input/eventX hardware events via hid-multitouch (INPUT_PROP_DIRECT,
+    /// deviceId &gt; 0, TouchInputMapper mode = DIRECT, zero FLAG_IS_GENERATED_EVENT).
     /// </summary>
     private ushort _lastUhidX = 16383;
     private ushort _lastUhidY = 16383;
@@ -194,7 +215,8 @@ public sealed class ScrcpyControlSocket : IDisposable
         if (!_uhidCreated)
             await CreateUhidDeviceAsync(ct);
 
-        byte   flags = touch.Phase == TouchPhase.End ? (byte)0x00 : (byte)0x03; // bit0=TipSwitch, bit1=InRange
+        byte   flags = touch.Phase == TouchPhase.End ? (byte)0x00 : (byte)0x01; // bit0=TipSwitch
+        byte   contactId = (byte)Math.Clamp(touch.SlotId, 0, 9);
         float  clampedX = Math.Clamp(touch.NormX, 0f, 1f);
         float  clampedY = Math.Clamp(touch.NormY, 0f, 1f);
         ushort absX     = (ushort)Math.Clamp((int)MathF.Round(clampedX * 32767f), 0, 32767);
@@ -214,17 +236,19 @@ public sealed class ScrcpyControlSocket : IDisposable
         }
         byte pressure = ResolveTouchPressureByte(touch);
 
-        const int reportSize = 6;
+        const int reportSize = 8;
         byte[] msg = new byte[1 + 2 + 2 + reportSize];
-        msg[0] = AdbConstants.MsgUhidInput;
+        msg[0]  = AdbConstants.MsgUhidInput;
         WriteUInt16Be(msg, 1, UhidDeviceId);
         WriteUInt16Be(msg, 3, reportSize);
         msg[5]  = flags;
-        msg[6]  = pressure;
-        msg[7]  = (byte)(absX & 0xFF);
-        msg[8]  = (byte)(absX >> 8);
-        msg[9]  = (byte)(absY & 0xFF);
-        msg[10] = (byte)(absY >> 8);
+        msg[6]  = contactId;
+        msg[7]  = pressure;
+        msg[8]  = (byte)(absX & 0xFF);
+        msg[9]  = (byte)(absX >> 8);
+        msg[10] = (byte)(absY & 0xFF);
+        msg[11] = (byte)(absY >> 8);
+        msg[12] = 1; // Contact Count
 
         await SendRawAsync(msg, ct);
     }
