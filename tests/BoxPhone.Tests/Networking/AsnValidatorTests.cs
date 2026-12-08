@@ -75,6 +75,30 @@ public sealed class AsnValidatorTests
     {
         IsDatacenterAsn(asn).Should().BeTrue("ASN detection must be case-insensitive");
     }
+
+    [Fact]
+    public void EnsureCleanMetadata_RejectsProxyFlagAndForeignCountry_WhileAcceptingCleanVn()
+    {
+        Action proxyAct = () => BoxPhone.Networking.IpVerification.AsnValidator.EnsureCleanMetadata(
+            ip: "171.224.10.10", asn: "AS7552 Viettel", isp: "Viettel", org: "Viettel",
+            isHosting: false, isProxy: true, countryCode: "VN", requiredCountryCode: "VN");
+        proxyAct.Should().Throw<InvalidOperationException>().WithMessage("*proxy=true*");
+
+        Action countryAct = () => BoxPhone.Networking.IpVerification.AsnValidator.EnsureCleanMetadata(
+            ip: "1.2.3.4", asn: "AS3758 Singtel", isp: "Singtel", org: "Singtel",
+            isHosting: false, isProxy: false, countryCode: "SG", requiredCountryCode: "VN");
+        countryAct.Should().Throw<InvalidOperationException>().WithMessage("*không khớp vùng yêu cầu (VN)*");
+
+        Action cleanAct = () => BoxPhone.Networking.IpVerification.AsnValidator.EnsureCleanMetadata(
+            ip: "171.224.10.10", asn: "AS7552 Viettel", isp: "Viettel", org: "Viettel",
+            isHosting: false, isProxy: false, countryCode: "vn", requiredCountryCode: "VN");
+        cleanAct.Should().NotThrow();
+
+        NetworkLinkPolicy.ResolveRequiredProxyCountry(null).Should().Be("VN");
+        NetworkLinkPolicy.ResolveRequiredProxyCountry("").Should().BeNull();
+        NetworkLinkPolicy.ResolveRequiredProxyCountry("*").Should().BeNull();
+        NetworkLinkPolicy.ResolveRequiredProxyCountry("sg").Should().Be("SG");
+    }
 }
 
 public sealed class IpRotationResultTests

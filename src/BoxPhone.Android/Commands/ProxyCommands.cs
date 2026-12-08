@@ -18,6 +18,7 @@ public static class ProxyCommands
         "settings delete global global_http_proxy_host 2>/dev/null || true; " +
         "settings delete global global_http_proxy_port 2>/dev/null || true; " +
         "settings put global http_proxy :0; " +
+        "settings put global private_dns_mode off 2>/dev/null || true; " +
         "settings put global development_settings_enabled 0 2>/dev/null || true; " +
         "settings put secure accessibility_enabled 0 2>/dev/null || true; " +
         "settings delete secure enabled_accessibility_services 2>/dev/null || true; " +

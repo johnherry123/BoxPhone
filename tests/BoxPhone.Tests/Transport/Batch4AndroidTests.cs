@@ -131,6 +131,7 @@ public sealed class Batch4AndroidTests
         touchBytes[0].Should().Be(AdbConstants.MsgUhidCreate);
         BinaryPrimitives.ReadUInt16BigEndian(touchBytes.AsSpan(1, 2)).Should().Be(1);
         int nameLen = touchBytes[7];
+        Encoding.UTF8.GetString(touchBytes.AsSpan(8, nameLen)).Should().Be("qwerty2");
         int descLen = BinaryPrimitives.ReadUInt16BigEndian(touchBytes.AsSpan(8 + nameLen, 2));
         int createMsgLen = 10 + nameLen + descLen;
         // Second message: UHID_INPUT (type=13) with id=1 and pressure=211 at offset +6
@@ -143,11 +144,94 @@ public sealed class Batch4AndroidTests
         await ctrl.InjectTouchAsync(new HardwareTouch(0, 0.5f, 0.5f, 211, TouchPhase.End), 1080, 2340);
         ms.ToArray()[(int)posBeforeEnd + 6].Should().Be(0);
 
-        // Sending ASCII text lazily creates UHID keyboard (id=2)
+        // Sending ASCII text lazily creates UHID keyboard (id=2) without colliding with qwerty2.idc
         long posBeforeText = ms.Length;
         await ctrl.SendTextSmartAsync("a", CancellationToken.None);
         byte[] textBytes = ms.ToArray()[(int)posBeforeText..];
         textBytes[0].Should().Be(AdbConstants.MsgUhidCreate);
         BinaryPrimitives.ReadUInt16BigEndian(textBytes.AsSpan(1, 2)).Should().Be(2);
+        int kbNameLen = textBytes[7];
+        string kbName = Encoding.UTF8.GetString(textBytes.AsSpan(8, kbNameLen));
+        kbName.Should().Be("scrcpy-kbd");
+        kbName.Should().NotBe("qwerty2", because: "qwerty2.idc sets keyboard.builtIn=1 and collides with Device 0");
+    }
+
+    [Fact]
+    public async Task ScrcpyControlSocket_CreateUhidKeyboardAsync_IsIdempotent_AndAvoidsMidSessionHotplug()
+    {
+        using var ms = new MemoryStream();
+        using var ctrl = new ScrcpyControlSocket(null, ms, TestLoggerFactory.Create<ScrcpyControlSocket>(), "SER-KB-PRE");
+
+        await ctrl.CreateUhidDeviceAsync(CancellationToken.None);
+        await ctrl.CreateUhidKeyboardAsync(CancellationToken.None);
+        long lenAfterPreCreate = ms.Length;
+
+        // Second call is a no-op
+        await ctrl.CreateUhidKeyboardAsync(CancellationToken.None);
+        ms.Length.Should().Be(lenAfterPreCreate);
+
+        // Typing ASCII emits only UHID_INPUT (type=13), zero late UHID_CREATE hot-plug
+        await ctrl.SendTextSmartAsync("a", CancellationToken.None);
+        byte[] typedBytes = ms.ToArray()[(int)lenAfterPreCreate..];
+        typedBytes[0].Should().Be(AdbConstants.MsgUhidInput);
+        BinaryPrimitives.ReadUInt16BigEndian(typedBytes.AsSpan(1, 2)).Should().Be(2);
+    }
+
+    [Fact]
+    public async Task ScrcpyVideoSocket_SessionResetMeta_ClearsStaleSpsPpsAndUpdatesDimensions()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+        var acceptTask = listener.AcceptSocketAsync();
+        using var clientSock = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        await clientSock.ConnectAsync(IPAddress.Loopback, port);
+        using var serverSock = await acceptTask;
+
+        byte[] spsPps = [0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xE0, 0x1F];
+        byte[] idr    = [0x00, 0x00, 0x00, 0x01, 0x65, 0x88];
+
+        var writerTask = Task.Run(async () =>
+        {
+            await using var ss = new NetworkStream(serverSock, ownsSocket: false);
+            byte[] hdr = new byte[12];
+
+            // 1. Pre-reset SPS/PPS config packet
+            BinaryPrimitives.WriteUInt64BigEndian(hdr.AsSpan(0, 8), AdbConstants.ScrcpyConfigPacketFlag);
+            BinaryPrimitives.WriteInt32BigEndian(hdr.AsSpan(8, 4), spsPps.Length);
+            await ss.WriteAsync(hdr);
+            await ss.WriteAsync(spsPps);
+
+            // 2. scrcpy 5.x session meta reset (0x80000001, width=1080, height=2340, zero payload)
+            ulong resetMeta = (0x8000_0001UL << 32) | 1080UL;
+            BinaryPrimitives.WriteUInt64BigEndian(hdr.AsSpan(0, 8), resetMeta);
+            BinaryPrimitives.WriteInt32BigEndian(hdr.AsSpan(8, 4), 2340);
+            await ss.WriteAsync(hdr);
+
+            // 3. Post-reset IDR keyframe
+            BinaryPrimitives.WriteUInt64BigEndian(hdr.AsSpan(0, 8), 1000UL | AdbConstants.ScrcpyKeyFramePacketMask);
+            BinaryPrimitives.WriteInt32BigEndian(hdr.AsSpan(8, 4), idr.Length);
+            await ss.WriteAsync(hdr);
+            await ss.WriteAsync(idr);
+            await ss.FlushAsync();
+            serverSock.Shutdown(SocketShutdown.Send);
+        });
+
+        await using var clientStream = new NetworkStream(clientSock, ownsSocket: false);
+        using var video = new ScrcpyVideoSocket(clientSock, clientStream, TestLoggerFactory.Create<ScrcpyVideoSocket>(), 720, 1560);
+        await video.ReadLoopAsync(CancellationToken.None);
+        await writerTask;
+
+        var units = new List<H264NalUnit>();
+        while (video.NalUnits.TryRead(out var u))
+            units.Add(u);
+
+        units.Should().HaveCount(2);
+        units[0].PresentationTimestampUs.Should().Be(-1);
+        units[1].PresentationTimestampUs.Should().Be(1000);
+        units[1].Width.Should().Be(1080);
+        units[1].Height.Should().Be(2340);
+        units[1].Data.ToArray().Should().Equal(idr, because: "stale pre-reset SPS/PPS must be cleared when MediaCodec resets");
     }
 }

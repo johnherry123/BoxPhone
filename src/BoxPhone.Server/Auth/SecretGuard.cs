@@ -27,7 +27,8 @@ public static class SecretGuard
         string? apiKey,
         string? t3WebhookSecret = null,
         string? t3WebhookUrl = null,
-        string? operatorApiKey = null)
+        string? operatorApiKey = null,
+        IEnumerable<string?>? extraOperatorApiKeys = null)
     {
         if (string.IsNullOrWhiteSpace(jwtKey) || jwtKey.Length < 32)
             return "Jwt:Key must be at least 32 characters.";
@@ -47,6 +48,23 @@ public static class SecretGuard
                 return "Auth:OperatorApiKey must differ from Auth:ApiKey.";
         }
 
+        if (extraOperatorApiKeys is not null)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal) { apiKey };
+            if (!string.IsNullOrWhiteSpace(operatorApiKey))
+                seen.Add(operatorApiKey);
+
+            foreach (string? extra in extraOperatorApiKeys)
+            {
+                if (string.IsNullOrWhiteSpace(extra))
+                    continue;
+                if (extra.Length < 16 || IsPlaceholderOrRevoked(extra))
+                    return "Auth:Operators:*:ApiKey must be a strong non-placeholder key (>= 16 chars) when configured.";
+                if (!seen.Add(extra))
+                    return "Auth:Operators:*:ApiKey must be distinct from Auth:ApiKey and other operator keys.";
+            }
+        }
+
         if (!string.IsNullOrWhiteSpace(t3WebhookUrl))
         {
             if (string.IsNullOrWhiteSpace(t3WebhookSecret) || t3WebhookSecret.Length < 16 || IsPlaceholderOrRevoked(t3WebhookSecret))
@@ -61,9 +79,10 @@ public static class SecretGuard
         string? apiKey,
         string? t3WebhookSecret = null,
         string? t3WebhookUrl = null,
-        string? operatorApiKey = null)
+        string? operatorApiKey = null,
+        IEnumerable<string?>? extraOperatorApiKeys = null)
     {
-        string? problem = Validate(jwtKey, apiKey, t3WebhookSecret, t3WebhookUrl, operatorApiKey);
+        string? problem = Validate(jwtKey, apiKey, t3WebhookSecret, t3WebhookUrl, operatorApiKey, extraOperatorApiKeys);
         if (problem is not null)
             throw new InvalidOperationException(
                 $"Refusing to start with unsafe secrets: {problem} " +

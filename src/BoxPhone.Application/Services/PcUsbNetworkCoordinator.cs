@@ -45,6 +45,14 @@ public sealed class PcUsbNetworkCoordinator
     private readonly IUpstreamProxyFactory            _proxyFactory;
 
     public bool KeepUnderlyingNetwork { get; }
+    public string? RequiredProxyCountry { get; }
+    public bool RejectFlaggedProxyIp { get; }
+
+    /// <summary>
+    /// True when <c>BoxPhone:AllowUnsafePcDirectNetwork</c> is on (Development-only opt-in): the phone's
+    /// real egress IP is the PC's own WAN IP instead of the assigned proxy IP.
+    /// </summary>
+    public bool AllowUnsafePcDirectNetwork { get; }
 
     private readonly Func<string, string, CancellationToken, ValueTask<string>>? _shellExecutorOverride;
     private readonly Func<string, CancellationToken, ValueTask<bool>>?           _tunnelBootstrapperOverride;
@@ -137,6 +145,9 @@ public sealed class PcUsbNetworkCoordinator
         _requireZeroTunStealth    = config?.GetValue<bool>(NetworkLinkPolicy.RequireZeroTunConfigKey, NetworkLinkPolicy.RequireZeroTunStealth)
                                  ?? NetworkLinkPolicy.RequireZeroTunStealth;
         KeepUnderlyingNetwork     = config?.GetValue<bool>(NetworkLinkPolicy.ConfigKey, false) ?? false;
+        AllowUnsafePcDirectNetwork = config?.GetValue<bool>("BoxPhone:AllowUnsafePcDirectNetwork", false) ?? false;
+        RequiredProxyCountry      = NetworkLinkPolicy.ResolveRequiredProxyCountry(config?[NetworkLinkPolicy.RequiredProxyCountryConfigKey]);
+        RejectFlaggedProxyIp      = config?.GetValue<bool>(NetworkLinkPolicy.RejectFlaggedProxyConfigKey, true) ?? true;
         _proxyFactory             = proxyFactory ?? new DatabaseUpstreamProxyFactory(scopeFactory, loggerFactory);
     }
 
@@ -160,6 +171,8 @@ public sealed class PcUsbNetworkCoordinator
         _log                        = log;
         _allowUnrootedVpnFallback   = allowUnrootedVpnFallback;
         _requireZeroTunStealth      = !allowUnrootedVpnFallback;
+        RequiredProxyCountry        = NetworkLinkPolicy.DefaultRequiredProxyCountry;
+        RejectFlaggedProxyIp        = true;
         _shellExecutorOverride      = shellExecutorOverride;
         _tunnelBootstrapperOverride = tunnelBootstrapperOverride;
         _proxyFactory               = proxyFactoryOverride ?? new DatabaseUpstreamProxyFactory(scopeFactory, loggerFactory);
@@ -508,7 +521,7 @@ public sealed class PcUsbNetworkCoordinator
             probeCts.CancelAfter(12_000);
 
             var pcWanTask = GetPcRealWanIpAsync(probeCts.Token);
-            var metaTask  = IpMetadataProbe.QueryViaProxyAsync(dynProxy, probeCts.Token).AsTask();
+            var metaTask  = IpMetadataProbe.QueryViaProxyAsync(dynProxy, probeCts.Token, RequiredProxyCountry, RejectFlaggedProxyIp).AsTask();
             await Task.WhenAll(pcWanTask, metaTask);
 
             string pcRealWanIp = await pcWanTask;
@@ -543,7 +556,7 @@ public sealed class PcUsbNetworkCoordinator
                     var autoRot = await dynProxy.RotateIpAsync(ct);
                     if (autoRot.Success && !string.Equals(autoRot.NewIp, meta.Ip, StringComparison.Ordinal))
                     {
-                        meta = await IpMetadataProbe.QueryViaProxyAsync(dynProxy, probeCts.Token);
+                        meta = await IpMetadataProbe.QueryViaProxyAsync(dynProxy, probeCts.Token, RequiredProxyCountry, RejectFlaggedProxyIp);
                         if (string.Equals(meta.Ip, pcRealWanIp, StringComparison.Ordinal))
                             throw new InvalidOperationException($"IP của Proxy ({meta.Ip}) trùng với IP thật của máy tính — Đã chặn ngay để chống lộ IP!");
 
@@ -575,7 +588,34 @@ public sealed class PcUsbNetworkCoordinator
 
             _bgFailCounts[serial] = 0;
 
-            // Proxy is verified 100% clean (hosting=false, clean ASN), distinct from PC IP, and unique across fleet → Release Kill-Switch!
+            bool timezoneChanged = !string.Equals(dev.LastKnownTimezone, meta.Timezone, StringComparison.OrdinalIgnoreCase);
+
+            // Sync Timezone & matching Android system_locales BEFORE releasing HardKillSwitch so apps
+            // cannot emit traffic under stale timezone or mismatched system_locales.
+            if ((!isBackgroundPoll || timezoneChanged) &&
+                (_shellExecutorOverride is not null || adb is not null) &&
+                !string.IsNullOrWhiteSpace(meta.Timezone))
+            {
+                string? matchedLocale = NetworkLinkPolicy.ResolveLocaleForCountry(meta.CountryCode);
+                string syncCmd = ClockCommands.SetTimezoneAndLocale(meta.Timezone, matchedLocale);
+                try
+                {
+                    using var tzCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    tzCts.CancelAfter(TimeSpan.FromSeconds(5));
+                    await ExecuteShellIfAvailableAsync(serial, syncCmd, tzCts.Token);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _log.LogDebug(ex, "[{S}] Non-fatal timezone/locale sync warning.", serial);
+                }
+            }
+
+            // Proxy is verified 100% clean (hosting=false, proxy=false, country match, clean ASN),
+            // distinct from PC IP, and unique across fleet → Release Kill-Switch!
             ReleaseKillSwitch(serial);
 
             dev.LastKnownIp       = meta.Ip;
@@ -607,27 +647,6 @@ public sealed class PcUsbNetworkCoordinator
                 targetActor.CompleteExternalIpRotation(true, meta.Ip, meta.LatencyMs);
             else if (targetActor is not null)
                 targetActor.UpdateNetworkTelemetry(meta.Ip, meta.LatencyMs);
-
-            // 6. Auto-sync phone Timezone to match Fake IP
-            if ((_shellExecutorOverride is not null || adb is not null) && !string.IsNullOrWhiteSpace(meta.Timezone))
-            {
-                string safeTz = new string(meta.Timezone.Where(c => char.IsLetterOrDigit(c) || c is '/' or '_' or '-' or '+').ToArray());
-                _ = Task.Run(async () =>
-                {
-                    try
-                    {
-                        using var tzCts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-                        await ExecuteShellIfAvailableAsync(
-                            serial,
-                            $"cmd alarm set-timezone {safeTz}; setprop persist.sys.timezone {safeTz}",
-                            tzCts.Token);
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
-                    {
-                        _log.LogDebug(ex, "[{S}] Non-fatal timezone sync warning.", serial);
-                    }
-                });
-            }
 
             return new NetworkApplyResult(
                 true, serial, dev.NetworkMode, meta.Ip, meta.Isp, meta.Timezone, meta.LatencyMs,

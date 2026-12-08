@@ -69,15 +69,23 @@ public sealed class ReverseTunnelWatchdog : BackgroundService
         {
             try
             {
-                foreach (var snap in _supervisor.GetAllSnapshots())
+                var snapshots = _supervisor.GetAllSnapshots();
+                var activePorts = new List<(string Serial, int PcPort)>(snapshots.Count);
+                foreach (var snap in snapshots)
                 {
                     if (snap.State is DeviceLifecycleState.Offline or DeviceLifecycleState.Bootstrapping
                         or DeviceLifecycleState.ResettingSession or DeviceLifecycleState.ShuttingDown)
                         continue;
                     if (!ReverseTunnelRegistry.TryGetPort(snap.Serial, out int pcPort)) continue;
-
-                    await CheckDeviceAsync(snap.Serial, pcPort, stoppingToken);
+                    activePorts.Add((snap.Serial, pcPort));
                 }
+
+                if (activePorts.Count > 0)
+                {
+                    await Task.WhenAll(activePorts.Select(p => CheckDeviceAsync(p.Serial, p.PcPort, stoppingToken)));
+                }
+
+                PruneStaleDeviceTracking();
             }
             catch (OperationCanceledException) { break; }
             catch (Exception ex) { _log.LogDebug(ex, "[ReverseHeartbeat] tick warning."); }
@@ -215,5 +223,21 @@ public sealed class ReverseTunnelWatchdog : BackgroundService
         _healthBackoff.TryRemove(serial, out _);
         _log.LogInformation("[{S}] Reverse tunnel repaired and network re-verified.", serial);
         return true;
+    }
+
+    private void PruneStaleDeviceTracking()
+    {
+        PruneDisconnected(_reverseBackoff);
+        PruneDisconnected(_healthBackoff);
+        PruneDisconnected(_probeTicks);
+    }
+
+    private static void PruneDisconnected<TValue>(ConcurrentDictionary<string, TValue> map)
+    {
+        foreach (string serial in map.Keys)
+        {
+            if (!ReverseTunnelRegistry.TryGetPort(serial, out _))
+                map.TryRemove(serial, out _);
+        }
     }
 }

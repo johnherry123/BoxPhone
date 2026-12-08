@@ -248,6 +248,7 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         settings delete global http_proxy 2>/dev/null || true
         settings delete global global_http_proxy_host 2>/dev/null || true
         settings delete global global_http_proxy_port 2>/dev/null || true
+        settings put global private_dns_mode off 2>/dev/null || true
 
         # 2. Ensure core Google Play / DownloadManager / WebView packages are always enabled
         for pkg in com.google.android.webview com.google.android.gsf com.google.android.gms com.android.vending com.android.providers.downloads com.android.providers.downloads.ui; do
@@ -318,6 +319,7 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         settings delete global http_proxy 2>/dev/null || true
         settings delete global global_http_proxy_host 2>/dev/null || true
         settings delete global global_http_proxy_port 2>/dev/null || true
+        settings put global private_dns_mode off 2>/dev/null || true
         for pkg in com.google.android.webview com.google.android.gsf com.google.android.gms com.android.vending com.android.providers.downloads com.android.providers.downloads.ui; do
           pm enable $pkg >/dev/null 2>&1 || true
         done
@@ -344,12 +346,12 @@ public sealed class RootTProxyBootstrapper : IDeviceNetworkBootstrapper
         for p in /proc/[0-9]*/cmdline; do
           spid=${p#/proc/}; spid=${spid%/cmdline}
           if tr "\0" " " < "$p" 2>/dev/null | grep -q "^{{BinaryPath}} run"; then
-            grep -qE "^Gid:[[:space:]]*.*{{BypassGid}}" "/proc/$spid/status" 2>/dev/null && sb_pid="$spid" && break
+            grep -qE "^Gid:([[:space:]]+[0-9]+)*[[:space:]]+{{BypassGid}}([[:space:]]|$)" "/proc/$spid/status" 2>/dev/null && sb_pid="$spid" && break
           fi
         done
         [ -n "$sb_pid" ]
 
-        # 3) iptables nat OUTPUT -> BP_NAT_OUT & BOXPHONE_OUT (bypass GID {{BypassGid}} & loopback, redirect TCP->{{RedirPort}}, DNS->{{DnsPort}})
+        # 3) iptables nat OUTPUT -> BP_NAT_OUT (bypass GID {{BypassGid}} & loopback, redirect TCP->{{RedirPort}}, DNS->{{DnsPort}})
         iptables -t nat -N BP_NAT_OUT 2>/dev/null || true
         iptables -t nat -F BP_NAT_OUT
         iptables -t nat -A BP_NAT_OUT -m owner --gid-owner {{BypassGid}} -j RETURN

@@ -11,7 +11,7 @@
 import {
   H264Player, buildControlPacket,
   OP_TOUCH_BEGIN, OP_TOUCH_MOVE, OP_TOUCH_END, OP_KEY_PRESS
-} from '/js/h264-player.js?v=ant-m7';
+} from '/js/h264-player.js?v=ant-m8';
 
 const STATE = {
   token: '',
@@ -777,8 +777,50 @@ function wireCanvasInteractive(canvas, serial) {
     }, steps * 15 + 20);
   }, { passive: false });
 
-  // Direct PC Keyboard typing on focused canvas
+  // Direct PC Keyboard typing on focused canvas (with click-to-focus + IME/Numpad support)
   canvas.setAttribute('tabindex', '0');
+  canvas.style.outline = 'none';
+  canvas.addEventListener('pointerdown', () => {
+    try { canvas.focus({ preventScroll: true }); } catch (_) { canvas.focus(); }
+  });
+
+  const resolveImeCodeChar = (e) => {
+    const code = e.code || '';
+    if (code.startsWith('Key') && code.length === 4) {
+      const ch = code.slice(3);
+      const caps = typeof e.getModifierState === 'function' && e.getModifierState('CapsLock');
+      const upper = Boolean(e.shiftKey) !== Boolean(caps);
+      return upper ? ch.toUpperCase() : ch.toLowerCase();
+    }
+    if (code.startsWith('Digit') && code.length === 6) {
+      const idx = Number(code[5]);
+      return e.shiftKey ? ')!@#$%^&*('[idx] : code[5];
+    }
+    if (code.startsWith('Numpad') && code.length === 7 && code[6] >= '0' && code[6] <= '9') {
+      return code[6];
+    }
+    const punct = {
+      Space: ' ',
+      NumpadDecimal: '.',
+      NumpadAdd: '+',
+      NumpadSubtract: '-',
+      NumpadMultiply: '*',
+      NumpadDivide: '/',
+      Period: e.shiftKey ? '>' : '.',
+      Comma: e.shiftKey ? '<' : ',',
+      Minus: e.shiftKey ? '_' : '-',
+      Equal: e.shiftKey ? '+' : '=',
+      Slash: e.shiftKey ? '?' : '/',
+      Semicolon: e.shiftKey ? ':' : ';',
+      Quote: e.shiftKey ? '"' : "'",
+      BracketLeft: e.shiftKey ? '{' : '[',
+      BracketRight: e.shiftKey ? '}' : ']',
+      Backslash: e.shiftKey ? '|' : '\\',
+      Backquote: e.shiftKey ? '~' : '`',
+    };
+    return punct[code] ?? null;
+  };
+
   canvas.addEventListener('keydown', async (e) => {
     if (e.ctrlKey && e.key.toLowerCase() === 'v') {
       e.preventDefault();
@@ -791,17 +833,20 @@ function wireCanvasInteractive(canvas, serial) {
     if (e.ctrlKey || e.altKey || e.metaKey) return;
 
     const keyMap = {
-      Backspace: 67, Enter: 66, Escape: 4, Home: 3,
+      Backspace: 67, Enter: 66, NumpadEnter: 66, Escape: 4, Home: 3,
       ArrowUp: 19, ArrowDown: 20, ArrowLeft: 21, ArrowRight: 22, Tab: 61, Delete: 112,
     };
-    if (keyMap[e.key] !== undefined) {
+    if (keyMap[e.key] !== undefined || keyMap[e.code] !== undefined) {
       e.preventDefault();
-      await pressKey(serial, keyMap[e.key]);
+      await pressKey(serial, keyMap[e.key] ?? keyMap[e.code]);
       return;
     }
-    if (e.key.length === 1) {
+    const charToSend = (e.key && e.key.length === 1 && !e.isComposing)
+      ? e.key
+      : ((e.key === 'Process' || e.isComposing) ? resolveImeCodeChar(e) : null);
+    if (charToSend) {
       e.preventDefault();
-      await sendTextToDevice(serial, e.key, true);
+      await sendTextToDevice(serial, charToSend, true);
     }
   });
 }
@@ -1047,6 +1092,10 @@ function copyCanvasSnapshot(srcCanvas, dstCanvas) {
 }
 
 function openStudioModal(serial) {
+  const prevFocus = STATE.focusSerial;
+  if (prevFocus && prevFocus !== serial && STATE.cards.has(prevFocus) && !STATE.players.has(prevFocus)) {
+    startWallPlayer(prevFocus);
+  }
   STATE.focusSerial = serial;
   document.getElementById('focus-title').textContent = getFriendlyName(serial);
   document.getElementById('focus-serial-sub').textContent = STATE.syncEnabled && STATE.selectedSerials.has(serial)

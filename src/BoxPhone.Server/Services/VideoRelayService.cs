@@ -272,9 +272,9 @@ public sealed class VideoRelayService
                 if (pendingBatch.Count == 0) continue;
 
                 int startIdx = 0;
-                if (lastKeyIdx > 0)
+                if (lastKeyIdx >= 0)
                 {
-                    // Newer keyframe is already here — drop all older frames before it for 0ms real-time catch-up!
+                    // Newer keyframe is already here — jump straight to latest IDR for 0ms real-time catch-up!
                     startIdx = lastKeyIdx;
                     pendingBackpressure = false;
                 }

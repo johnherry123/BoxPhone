@@ -392,7 +392,6 @@ public static class DeviceEndpoints
             CancellationToken ct) =>
         {
             killSwitch.Engage(serial, KillReason.ManualOverride);
-            killSwitch.Engage(serial, KillReason.ManualOverride);
             var dev = await db.Devices.FindAsync([serial], ct);
             if (dev is not null)
             {

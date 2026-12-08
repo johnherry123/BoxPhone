@@ -499,4 +499,63 @@ public sealed class RemoteControlIncidentTests
         allLogs.Should().NotContain("994411");
         allLogs.Should().NotContain(secret);
     }
+
+    [Fact]
+    public async Task VideoRelayService_DeliversLeadingKeyframe_WhenBurstBatchExceeds12Frames()
+    {
+        var (conn, app) = await CreateIsolatedAppAsync();
+        await using var _1 = conn;
+        await using var _2 = app;
+
+        const string serial = "INC-WS-BURST-01";
+        var ks = app.Services.GetRequiredService<HardKillSwitch>();
+        var actor = new DeviceActor(
+            TestLoggerFactory.Create<DeviceActor>(),
+            new DeviceDescriptor(serial, "Pixel 3 XL", "Google", 1080, 2340, 10892),
+            Substitute.For<IHardwareInputSink>(),
+            Substitute.For<IVideoFrameSource>(),
+            Substitute.For<IUpstreamProxy>(),
+            ks);
+        actor.MarkBootstrapped();
+        actor.Start();
+        app.Services.GetRequiredService<DeviceActorSupervisor>().Register(actor);
+
+        var broadcaster = new VideoNalBroadcaster();
+        VideoFrameRegistry.RegisterBroadcaster(serial, broadcaster);
+        try
+        {
+            using var admin = app.CreateClient();
+            admin.DefaultRequestHeaders.Add("X-Api-Key", "dev-api-key-local");
+            var ticketResp = await admin.PostAsync("/api/auth/ws-ticket", null);
+            ticketResp.EnsureSuccessStatusCode();
+            using var tDoc = JsonDocument.Parse(await ticketResp.Content.ReadAsStringAsync());
+            string ticket = tDoc.RootElement.GetProperty("ticket").GetString()!;
+
+            var wsClient = app.Server.CreateWebSocketClient();
+            using var ws = await wsClient.ConnectAsync(
+                new Uri(app.Server.BaseAddress!, $"/ws/stream/{serial}?ws_ticket={Uri.EscapeDataString(ticket)}"),
+                CancellationToken.None);
+
+            await Task.Delay(50);
+
+            // Burst >12 NALs starting with IDR at index 0 followed by 14 delta frames
+            broadcaster.Publish(new H264NalUnit(new byte[] { 0x00, 0x00, 0x00, 0x01, 0x65, 0x88 }, 5000, true, 1080, 2340));
+            for (int i = 1; i <= 14; i++)
+                broadcaster.Publish(new H264NalUnit(new byte[] { 0x00, 0x00, 0x00, 0x01, 0x41, 0x9A }, 5000 + i * 16, false, 1080, 2340));
+
+            byte[] recvBuf = new byte[4096];
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var res = await ws.ReceiveAsync(recvBuf, cts.Token);
+            res.MessageType.Should().Be(WebSocketMessageType.Binary);
+            res.Count.Should().BeGreaterThan(9);
+            recvBuf[8].Should().Be(1, because: "leading IDR keyframe at index 0 must never be dropped on >12 frame burst");
+
+            if (ws.State == WebSocketState.Open)
+                await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Done", cts.Token);
+        }
+        finally
+        {
+            VideoFrameRegistry.Unregister(serial);
+        }
+    }
 }

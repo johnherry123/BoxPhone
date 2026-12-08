@@ -14,6 +14,7 @@
 //   6. Send UHID_CREATE on control socket.
 //   7. Start VideoSocket.ReadLoopAsync on a dedicated Task.
 // ===========================================================================
+using System.IO.Compression;
 using BoxPhone.Android.Adb;
 
 namespace BoxPhone.Android.Scrcpy;
@@ -70,6 +71,62 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
     // Public
     // -------------------------------------------------------------------------
 
+    /// <summary>Detected socket naming metadata inside a scrcpy-server archive.</summary>
+    public sealed record ScrcpyServerBinaryInfo(
+        bool   IsValidArchive,
+        bool   HasClassesDex,
+        bool   UsesPatchedScrdspSocket,
+        string SocketPrefix);
+
+    /// <summary>
+    /// Inspects <c>classes*.dex</c> inside <paramref name="serverJarBytes"/> so both standard
+    /// <c>scrcpy_&lt;scid&gt;</c> (e.g. WinGet) and <c>scrdsp_&lt;scid&gt;</c> server builds connect cleanly.
+    /// </summary>
+    public static ScrcpyServerBinaryInfo InspectServerBinary(byte[]? serverJarBytes)
+    {
+        if (serverJarBytes is null || serverJarBytes.Length < 4 ||
+            serverJarBytes[0] != 0x50 || serverJarBytes[1] != 0x4B)
+        {
+            return new ScrcpyServerBinaryInfo(false, false, false, "scrdsp");
+        }
+
+        try
+        {
+            using var ms = new MemoryStream(serverJarBytes, writable: false);
+            using var zip = new ZipArchive(ms, ZipArchiveMode.Read, leaveOpen: false);
+            var dexEntries = zip.Entries
+                .Where(e => e.Name.EndsWith(".dex", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (dexEntries.Count == 0)
+                return new ScrcpyServerBinaryInfo(true, false, false, "scrdsp");
+
+            bool hasScrdsp = false;
+            bool hasScrcpy = false;
+            foreach (var entry in dexEntries)
+            {
+                using var stream = entry.Open();
+                using var copy = new MemoryStream();
+                stream.CopyTo(copy);
+                ReadOnlySpan<byte> span = copy.GetBuffer().AsSpan(0, (int)copy.Length);
+                if (span.IndexOf("scrdsp"u8) >= 0)
+                    hasScrdsp = true;
+                if (span.IndexOf("scrcpy"u8) >= 0)
+                    hasScrcpy = true;
+            }
+
+            if (hasScrdsp)
+                return new ScrcpyServerBinaryInfo(true, true, true, "scrdsp");
+            if (hasScrcpy)
+                return new ScrcpyServerBinaryInfo(true, true, false, "scrcpy");
+
+            return new ScrcpyServerBinaryInfo(true, true, false, "scrdsp");
+        }
+        catch
+        {
+            return new ScrcpyServerBinaryInfo(false, false, false, "scrdsp");
+        }
+    }
+
     /// <summary>
     /// Full bootstrap: push JAR, start server, open video + control, return when READY.
     /// </summary>
@@ -77,8 +134,11 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
     /// <param name="ct">Cancellation token.</param>
     public async ValueTask StartAsync(byte[] serverJarBytes, CancellationToken ct)
     {
-        _log.LogInformation("[{S}] scrcpy bootstrap starting (scid={Scid:X8})...",
-                            _serial, _scid);
+        var binaryInfo = InspectServerBinary(serverJarBytes);
+        string socketName = $"{binaryInfo.SocketPrefix}_{_scid:x8}";
+
+        _log.LogInformation("[{S}] scrcpy bootstrap starting (scid={Scid:X8}, socket={Socket})...",
+                            _serial, _scid, socketName);
 
         // ── Step 1: Push JAR ────────────────────────────────────────────────
         _log.LogDebug("[{S}] Pushing disguised scrcpy server ({Bytes} bytes) to {Path}...",
@@ -89,7 +149,6 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
         _log.LogDebug("[{S}] JAR pushed.", _serial);
 
         // ── Step 2..7: Launch server and open video + control with full rollback on error ──
-        string socketName = $"scrdsp_{_scid:x8}";
         string shellCmd   = BuildServerArgs(socketName);
 
         // Lifetime CTS independent of caller's initial StartAsync handshake token
@@ -156,6 +215,7 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
             ControlSocket = new ScrcpyControlSocket(null, controlStream, _log, _serial);
 
             await ControlSocket.CreateUhidDeviceAsync(ct);
+            await ControlSocket.CreateUhidKeyboardAsync(ct);
 
             // Read reverse device->PC messages (SC_DEVICE_MSG_TYPE_CLIPBOARD, ACK_CLIPBOARD, UHID_OUTPUT)
             _controlDrainTask = Task.Run(
@@ -167,6 +227,12 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
         catch
         {
             await DisposeAsync();
+            try
+            {
+                using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                await _adb.ShellCommandAsync(_serial, $"rm -f {RemoteJarPath} 2>/dev/null || true", cleanupCts.Token);
+            }
+            catch { }
             throw;
         }
     }
@@ -188,7 +254,7 @@ public sealed class ScrcpyServerManager : IAsyncDisposable
         $"audio=false " +
         $"control=true " +
         $"video_codec=h264 " +
-        $"video_codec_options=i-frame-interval=1 " +
+        $"video_codec_options=i-frame-interval=0 " +
         $"max_size={AdbConstants.ScrcpyMaxSize} " +
         $"max_fps={AdbConstants.ScrcpyMaxFps} " +
         $"video_bit_rate={AdbConstants.ScrcpyBitRate} " +

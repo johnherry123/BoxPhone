@@ -28,6 +28,12 @@
   <ItemGroup Condition="Exists('..\..\tools\bp_unmetered_net.jar')">
     <Content Include="..\..\tools\bp_unmetered_net.jar" Link="tools\bp_unmetered_net.jar" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <ItemGroup Condition="Exists('..\..\tools\sing-box')">
+    <Content Include="..\..\tools\sing-box" Link="tools\sing-box" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup Condition="Exists('..\..\tools\sing-box-android-arm64')">
+    <Content Include="..\..\tools\sing-box-android-arm64" Link="tools\sing-box-android-arm64" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
   <!-- FFmpeg 7.x shared DLLs (not in git, see tools/README.md) → ./ffmpeg next to the server exe -->
   <ItemGroup Condition="Exists('..\..\tools\ffmpeg')">
     <Content Include="..\..\tools\ffmpeg\*.dll" Link="ffmpeg\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

@@ -87,7 +87,9 @@ public sealed class AsnValidator
         IpRotationResult  preliminary,
         string            deviceTimezone,
         IUpstreamProxy    proxy,
-        CancellationToken ct)
+        CancellationToken ct,
+        string?           requiredCountryCode = BoxPhone.Shared.Abstractions.NetworkLinkPolicy.DefaultRequiredProxyCountry,
+        bool              rejectProxyFlag     = true)
     {
         // ── 1. Lấy metadata IP ────────────────────────────────────────────────
         IpMetadata meta;
@@ -104,7 +106,7 @@ public sealed class AsnValidator
             };
         }
 
-        // ── 2. Kiểm tra hosting flag (cứng) ───────────────────────────────────
+        // ── 2. Kiểm tra hosting / proxy / quốc gia (cứng) ─────────────────────
         if (meta.IsHosting)
         {
             return preliminary with
@@ -114,6 +116,31 @@ public sealed class AsnValidator
                 Isp                   = meta.Isp,
                 IsMobileOrResidential = false,
                 FailureReason         = $"IP is a hosting/datacenter address (hosting=true)"
+            };
+        }
+
+        if (rejectProxyFlag && meta.IsProxy)
+        {
+            return preliminary with
+            {
+                Success               = false,
+                Asn                   = meta.Asn,
+                Isp                   = meta.Isp,
+                IsMobileOrResidential = false,
+                FailureReason         = "IP is flagged as proxy/VPN (proxy=true)"
+            };
+        }
+
+        if (!string.IsNullOrWhiteSpace(requiredCountryCode) &&
+            !IsCountryMatch(meta.CountryCode, requiredCountryCode))
+        {
+            return preliminary with
+            {
+                Success               = false,
+                Asn                   = meta.Asn,
+                Isp                   = meta.Isp,
+                IsMobileOrResidential = false,
+                FailureReason         = $"IP country '{FormatCountry(meta.CountryCode)}' does not match required region '{requiredCountryCode.Trim().ToUpperInvariant()}'"
             };
         }
 
@@ -183,7 +210,7 @@ public sealed class AsnValidator
             Success               = true,
             Asn                   = meta.Asn,
             Isp                   = meta.Isp,
-            IsMobileOrResidential = !IsDatacenterAsn(meta.Asn) && !meta.IsHosting,
+            IsMobileOrResidential = !IsDatacenterAsn(meta.Asn) && !meta.IsHosting && !(rejectProxyFlag && meta.IsProxy),
             LatencyMs             = latencyMs,
             TimezoneId            = meta.Timezone,
             FailureReason         = null
@@ -223,12 +250,13 @@ public sealed class AsnValidator
         }
 
         return new IpMetadata(
-            Asn:       GetJsonString(root, "as"),
-            Isp:       GetJsonString(root, "isp"),
-            Timezone:  GetJsonString(root, "timezone"),
-            IsMobile:  GetJsonBool(root, "mobile"),
-            IsHosting: GetJsonBool(root, "hosting"),
-            IsProxy:   GetJsonBool(root, "proxy")
+            Asn:         GetJsonString(root, "as"),
+            Isp:         GetJsonString(root, "isp"),
+            Timezone:    GetJsonString(root, "timezone"),
+            CountryCode: GetJsonString(root, "countryCode"),
+            IsMobile:    GetJsonBool(root, "mobile"),
+            IsHosting:   GetJsonBool(root, "hosting"),
+            IsProxy:     GetJsonBool(root, "proxy")
         );
     }
 
@@ -283,14 +311,19 @@ public sealed class AsnValidator
 
     /// <summary>
     /// Enforces strict Residential/Mobile IP hygiene: throws <see cref="InvalidOperationException"/>
-    /// immediately if <paramref name="isHosting"/> is true, ASN is empty/blacklisted, or ISP/Org is a known cloud host.
+    /// immediately if <paramref name="isHosting"/> or <paramref name="isProxy"/> is true,
+    /// <paramref name="countryCode"/> fails <paramref name="requiredCountryCode"/>, ASN is empty/blacklisted,
+    /// or ISP/Org is a known cloud host.
     /// </summary>
     public static void EnsureCleanMetadata(
         string  ip,
         string? asn,
         string? isp,
         string? org,
-        bool    isHosting)
+        bool    isHosting,
+        bool    isProxy             = false,
+        string? countryCode         = null,
+        string? requiredCountryCode = null)
     {
         if (string.IsNullOrWhiteSpace(ip))
             throw new InvalidOperationException("IP rỗng — từ chối mở khóa HardKillSwitch.");
@@ -299,6 +332,19 @@ public sealed class AsnValidator
         {
             throw new InvalidOperationException(
                 $"IP {ip} bị chặn cứng: thuộc dải Hosting/Datacenter (hosting=true, ASN='{asn}', ISP='{isp}', Org='{org}').");
+        }
+
+        if (isProxy)
+        {
+            throw new InvalidOperationException(
+                $"IP {ip} bị chặn cứng: bị gắn cờ Proxy/VPN (proxy=true, ASN='{asn}', ISP='{isp}', Org='{org}').");
+        }
+
+        if (!string.IsNullOrWhiteSpace(requiredCountryCode) &&
+            !IsCountryMatch(countryCode, requiredCountryCode))
+        {
+            throw new InvalidOperationException(
+                $"IP {ip} bị chặn cứng: quốc gia '{FormatCountry(countryCode)}' không khớp vùng yêu cầu ({requiredCountryCode.Trim().ToUpperInvariant()}).");
         }
 
         if (string.IsNullOrWhiteSpace(asn))
@@ -319,6 +365,13 @@ public sealed class AsnValidator
                 $"IP {ip} bị chặn cứng: tổ chức phát hành thuộc Datacenter/Cloud (ISP='{isp}', Org='{org}').");
         }
     }
+
+    private static bool IsCountryMatch(string? actualCountryCode, string requiredCountryCode)
+        => !string.IsNullOrWhiteSpace(actualCountryCode) &&
+           string.Equals(actualCountryCode.Trim(), requiredCountryCode.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    private static string FormatCountry(string? countryCode)
+        => string.IsNullOrWhiteSpace(countryCode) ? "unknown" : countryCode.Trim().ToUpperInvariant();
 
     private static bool IsTimezoneCompatible(string proxyTz, string deviceTz)
     {
@@ -374,6 +427,7 @@ internal sealed record IpMetadata(
     string Asn,
     string Isp,
     string Timezone,
+    string CountryCode,
     bool   IsMobile,
     bool   IsHosting,
     bool   IsProxy

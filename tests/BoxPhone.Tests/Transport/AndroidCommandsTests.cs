@@ -68,6 +68,17 @@ public sealed class AndroidCommandsTests
     public void ProxyCommands_ClearProxy_ResetsGlobalHttpProxy()
     {
         ProxyCommands.ClearSystemHttpProxy.Should().Contain("settings put global http_proxy :0");
+        ProxyCommands.ClearSystemHttpProxy.Should().Contain("settings put global private_dns_mode off");
         ProxyCommands.CleanupLegacyVpnPackages.Should().Contain("hev.sockstun");
+    }
+
+    [Fact]
+    public void ClockCommands_SetTimezoneAndLocale_NormalizesAndAlignsBothLocaleTargets()
+    {
+        string cmd = ClockCommands.SetTimezoneAndLocale("Asia/Ho_Chi_Minh", "vi_VN");
+        cmd.Should().Contain("cmd alarm set-timezone Asia/Ho_Chi_Minh");
+        cmd.Should().Contain("setprop persist.sys.timezone Asia/Ho_Chi_Minh");
+        cmd.Should().Contain("settings put system system_locales vi-VN");
+        cmd.Should().Contain("setprop persist.sys.locale vi-VN");
     }
 }

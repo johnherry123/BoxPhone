@@ -719,19 +719,31 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
         return reply;
     }
 
+    private async Task<byte[]?> QueryDohWithTimeoutAsync(string url, byte[] dnsQuery, int timeoutMs, CancellationToken ct)
+    {
+        using var dohCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        dohCts.CancelAfter(timeoutMs);
+        try
+        {
+            return await QueryDohEndpointAsync(url, dnsQuery, dohCts.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
     private async Task<byte[]?> QueryDnsViaUpstreamAsync(byte[] dnsQuery, CancellationToken ct)
     {
-        // 1. For ExternalSocks5 / ExternalHttp upstreams, use the persistent Keep-Alive HTTP/2 DoH pool first
-        //    (reuses warm TLS socket on port 443 in ~50ms without opening a new SOCKS5 port-53 connection).
-        if (_upstream.Type is ProxyType.ExternalSocks5 or ProxyType.ExternalHttp)
-        {
-            byte[]? dohFast = await QueryDohEndpointAsync("https://cloudflare-dns.com/dns-query", dnsQuery, ct)
-                           ?? await QueryDohEndpointAsync("https://dns.google/dns-query", dnsQuery, ct);
-            if (dohFast is { Length: >= 12 })
-                return dohFast;
-        }
+        // 1. Prefer persistent Keep-Alive HTTP/2 DoH via literal IP 1.1.1.1 first across all upstream types:
+        //    - avoids host-OS DNS resolution for the DoH hostname itself (zero DNS leak, works even when DirectPc OS DNS or 8.8.8.8:53 is blocked)
+        //    - avoids stalling 1,200ms per lookup on ISPs that block or drop raw TCP/53 to 8.8.8.8.
+        byte[]? dohFast = await QueryDohWithTimeoutAsync("https://1.1.1.1/dns-query", dnsQuery, 2_000, ct)
+                       ?? await QueryDohWithTimeoutAsync("https://cloudflare-dns.com/dns-query", dnsQuery, 2_000, ct);
+        if (dohFast is { Length: >= 12 })
+            return dohFast;
 
-        // 2. Direct RFC 1035 DNS-over-TCP to 8.8.8.8:53 (primary for LocalDcom/PcVpnAdapter, fallback for ExternalSocks5)
+        // 2. Fallback RFC 1035 DNS-over-TCP to 8.8.8.8:53 when DoH fails (not supported on HTTP-CONNECT-only proxies)
         if (_upstream.Type != ProxyType.ExternalHttp)
         {
             using var tcpCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -776,8 +788,7 @@ public sealed class Socks5TunnelBridge : IProxyTunnelBridge
             }
         }
 
-        return await QueryDohEndpointAsync("https://cloudflare-dns.com/dns-query", dnsQuery, ct)
-            ?? await QueryDohEndpointAsync("https://dns.google/dns-query", dnsQuery, ct);
+        return await QueryDohWithTimeoutAsync("https://dns.google/dns-query", dnsQuery, 2_500, ct);
     }
 
     private async Task<byte[]?> QueryDohEndpointAsync(string dohUrl, byte[] dnsQuery, CancellationToken ct)

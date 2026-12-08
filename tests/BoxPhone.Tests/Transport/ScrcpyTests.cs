@@ -1,6 +1,8 @@
 // ===========================================================================
 // BoxPhone.Tests.Transport — Scrcpy Tests
 // ===========================================================================
+using System.IO.Compression;
+using BoxPhone.Android.Scrcpy;
 using BoxPhone.Tests.Helpers;
 
 namespace BoxPhone.Tests.Transport;
@@ -180,5 +182,36 @@ public sealed class ReversePortManagerTests
         int second = Allocate("B");
 
         second.Should().Be(first, "released port should be reused");
+    }
+
+    [Theory]
+    [InlineData("localabstract:scrcpy_", "scrcpy", false)]
+    [InlineData("localabstract:scrdsp_", "scrdsp", true)]
+    public void ScrcpyServerManager_InspectServerBinary_DetectsSocketPrefix(
+        string dexMarker, string expectedPrefix, bool expectedPatched)
+    {
+        using var ms = new MemoryStream();
+        using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            var entry = zip.CreateEntry("classes.dex");
+            using var s = entry.Open();
+            byte[] markerBytes = Encoding.ASCII.GetBytes(dexMarker);
+            s.Write(markerBytes);
+        }
+
+        var info = ScrcpyServerManager.InspectServerBinary(ms.ToArray());
+        info.IsValidArchive.Should().BeTrue();
+        info.HasClassesDex.Should().BeTrue();
+        info.UsesPatchedScrdspSocket.Should().Be(expectedPatched);
+        info.SocketPrefix.Should().Be(expectedPrefix);
+    }
+
+    [Fact]
+    public void ScrcpyServerManager_InspectServerBinary_HandlesInvalidBytesGracefully()
+    {
+        var invalid = ScrcpyServerManager.InspectServerBinary([1, 2, 3]);
+        invalid.IsValidArchive.Should().BeFalse();
+        invalid.HasClassesDex.Should().BeFalse();
+        invalid.SocketPrefix.Should().Be("scrdsp");
     }
 }

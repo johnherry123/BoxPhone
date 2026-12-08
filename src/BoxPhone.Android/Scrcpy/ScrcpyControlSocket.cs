@@ -139,6 +139,13 @@ public sealed class ScrcpyControlSocket : IDisposable
         }
     }
 
+    /// <summary>
+    /// Pre-registers the virtual UHID keyboard device (<c>id=2</c>) so Android never experiences
+    /// a mid-session hardware-keyboard hot-plug configuration change while the IME is open.
+    /// </summary>
+    public ValueTask CreateUhidKeyboardAsync(CancellationToken ct = default)
+        => EnsureUhidKeyboardCreatedAsync(ct);
+
     private async ValueTask EnsureUhidKeyboardCreatedAsync(CancellationToken ct = default)
     {
         if (_uhidKeyboardCreated) return;
@@ -147,7 +154,10 @@ public sealed class ScrcpyControlSocket : IDisposable
         {
             if (_uhidKeyboardCreated) return;
 
-            byte[] name  = Encoding.UTF8.GetBytes("qwerty2");
+            // NOTE: Only touchscreen (UhidDeviceId=1) uses "qwerty2" (/system/usr/idc/qwerty2.idc sets touchScreen).
+            // Naming UHID keyboard "qwerty2" sets keyboard.builtIn=1 and collides with Device 0 (uinput-fpc),
+            // causing Android InputReader to drop all keystrokes; use a distinct name for Generic.kcm alphabetic input.
+            byte[] name  = Encoding.UTF8.GetBytes("scrcpy-kbd");
             byte[] kbMsg = BuildUhidCreateMessage(UhidKeyboardId, name, AdbConstants.UhidKeyboardDescriptor);
             await SendRawAsync(kbMsg, ct);
 

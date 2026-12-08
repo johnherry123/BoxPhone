@@ -178,11 +178,13 @@ public sealed class RealDeviceTransportFactory : IDeviceTransportFactory, IAsync
         // 1. Wake screen, keep display on over USB & immediately disable WiFi/4G + clear Android http_proxy
         try
         {
-            string wakeCmd = "input keyevent 224; wm dismiss-keyguard; settings put system screen_off_timeout 1800000; svc power stayon usb";
+            string wakeCmd = "input keyevent 224; wm dismiss-keyguard; settings put system screen_off_timeout 1800000; svc power stayon usb; settings put secure show_ime_with_hard_keyboard 1";
             if (_requireZeroTunStealth)
                 wakeCmd += "; " + ProxyCommands.CleanupLegacyVpnPackages + "; " + ProxyCommands.ClearSystemHttpProxy;
+            else if (!_allowUnsafePcDirectNetwork)
+                wakeCmd += "; " + ProxyCommands.ClearSystemHttpProxy;
             if (!_allowUnsafePcDirectNetwork)
-                wakeCmd += "; " + RadioCommands.Apply(_netCoordinator.KeepUnderlyingNetwork) + "; settings put global http_proxy :0";
+                wakeCmd += "; " + RadioCommands.Apply(_netCoordinator.KeepUnderlyingNetwork);
             await _adb.ShellCommandAsync(serial, wakeCmd, ct);
         }
         catch (Exception ex)

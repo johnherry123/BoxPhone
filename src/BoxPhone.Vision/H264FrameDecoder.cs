@@ -467,11 +467,11 @@ public sealed class H264FrameDecoder : IAsyncDisposable
         AVCodecContext* ctx    = (AVCodecContext*)_codecCtxPtr;
         AVPacket*       packet = (AVPacket*)_packetPtr;
 
-        byte[] data = nal.Data.ToArray();
-        fixed (byte* pData = data)
+        ReadOnlySpan<byte> span = nal.Data.Span;
+        fixed (byte* pData = span)
         {
             packet->data = pData;
-            packet->size = data.Length;
+            packet->size = span.Length;
             packet->pts  = nal.PresentationTimestampUs;
             packet->dts  = nal.PresentationTimestampUs;
 

@@ -44,6 +44,20 @@ public sealed class SecretGuardTests
         var act = () => SecretGuard.EnsureSafe("short", "admin");
         act.Should().Throw<InvalidOperationException>().WithMessage("*Refusing to start*");
     }
+
+    [Fact]
+    public void ExtraOperatorKeys_RejectWeakPlaceholderOrDuplicate()
+    {
+        string jwt   = Random(48);
+        string admin = "bp-admin-" + Random(18);
+        string op1   = "bp-op1-" + Random(18);
+
+        SecretGuard.Validate(jwt, admin, extraOperatorApiKeys: [op1]).Should().BeNull();
+        SecretGuard.Validate(jwt, admin, extraOperatorApiKeys: ["short"]).Should().Contain("Auth:Operators");
+        SecretGuard.Validate(jwt, admin, extraOperatorApiKeys: ["CHANGE_THIS_OP_KEY_123456"]).Should().Contain("Auth:Operators");
+        SecretGuard.Validate(jwt, admin, extraOperatorApiKeys: [admin]).Should().Contain("Auth:Operators");
+        SecretGuard.Validate(jwt, admin, extraOperatorApiKeys: [op1, op1]).Should().Contain("Auth:Operators");
+    }
 }
 
 public sealed class DeviceClockTests

@@ -16,8 +16,37 @@ namespace BoxPhone.Shared.Abstractions;
 
 public static class NetworkLinkPolicy
 {
-    public const string ConfigKey               = "BoxPhone:KeepUnderlyingNetwork";
-    public const string RequireZeroTunConfigKey = "BoxPhone:RequireZeroTunStealth";
+    public const string ConfigKey                   = "BoxPhone:KeepUnderlyingNetwork";
+    public const string RequireZeroTunConfigKey     = "BoxPhone:RequireZeroTunStealth";
+    public const string RequiredProxyCountryConfigKey = "BoxPhone:RequiredProxyCountry";
+    public const string RejectFlaggedProxyConfigKey = "BoxPhone:RejectFlaggedProxyIp";
+    public const string DefaultRequiredProxyCountry = "VN";
+
+    /// <summary>
+    /// Normalizes <c>BoxPhone:RequiredProxyCountry</c>: <see langword="null"/> defaults to <c>"VN"</c>;
+    /// explicit empty string, <c>"*"</c>, or <c>"ANY"</c> disables country pinning.
+    /// </summary>
+    public static string? ResolveRequiredProxyCountry(string? configured)
+    {
+        if (configured is null)
+            return DefaultRequiredProxyCountry;
+
+        string trimmed = configured.Trim();
+        if (trimmed.Length == 0 ||
+            string.Equals(trimmed, "*", StringComparison.Ordinal) ||
+            string.Equals(trimmed, "ANY", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        return trimmed.ToUpperInvariant();
+    }
+
+    /// <summary>Returns the canonical Android locale tag associated with a proxy exit country, when known.</summary>
+    public static string? ResolveLocaleForCountry(string? countryCode)
+        => string.Equals(countryCode?.Trim(), "VN", StringComparison.OrdinalIgnoreCase)
+            ? "vi-VN"
+            : null;
 
     /// <summary>Default setting for unrooted VPN APK fallback (strictly disabled by default).</summary>
     public const bool DefaultAllowVpnFallback = false;

@@ -283,4 +283,153 @@ public sealed class Batch2NetworkingAndCoordinatorTests
         result.Success.Should().BeFalse();
         ks.GetState(serial).Should().Be(KillSwitchState.Active);
     }
+
+    private static async Task<(
+        SqliteConnection Sqlite,
+        ServiceProvider Sp,
+        HardKillSwitch KillSwitch,
+        DeviceActorSupervisor Supervisor,
+        PcUsbNetworkCoordinator Coordinator)> CreateCoordinatorWithIpApiAsync(
+            string serial,
+            string profileId,
+            string ipApiJson,
+            Func<string, string, CancellationToken, ValueTask<string>>? shellExec = null,
+            Action<string, KillSwitchState>? killSwitchObserver = null)
+    {
+        var sqlite = new SqliteConnection("Data Source=:memory:");
+        await sqlite.OpenAsync();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDbContext<BoxPhoneDbContext>(o => o.UseSqlite(sqlite));
+        var sp = services.BuildServiceProvider();
+
+        using (var seed = sp.CreateScope())
+        {
+            var db = seed.ServiceProvider.GetRequiredService<BoxPhoneDbContext>();
+            await db.Database.EnsureCreatedAsync();
+            db.ProxyProfiles.Add(new ProxyProfileEntity
+            {
+                Id = profileId, Name = profileId, Type = "ExternalSocks5", Host = "127.0.0.1", Port = 10802
+            });
+            db.Devices.Add(new DeviceEntity
+            {
+                Serial = serial, AssignedProxyId = profileId, NetworkMode = "pc-proxy"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var proxy = Substitute.For<IUpstreamProxy>();
+        proxy.ConnectUpstreamAsync("ip-api.com", 80, Arg.Any<CancellationToken>())
+            .Returns(_ => new ValueTask<Socket>(CreateOneShotLoopbackServerAsync(
+                $"HTTP/1.1 200 OK\r\nContent-Length: {Encoding.UTF8.GetByteCount(ipApiJson)}\r\nConnection: close\r\n\r\n{ipApiJson}")));
+
+        var proxyFactory = Substitute.For<IUpstreamProxyFactory>();
+        proxyFactory.Create(serial).Returns(proxy);
+
+        var ks = new HardKillSwitch(TestLoggerFactory.Create<HardKillSwitch>());
+        var supervisor = new DeviceActorSupervisor(TestLoggerFactory.Create<DeviceActorSupervisor>());
+        var coord = new PcUsbNetworkCoordinator(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance,
+            ks,
+            supervisor,
+            TestLoggerFactory.Create<PcUsbNetworkCoordinator>(),
+            allowUnrootedVpnFallback: false,
+            shellExecutorOverride: shellExec ?? ((_, _, _) => ValueTask.FromResult(string.Empty)),
+            tunnelBootstrapperOverride: (_, _) => ValueTask.FromResult(true),
+            proxyFactoryOverride: proxyFactory,
+            pcWanIpOverride: _ => Task.FromResult("14.161.1.1"),
+            killSwitchObserver: killSwitchObserver);
+
+        return (sqlite, sp, ks, supervisor, coord);
+    }
+
+    [Theory]
+    [InlineData("VN", true, "proxy=true")]
+    [InlineData("SG", false, "không khớp vùng yêu cầu (VN)")]
+    public async Task PcUsbNetworkCoordinator_RejectsFlaggedProxyAndForeignCountryIp(
+        string countryCode, bool isProxy, string expectedMsgFragment)
+    {
+        string serial = $"NET-POLICY-{countryCode}-{(isProxy ? "PROXY" : "CLEAN")}";
+        string json = $$"""
+        { "status": "success", "countryCode": "{{countryCode}}", "timezone": "Asia/Ho_Chi_Minh", "isp": "Viettel", "org": "Viettel", "as": "AS7552 Viettel", "hosting": false, "proxy": {{(isProxy ? "true" : "false")}}, "query": "171.224.10.22" }
+        """;
+
+        var h = await CreateCoordinatorWithIpApiAsync(serial, "p-pol", json);
+        await using var sqlite = h.Sqlite;
+        await using var sp = h.Sp;
+        await using var supervisor = h.Supervisor;
+
+        var result = await h.Coordinator.ApplyAndVerifyDeviceNetworkAsync(serial);
+        result.Success.Should().BeFalse();
+        result.Message.Should().Contain(expectedMsgFragment);
+        h.KillSwitch.GetState(serial).Should().Be(KillSwitchState.Active);
+    }
+
+    [Theory]
+    [InlineData("true", true)]
+    [InlineData("false", false)]
+    [InlineData("", false)]
+    public async Task PcUsbNetworkCoordinator_ReadsAllowUnsafePcDirectNetworkFromConfig(string value, bool expected)
+    {
+        var config = Substitute.For<Microsoft.Extensions.Configuration.IConfiguration>();
+
+        // Every other key resolves to "missing" (null), so GetValue<T> falls back to its default.
+        var emptySection = Substitute.For<Microsoft.Extensions.Configuration.IConfigurationSection>();
+        emptySection.Value.Returns(_ => (string?)null);
+        config.GetSection(Arg.Any<string>()).Returns(emptySection);
+
+        var section = Substitute.For<Microsoft.Extensions.Configuration.IConfigurationSection>();
+        string? sectionValue = string.IsNullOrEmpty(value) ? null : value;
+        section.Value.Returns(_ => sectionValue);
+        config.GetSection("BoxPhone:AllowUnsafePcDirectNetwork").Returns(section);
+
+        await using var supervisor = new DeviceActorSupervisor(TestLoggerFactory.Create<DeviceActorSupervisor>());
+        var coord = new PcUsbNetworkCoordinator(
+            Substitute.For<IServiceScopeFactory>(),
+            Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance,
+            new HardKillSwitch(TestLoggerFactory.Create<HardKillSwitch>()),
+            supervisor,
+            TestLoggerFactory.Create<PcUsbNetworkCoordinator>(),
+            config);
+
+        coord.AllowUnsafePcDirectNetwork.Should().Be(expected);
+    }
+
+    [Fact]
+    public async Task PcUsbNetworkCoordinator_SyncsTimezoneAndLocale_BeforeKillSwitchRelease()
+    {
+        const string serial = "NET-TZ-BEFORE-REL-01";
+        const string json = """
+        { "status": "success", "countryCode": "VN", "timezone": "Asia/Ho_Chi_Minh", "isp": "Viettel", "org": "Viettel", "as": "AS7552 Viettel", "hosting": false, "proxy": false, "query": "171.224.10.33" }
+        """;
+
+        var events = new List<string>();
+        var h = await CreateCoordinatorWithIpApiAsync(
+            serial,
+            "p-tz",
+            json,
+            shellExec: (_, cmd, _) =>
+            {
+                if (cmd.Contains("set-timezone", StringComparison.Ordinal))
+                    events.Add($"Sync:{cmd}");
+                return ValueTask.FromResult(string.Empty);
+            },
+            killSwitchObserver: (_, st) => events.Add($"KS:{st}"));
+        await using var sqlite = h.Sqlite;
+        await using var sp = h.Sp;
+        await using var supervisor = h.Supervisor;
+
+        var result = await h.Coordinator.ApplyAndVerifyDeviceNetworkAsync(serial);
+        result.Success.Should().BeTrue();
+        h.KillSwitch.GetState(serial).Should().Be(KillSwitchState.Released);
+
+        int syncIdx = events.FindIndex(e =>
+            e.StartsWith("Sync:", StringComparison.Ordinal) &&
+            e.Contains("Asia/Ho_Chi_Minh", StringComparison.Ordinal) &&
+            e.Contains("system_locales vi-VN", StringComparison.Ordinal));
+        int releaseIdx = events.LastIndexOf("KS:Released");
+        syncIdx.Should().BeGreaterThanOrEqualTo(0);
+        releaseIdx.Should().BeGreaterThan(syncIdx);
+    }
 }

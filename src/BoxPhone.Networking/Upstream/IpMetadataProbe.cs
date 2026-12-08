@@ -27,7 +27,11 @@ public static class IpMetadataProbe
         bool   IsHosting = false,
         bool   IsProxy   = false);
 
-    public static async ValueTask<IpMeta> QueryViaProxyAsync(IUpstreamProxy proxy, CancellationToken ct)
+    public static async ValueTask<IpMeta> QueryViaProxyAsync(
+        IUpstreamProxy    proxy,
+        CancellationToken ct,
+        string?           requiredCountryCode = BoxPhone.Shared.Abstractions.NetworkLinkPolicy.DefaultRequiredProxyCountry,
+        bool              rejectProxyFlag     = true)
     {
         IpMeta? resolved = null;
         Exception? lastProbeError = null;
@@ -75,13 +79,16 @@ public static class IpMetadataProbe
                 lastProbeError);
         }
 
-        // 4. Mandatory hard validation via AsnValidator: rejects hosting=true & Datacenter/Cloud/VPN ASNs
+        // 4. Mandatory hard validation via AsnValidator: rejects hosting=true, proxy/vpn=true, country mismatch & Datacenter/Cloud ASNs
         AsnValidator.EnsureCleanMetadata(
-            ip:        resolved.Ip,
-            asn:       resolved.Asn,
-            isp:       resolved.Isp,
-            org:       resolved.Org,
-            isHosting: resolved.IsHosting);
+            ip:                  resolved.Ip,
+            asn:                 resolved.Asn,
+            isp:                 resolved.Isp,
+            org:                 resolved.Org,
+            isHosting:           resolved.IsHosting,
+            isProxy:             rejectProxyFlag && resolved.IsProxy,
+            countryCode:         resolved.CountryCode,
+            requiredCountryCode: requiredCountryCode);
 
         return resolved;
     }

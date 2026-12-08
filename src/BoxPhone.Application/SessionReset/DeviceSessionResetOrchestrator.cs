@@ -381,7 +381,8 @@ public sealed partial class DeviceSessionResetOrchestrator
             {
                 try
                 {
-                    var candidateMeta = await IpMetadataProbe.QueryViaProxyAsync(proxy, ct);
+                    var candidateMeta = await IpMetadataProbe.QueryViaProxyAsync(
+                        proxy, ct, _netCoordinator.RequiredProxyCountry, _netCoordinator.RejectFlaggedProxyIp);
                     if (!string.IsNullOrWhiteSpace(candidateMeta.Ip) &&
                         !string.Equals(candidateMeta.Ip, recentPreRotationBaselineIp, StringComparison.Ordinal))
                     {
@@ -406,7 +407,8 @@ public sealed partial class DeviceSessionResetOrchestrator
                     throw new InvalidOperationException(rot.FailureReason ?? "RotateIpAsync thất bại ở Bước 2.");
 
                 rotatedFreshlyInStep2 = true;
-                meta = await IpMetadataProbe.QueryViaProxyAsync(proxy, ct);
+                meta = await IpMetadataProbe.QueryViaProxyAsync(
+                    proxy, ct, _netCoordinator.RequiredProxyCountry, _netCoordinator.RejectFlaggedProxyIp);
                 _netCoordinator.ClearRecentManualRotation(serial);
             }
 
@@ -565,16 +567,14 @@ public sealed partial class DeviceSessionResetOrchestrator
                 }
             }
 
-            string safeTz     = SanitizeTimezone(syncedTimezone);
-            string safeLocale = SanitizeLocale(template.Locale);
+            string safeTz = SanitizeTimezone(syncedTimezone);
             string lockSystemCmd =
                 ProxyCommands.ClearSystemHttpProxy + "; " +
                 ClockCommands.SetTime(DateTimeOffset.UtcNow) + "; " +
                 RadioCommands.Apply(_netCoordinator.KeepUnderlyingNetwork) + "; " +
                 "settings put global wifi_scan_always_enabled 0; settings put global ble_scan_always_enabled 0; " +
                 "settings put secure location_mode 0; " +
-                $"cmd alarm set-timezone {safeTz}; setprop persist.sys.timezone {safeTz}; " +
-                $"su -c \"setprop persist.sys.locale {safeLocale}\" 2>/dev/null || true";
+                ClockCommands.SetTimezoneAndLocale(safeTz, template.Locale);
             await _hw.ExecuteShellAsync(serial, lockSystemCmd, ct);
 
             EnsureKillSwitchRemainsLocked(serial, 3);
@@ -726,10 +726,27 @@ public sealed partial class DeviceSessionResetOrchestrator
 
                 await Task.Delay(1_000, ct);
             }
-            if (!string.Equals(inDeviceIp, newIp, StringComparison.Ordinal))
+            // Dev-only PC-direct mode: the bridge dials from the PC, so the phone's real egress IP is the PC WAN IP
+            // (not the assigned proxy IP verified in Step 2). Compare against what the bridge really uses.
+            string expectedInDeviceIp = newIp;
+            if (_netCoordinator.AllowUnsafePcDirectNetwork)
+            {
+                string pcWanForStep5 = _pcWanIpOverride is not null
+                    ? await _pcWanIpOverride(ct)
+                    : await _netCoordinator.GetPcRealWanIpAsync(ct);
+                if (!string.IsNullOrWhiteSpace(pcWanForStep5))
+                {
+                    expectedInDeviceIp = pcWanForStep5;
+                    _log.LogWarning(
+                        "[{S}] AllowUnsafePcDirectNetwork=true — Bước 5 đối chiếu IP trong máy với IP WAN của PC ({Ip}) thay vì IP proxy.",
+                        serial, pcWanForStep5);
+                }
+            }
+
+            if (!string.Equals(inDeviceIp, expectedInDeviceIp, StringComparison.Ordinal))
             {
                 throw new InvalidOperationException(
-                    $"IP đi ra từ bên trong điện thoại ('{inDeviceIp}') KHÔNG khớp IP mới Bước 2 ('{newIp}')!");
+                    $"IP đi ra từ bên trong điện thoại ('{inDeviceIp}') KHÔNG khớp IP mới Bước 2 ('{expectedInDeviceIp}')!");
             }
             inDeviceIpVerified = true;
 
@@ -1290,16 +1307,10 @@ public sealed partial class DeviceSessionResetOrchestrator
     }
 
     private static string SanitizeTimezone(string tz)
-    {
-        string s = new(tz.Where(c => char.IsLetterOrDigit(c) || c is '/' or '_' or '-' or '+').ToArray());
-        return string.IsNullOrWhiteSpace(s) ? "Asia/Ho_Chi_Minh" : s;
-    }
+        => ClockCommands.SanitizeTimezone(tz);
 
     private static string SanitizeLocale(string? locale)
-    {
-        string s = new((locale ?? "vi-VN").Where(c => char.IsLetterOrDigit(c) || c is '-' or '_').ToArray());
-        return string.IsNullOrWhiteSpace(s) ? "vi-VN" : s;
-    }
+        => ClockCommands.SanitizeLocale(locale);
 
     private static string SanitizeApkFileName(string fileName, int index)
     {

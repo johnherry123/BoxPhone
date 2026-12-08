@@ -57,18 +57,23 @@ public sealed class TelemetryBroadcastService : BackgroundService
 
                     // 2. Collect fleet snapshots: full fleet to admins, per-device snapshots to scoped operator groups
                     var snapshots = _supervisor.GetAllSnapshots();
-                    await _hub.Clients.Group(TelemetryHub.FleetAllGroup).SendAsync(
-                        TelemetryHub.ServerMethods.OnFleetStatus,
-                        snapshots,
-                        stoppingToken);
+                    var sendTasks = new List<Task>(1 + snapshots.Count)
+                    {
+                        _hub.Clients.Group(TelemetryHub.FleetAllGroup).SendAsync(
+                            TelemetryHub.ServerMethods.OnFleetStatus,
+                            snapshots,
+                            stoppingToken)
+                    };
 
                     foreach (var snap in snapshots)
                     {
-                        await _hub.Clients.Group(TelemetryHub.ScopeGroup(snap.Serial)).SendAsync(
+                        sendTasks.Add(_hub.Clients.Group(TelemetryHub.ScopeGroup(snap.Serial)).SendAsync(
                             TelemetryHub.ServerMethods.OnFleetStatus,
                             new[] { snap },
-                            stoppingToken);
+                            stoppingToken));
                     }
+
+                    await Task.WhenAll(sendTasks);
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
                 catch (Exception ex)

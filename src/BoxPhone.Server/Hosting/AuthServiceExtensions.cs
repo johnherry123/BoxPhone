@@ -20,7 +20,8 @@ public static class AuthServiceExtensions
                 builder.Configuration["Auth:ApiKey"],
                 builder.Configuration["T3Integration:WebhookSecret"],
                 builder.Configuration["T3Integration:WebhookUrl"],
-                builder.Configuration["Auth:OperatorApiKey"]);
+                builder.Configuration["Auth:OperatorApiKey"],
+                builder.Configuration.GetSection("Auth:Operators").GetChildren().Select(s => s["ApiKey"]));
         }
         string? validIssuer   = builder.Configuration["Jwt:ValidIssuer"];
         string? validAudience = builder.Configuration["Jwt:ValidAudience"];

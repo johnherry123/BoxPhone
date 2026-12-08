@@ -1,10 +1,22 @@
 @echo off
-setlocal
+setlocal enabledelayedexpansion
 chcp 65001 >nul
-if not exist "%~dp0tools\scrcpy-server.jar" (
-    echo [ERROR] Thieu tools\scrcpy-server.jar!
+set SCRCPY_FOUND=
+if exist "%~dp0tools\scrcpy-server.jar" set "SCRCPY_FOUND=%~dp0tools\scrcpy-server.jar"
+if not defined SCRCPY_FOUND if exist "%~dp0tools\scrcpy-server" set "SCRCPY_FOUND=%~dp0tools\scrcpy-server"
+if not defined SCRCPY_FOUND (
+    for /f "delims=" %%S in ('where scrcpy-server 2^>nul') do if not defined SCRCPY_FOUND set "SCRCPY_FOUND=%%S"
+)
+if not defined SCRCPY_FOUND (
+    for /d %%D in ("%LOCALAPPDATA%\Microsoft\WinGet\Packages\Genymobile.scrcpy*") do (
+        if not defined SCRCPY_FOUND for /f "delims=" %%S in ('dir /b /s "%%~fD\scrcpy-server" 2^>nul') do if not defined SCRCPY_FOUND set "SCRCPY_FOUND=%%S"
+    )
+)
+if not defined SCRCPY_FOUND (
+    echo [ERROR] Thieu scrcpy-server ^(tools\scrcpy-server.jar hoac scrcpy 5.0.1^)!
     exit /b 1
 )
+set "BoxPhone__ScrcpyServerPath=%SCRCPY_FOUND%"
 if not exist "%~dp0src\BoxPhone.Server\appsettings.Production.json" (
     if not defined Jwt__Key (
         echo [ERROR] Production yeu cau src\BoxPhone.Server\appsettings.Production.json hoac bien moi truong Jwt__Key / Auth__ApiKey!

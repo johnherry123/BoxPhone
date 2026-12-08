@@ -83,11 +83,15 @@ public sealed class ScrcpyVideoSocket : IDisposable
                     low32 is > 0 and <= 8192 &&
                     size  is > 0 and <= 8192)
                 {
+                    bool isReset = high32 == 0x8000_0001U;
                     _width  = low32;
                     _height = size;
+                    if (isReset)
+                        _lastSpsPps = null;
+
                     _log.LogInformation(
                         "scrcpy: session meta received (reset={Reset}, resolution={W}×{H}).",
-                        high32 == 0x8000_0001U, _width, _height);
+                        isReset, _width, _height);
                     continue;
                 }
 

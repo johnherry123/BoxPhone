@@ -40,9 +40,9 @@ internal static class AdbConstants
 
     // scrcpy server startup args
     public const string ScrcpyLogLevel     = "info";
-    public const int    ScrcpyMaxSize      = 1080;      // ~526x1080 crisp portrait UI text tuned for Cloudflare tunnel
-    public const int    ScrcpyMaxFps       = 24;        // 24 FPS smooth over Cloudflare/4G
-    public const int    ScrcpyBitRate      = 2_200_000; // 2.2 Mbps with 1s IDR interval to prevent tunnel congestion
+    public const int    ScrcpyMaxSize      = 1920;       // ~934x1920 portrait on 1440x2960 panels: readable UI text on the admin console
+    public const int    ScrcpyMaxFps       = 60;         // 60 FPS: responsive scrolling/typing parity with `scrcpy --max-fps=60`
+    public const int    ScrcpyBitRate      = 16_000_000; // 16 Mbps: sharp all-intra (i-frame-interval=0) streaming at up to 60 FPS
 
     // scrcpy 5.x control message types (PC -> Device, binary, big-endian)
     public const byte   MsgInjectKeyEvent  = 0;

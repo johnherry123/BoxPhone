@@ -90,11 +90,26 @@ public sealed class Batch7ApiAndUiTests
 
         string playerJs = File.ReadAllText(Path.Combine(repoRoot, "src/BoxPhone.Server/wwwroot/js/h264-player.js"));
         playerJs.Should().Contain("_fallbackGen");
+        playerJs.Should().Contain("_forceFallback");
+        playerJs.Should().Contain("_decodeSubmitted");
+        playerJs.Should().Contain("visibilitychange");
+        playerJs.Should().Contain("0x28");
+        playerJs.Should().Contain("avc1.42E028");
         playerJs.Should().NotContain("access_token=");
 
         string controlJs = File.ReadAllText(Path.Combine(repoRoot, "src/BoxPhone.Server/wwwroot/js/control-center.js"));
         controlJs.Should().Contain("PASTE_QUEUES");
+        controlJs.Should().Contain("prevFocus");
+        controlJs.Should().Contain("resolveImeCodeChar");
+        controlJs.Should().Contain("NumpadEnter");
         controlJs.Should().NotContain("return STATE.token;");
+
+        string tunnelBridge = File.ReadAllText(Path.Combine(repoRoot, "src/BoxPhone.Networking/Tunnel/ProxyTunnelBridge.cs"));
+        tunnelBridge.Should().Contain("https://1.1.1.1/dns-query");
+
+        string scrcpyMgr = File.ReadAllText(Path.Combine(repoRoot, "src/BoxPhone.Android/Scrcpy/ScrcpyServerManager.cs"));
+        scrcpyMgr.Should().Contain("CreateUhidKeyboardAsync");
+        scrcpyMgr.Should().Contain("i-frame-interval=0");
 
         foreach (string htmlName in new[] { "index.html", "watch.html", "reconcile.html" })
         {
